@@ -4,7 +4,15 @@ What each version of reaper-harness changed. Before 1.0 the command line may cha
 configuration file and the result file are versioned on their own by their `schema` number: a change to either format
 stays backward compatible or raises that number, and the entry of that version says how to migrate.
 
-## Unreleased
+## v0.2.0 (2026-11-30)
+
+The second preview release, with #15 to #25. Configuration `schema: 1`, result file `schema: 1`, as in v0.1.0: the new
+configuration keys are optional and the result file only gains keys. A v0.1.0 configuration runs as before, except
+that the scenario ids `learn` and `round-error` and one plugin setting asked to show two display texts are refused, a
+plugin bundle that holds a link or junction is SKIPPED, a plugin whose name REAPER shows for another installed effect
+too is not added (its learn is INCOMPLETE), no launch inherits the declared report names from your shell, more than 32
+plugin settings are learned in several launches, and the learn launch reads each latency a second after setting the
+parameters. The entries below give the details.
 
 - Learning, the sweeps of `-List params` and the `instances` kind add a plugin under test by name only when REAPER's
   list of installed effects does not show that name for another effect too (case aside), the rule `-List classes`
@@ -154,6 +162,9 @@ stays backward compatible or raises that number, and the entry of that version s
 - Behaviour changes: the scenario ids `learn` and `round-error` are refused (they are the ids of rows the tool
   writes); one plugin setting asked to show two different display texts, anywhere in the configuration, is a usage
   error (one learned setting has one display text). Configuration and result file stay `schema: 1`.
+
+Known limits: Windows x64 and VST3 effects only; real runs were tested on REAPER 7.82 only; each document in `docs/`
+lists its own limits.
 
 ## v0.1.0 (2026-11-07)
 

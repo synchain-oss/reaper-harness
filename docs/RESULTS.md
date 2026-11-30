@@ -23,7 +23,7 @@ kept render or of a parameter listing). A hash says nothing about the content it
 |---|---|---|
 | `schema` | integer | `1`; changes when a field changes meaning or goes away |
 | `tool` | string | `reaper-harness` |
-| `toolVersion` | string | the version of the harness (`0.1.0`) |
+| `toolVersion` | string | the version of the harness (`0.2.0`) |
 | `toolCommit` | string or null | the commit the harness ran from (40 hex digits), read from its own `.git` without running git: a `.git` directory or a `gitdir:` file (a worktree), `HEAD` as a commit or as a branch found as a loose ref or in `packed-refs`; null for anything else (no `.git`, an unusual layout). Changes not committed are not detected: the commit does not prove the code was exactly that |
 | `config` | string | `name` of the configuration |
 | `buildLabel` | string | `-BuildLabel`, or derived from the plugin hashes: up to five plugins their hash prefixes joined by `-`, more plugins the first 12 hex digits of one hash over all of them |
@@ -237,7 +237,7 @@ Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-r
 
 ```json
 {
-  "schema": 1, "tool": "reaper-harness", "toolVersion": "0.1.0", "toolCommit": "0123456789abcdef0123456789abcdef01234567",
+  "schema": 1, "tool": "reaper-harness", "toolVersion": "0.2.0", "toolCommit": "0123456789abcdef0123456789abcdef01234567",
   "config": "my-plugin", "buildLabel": "3f2a9c41b0de-77e10c5a9b13",
   "startedUtc": "2026-11-01T09:12:44.1234567Z", "reaper": "7.82", "verdict": "PASS", "launches": 31,
   "skipReasons": [], "locks": ["Local\\ReaperHarness-gui"], "extensions": [],
