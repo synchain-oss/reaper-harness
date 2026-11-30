@@ -418,7 +418,7 @@
           "minItems": 1,
           "maxItems": 8,
           "uniqueItems": true,
-          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another)"
+          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another). Duplicates are judged without regard to case, as Windows compares file names (uniqueItems alone does not)"
         },
         "jsfx": {
           "type": "string",

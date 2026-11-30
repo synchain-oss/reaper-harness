@@ -140,8 +140,8 @@ its editor's look, for one). Each is copied into the private plugins directory b
 bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has 1 to 120
 characters, none of `\ / : * ? " < > |` or a control character, and does not end in `.` or a space (Windows would
 read `Helper.dll.` as `Helper.dll`, and `...` as the directory itself); it is not the `bundle` of any plugin and is
-given once in a plugin (both case aside, as Windows compares file names); several plugins may list the same name,
-which is copied once. These are usage errors (exit code 64).
+given once in a plugin (names are compared without regard to case, as Windows compares file names); several plugins
+may list the same name, which is copied once. These are usage errors (exit code 64).
 
 The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir` as an entry of
 exactly its name, that is or holds a link or junction, that is or holds a file REAPER would load as a plugin
