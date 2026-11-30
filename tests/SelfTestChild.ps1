@@ -2627,11 +2627,13 @@ Write-Case 'entry: -List classes of a configuration with no VST3 plugin, or with
 # REAPER's installed-FX list as the stand-in shows it: one entry outside the private plugins directory, one private entry
 # of no configured plugin, gain, the file with an effect and an instrument class, verb added from another file
 $gainPriv = Join-Path $privPlugins 'Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3'
+$busPriv = Join-Path $privPlugins 'Fixture Bus.vst3\Contents\x86_64-win\Fixture Bus.vst3'
 $compPriv = Join-Path $privPlugins $compFile
 $verbPriv = Join-Path $privPlugins 'Fixture Verb.vst3\Contents\x86_64-win\Fixture Verb.vst3'
 $outsideFile = Join-Path $Work 'elsewhere\Outside Synth.vst3'
 $stalePriv = Join-Path $privPlugins 'Stale Plug.vst3'
-$classSpec = @{ Pwsh = $pwshExe; CfgDir = $pinned.Dir; Plugins = $plugins; Seen = $seenArgs; OwnModules = $true
+$classAdded = [Collections.Generic.List[string]]::new()
+$classSpec = @{ Pwsh = $pwshExe; CfgDir = $pinned.Dir; Plugins = $plugins; Seen = $seenArgs; OwnModules = $true; ClassesAdded = $classAdded
     Classes = @(
         @{ Name = 'VST3: Outside Synth (Elsewhere Inc)'; Ident = $outsideFile; FxIdent = "$outsideFile<1{00112233445566778899AABBCCDDEEFF"; Params = 9 }
         @{ Name = 'VST3: Fixture Gain (Fixture Audio)'; Ident = $gainPriv; FxIdent = "$gainPriv<1234567890{5A1B2C3D4E5F60718293A4B5C6D7E8F9"; Params = 3 }
@@ -2645,6 +2647,8 @@ $classPlugins = $plugins.Clone()
 $classPlugins['VST3: Fixture Comp (Wide) (Fixture Audio)'] = @{ Bundle = $compFile; Cid = $compCid; File = $true }
 $classPlugins['VST3: Fixture Verb (Fixture Audio)'] = @{ Bundle = 'Fixture Verb.vst3'; Cid = $verbCid }
 $noOther = 'Outside Synth|Elsewhere Inc|Stale Plug|Old Vendor'
+# A file of the newest work directory of these runs (they keep it)
+$classWorkFile = { param([string]$Leaf) [IO.File]::ReadAllText((Join-Path @(Get-ChildItem -LiteralPath (Join-Path $classCfg.ResultDir 'work') -Directory | Sort-Object Name)[-1].FullName $Leaf)) }
 Set-FakeReaper $classSpec
 try {
     $cr = Invoke-HarnessSuite @classCfg -List (Test-HarnessListRequest -Bound @{ List = 'classes' }) -SelfTestHooks $hooks -KeepWork -InformationVariable classSaid
@@ -2654,11 +2658,12 @@ try {
     $classRow = try { & $rowOf $cr 'classes' } catch { $null }
     $crGain = try { & $listedOf $cr 'gain' } catch { @{} }
     $crComp = try { & $listedOf $cr 'comp' } catch { @{} }
-    $crJob = try { ConvertFrom-FakeLua ([IO.File]::ReadAllText((Join-Path @(Get-ChildItem -LiteralPath (Join-Path $classCfg.ResultDir 'work') -Directory | Sort-Object Name)[-1].FullName '_classes.job.lua'))) } catch { @{} }
+    $crJob = try { ConvertFrom-FakeLua (& $classWorkFile '_classes.job.lua') } catch { @{} }
+    $crReport = try { & $classWorkFile '_classes.result' } catch { '' }
     $crPlug = { param([string]$PluginId) @($cr.plugins | Where-Object { $_['id'] -ceq $PluginId })[0] }
-    Write-Case "classes end to end: -List classes is one launch and no learn: the classes row only, module check PASS, default directory unchanged; the job names the private plugins directory and the bound ($(& $rowIds $cr); $(try { $classRow.detail } catch { 'no row' }))" $false (
+    Write-Case "classes end to end: -List classes is one launch and no learn: the classes row only, module check PASS, default directory unchanged; the job names the private binary of each plugin listed, in the order of the configuration, and the bound ($(& $rowIds $cr); $(try { $classRow.detail } catch { 'no row' }))" $false (
         & $holds { (& $rowIds $cr) -ceq 'classes' -and $cr.launches -eq 1 -and $cr.runs[0].moduleCheck.status -ceq 'PASS' -and $cr.runs[0].defaultCfgDir.unchanged -and $cr.runs[0].reaperProcessesLeft -eq 0 -and
-            $crJob['step'] -ceq 'classes' -and $crJob['max'] -eq 256 -and [string]$crJob['privateDir'] -ceq $privPlugins -and (Split-Path -Leaf $crPath) -cmatch '^\d{8}-\d{6}-fixture-[0-9a-f-]+-list-classes\.json$' })
+            $crJob['step'] -ceq 'classes' -and $crJob['max'] -eq 256 -and (@($crJob['binaries']) -join '|') -ceq "$gainPriv|$busPriv|$compPriv|$verbPriv" -and (Split-Path -Leaf $crPath) -cmatch '^\d{8}-\d{6}-fixture-[0-9a-f-]+-list-classes\.json$' })
     Write-Case "classes end to end: a configured plugin REAPER did not list, or whose class was added from another file than its private copy, is INCOMPLETE, and so is the run ($(try { $classRow.detail } catch { 'no row' }))" $true (
         & $holds { $cr.verdict -ceq 'INCOMPLETE' -and $classRow.status -ceq 'INCOMPLETE' -and
             (@($cr.listing['plugins'] | ForEach-Object { "$($_['id'])/$($_['layout'])/$($_['status'])" }) -join ',') -ceq 'gain/bundle/PASS,bus/bundle/INCOMPLETE,comp/file/PASS,verb/bundle/INCOMPLETE' -and
@@ -2682,6 +2687,18 @@ try {
         $classLines -ccontains ('    gain: "class": {"name":"Fixture Gain Mono","vendor":"Fixture Audio","cid":"' + $gainMonoCid + '"}, 2 parameters') -and @($classLines -clike '*none of these*').Count -eq 0)
     Write-Case 'classes end to end: an entry outside the private plugins directory, and a private one of no configured plugin, reach neither the result file nor the console; no path does' $true (
         $crJson -cnotmatch $noOther -and ($classLines -join "`n") -cnotmatch $noOther -and $crJson -cnotmatch '[A-Za-z]:\\\\' -and $crJson -cmatch 'Fixture Comp Synth')
+    $listedFive = 'VST3: Fixture Gain (Fixture Audio)|VST3: Fixture Gain Mono (Fixture Audio)|VST3: Fixture Comp (Wide) (Fixture Audio)|VST3i: Fixture Comp Synth (Fixture Audio)|VST3: Fixture Verb (Fixture Audio)'
+    Write-Case "classes end to end: the step adds and reports only the entries whose file is the private binary of a plugin listed; one outside the private plugins directory, and a private one of no plugin listed, are never added, and its report says nothing of them, not even in its count ($($classAdded -join ', '))" $true (
+        ($classAdded -join '|') -ceq $listedFive -and $crReport -cmatch '(?m)^classes=5\r?$' -and @([regex]::Matches($crReport, '(?m)^c\d+_name=')).Count -eq 5 -and $crReport -cnotmatch $noOther)
+    # A plugin of this configuration that is not being listed: its entry (its private copy is still there from the run
+    # above) is neither added nor reported either, and the job names the binaries of -ListPlugin's plugins only
+    $classAdded.Clear()
+    $onlyTwo = Invoke-HarnessSuite @classCfg -List (Test-HarnessListRequest -Bound @{ List = 'classes'; ListPlugin = 'gain,comp' }) -SelfTestHooks $hooks -KeepWork
+    $twoJob = try { ConvertFrom-FakeLua (& $classWorkFile '_classes.job.lua') } catch { @{} }
+    $twoReport = try { & $classWorkFile '_classes.result' } catch { '' }
+    Write-Case "classes end to end: with -ListPlugin gain,comp the job names those two private binaries only, and the entry of verb, a configured plugin not being listed, is neither added nor reported ($($onlyTwo.verdict); $($classAdded -join ', '))" $true (
+        & $holds { $onlyTwo.verdict -ceq 'PASS' -and (@($twoJob['binaries']) -join '|') -ceq "$gainPriv|$compPriv" -and ($classAdded -join '|') -ceq ($listedFive -replace '\|VST3: Fixture Verb \(Fixture Audio\)$', '') -and
+            $twoReport -cmatch '(?m)^classes=4\r?$' -and $twoReport -cnotmatch "Fixture Verb|$noOther" })
     # A driver whose filter failed (it reports every entry): the entries of no configured plugin are dropped all the same
     Set-FakeReaper ($classSpec + @{ ClassesLeak = $true })
     $leak = Invoke-HarnessSuite @classCfg -List (Test-HarnessListRequest -Bound @{ List = 'classes'; ListPlugin = 'gain,comp' }) -SelfTestHooks $hooks -InformationVariable leakSaid

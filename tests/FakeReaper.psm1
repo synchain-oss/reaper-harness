@@ -17,8 +17,9 @@
 #       Classes (a list of @{ Name; Ident; FxIdent; Params; FxName }): REAPER's installed-FX list, in order, for the
 #       classes step: Name and Ident as EnumInstalledFX gives them, FxIdent as fx_ident gives it once added ($null: it
 #       cannot be added by that name), FxName as TrackFX_GetFXName gives it (default Name), Params its parameter count.
-#       Like the driver the step reports only the entries whose Ident is in job.privateDir, at most job.max; with
-#       ClassesLeak it reports every entry (a driver whose filter failed). Its module list is the binaries it added.
+#       Like the driver the step adds and reports only the entries whose Ident is one of job.binaries, at most job.max;
+#       with ClassesLeak it adds and reports every entry (a driver whose filter failed). Its module list is the binaries
+#       it added. ClassesAdded (a list): the step appends the Name of each entry it adds.
 #       EnvName, EnvSeen (a list): the value of that variable in the environment of every launch ('' when unset)
 #       EnvNames (a list), EnvLog (a list): every launch adds [ordered]@{ args (its arguments joined); <name> (the value
 #       of each of EnvNames in its environment, '' when unset) }
@@ -496,13 +497,14 @@ function Invoke-FakeLearn($job, $report) {
 
 # The classes step over Spec.Classes (see the header), as the driver does it.
 function Invoke-FakeClasses($job, $report) {
-    $root = ([string]$job['privateDir']).Replace('/', '\').TrimEnd('\') + '\'
+    $listed = @(@($job['binaries']) | ForEach-Object { ([string]$_).Replace('/', '\') })
     $kept = 0
     foreach ($c in @($script:Spec['Classes'])) {
-        if (-not $script:Spec['ClassesLeak'] -and -not ([string]$c.Ident).Replace('/', '\').StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (-not $script:Spec['ClassesLeak'] -and ([string]$c.Ident).Replace('/', '\') -notin $listed) { continue }
         if ($kept -eq [int]$job['max']) { $report.Add('classes_capped=1'); break }
         $kept++
         $q = "c${kept}_"
+        if ($null -ne $script:Spec['ClassesAdded']) { $script:Spec['ClassesAdded'].Add([string]$c.Name) }
         foreach ($kv in "name=$($c.Name)", "ident=$($c.Ident)", "idx=$(($null -eq $c['FxIdent']) ? -1 : 0)") { $report.Add($q + $kv) }
         if ($null -eq $c['FxIdent']) { continue }
         foreach ($kv in "fxname=$($c['FxName'] ?? $c.Name)", "fxident=$($c.FxIdent)", "nparams=$($c.Params)") { $report.Add($q + $kv) }

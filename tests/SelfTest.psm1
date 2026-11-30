@@ -2719,7 +2719,7 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         (& $clsOf $unseen 'comp')['why'] -ceq 'the module list never showed Comp (x64).vst3 loaded, so the private copy is not proven' -and (& $clsOf $unseen 'gain')['status'] -ceq 'PASS' })
     $capped = & $listCls (& $readCls { param($r) $r.classes_capped = '1' })
     & $add 'class listing: more private entries than the step reads makes every plugin INCOMPLETE; so does a count that is not a whole number up to 256' $true (
-        @($capped.Listing['plugins'] | Where-Object { $_['status'] -cne 'INCOMPLETE' -or $_['why'] -cne 'not listed: more than 256 entries of REAPER''s list are in the private plugins directory' }).Count -eq 0 -and
+        @($capped.Listing['plugins'] | Where-Object { $_['status'] -cne 'INCOMPLETE' -or $_['why'] -cne 'not listed: more than 256 entries of REAPER''s list are of the plugins listed' }).Count -eq 0 -and
         (& $listCls (& $readCls { param($r) $r.classes = '257' })).Detail -clike "gain: not listed: the class count '257' is not a whole number from 0 to 256*" -and
         (& $listCls (& $readCls { param($r) $r.Remove('classes') })).Status -ceq 'INCOMPLETE')
     $notReadCls = & $listCls $null $seenBoth 'not listed: the round stopped'
@@ -2734,11 +2734,12 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         (ConvertTo-HarnessJsonText -Value $pathCls.Listing) -cnotmatch 'mixes' -and (& $clsOf $pathCls 'comp')['classes'][0]['reaperName'] -clike '*<path>*' })
     # The driver's classes step (FakeReaper stands in for it end to end; what only REAPER can run is pinned by its text)
     $classStep = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua')), '(?s)\nfunction steps\.classes\(\)\r?\n.*?\r?\nend\r?\n').Value
-    $filterAt = $classStep.IndexOf('if type(ident) == "string" and norm(ident):sub(1, #root) == root then')
-    & $add 'driver: the classes step keeps only entries whose file is in the private plugins directory (slashes made backslashes, case aside, the directory ending in a backslash)' $true (
-        $filterAt -gt 0 -and $classStep.Contains('local function norm(path) return (path:gsub("/", "\\")):lower() end') -and $classStep.Contains('local root = (norm(job.privateDir):gsub("\\+$", "")) .. "\\"'))
-    $putsBefore = @([regex]::Matches($classStep.Substring(0, [Math]::Max($filterAt, 0)), '\bput\(')).Count
-    & $add 'driver: the classes step writes nothing about an entry before that filter, not even a count; the count it writes is of kept entries' $true (
+    $filterAt = $classStep.IndexOf('if type(ident) == "string" and listed[norm(ident)] then')
+    & $add 'driver: the classes step keeps only entries whose file is the private binary of a plugin being listed (job.binaries, the whole path, slashes made backslashes, case aside), not every entry of the private plugins directory' $true (
+        $filterAt -gt 0 -and $classStep.Contains('local function norm(path) return (path:gsub("/", "\\")):lower() end') -and
+        $classStep -cmatch 'local listed = \{\}\r?\n    for _, path in ipairs\(job\.binaries\) do listed\[norm\(path\)\] = true end\r?\n' -and $classStep -cnotmatch 'privateDir|:sub\(|:find\(|:match\(')
+    $putsBefore = @([regex]::Matches($classStep.Substring(0, [Math]::Max($filterAt, 0)), '\bput\(|TrackFX_|InsertTrack')).Count
+    & $add 'driver: the classes step adds nothing and writes nothing about an entry before that filter, not even a count; the count it writes is of kept entries' $true (
         $filterAt -gt 0 -and $putsBefore -eq 0 -and $classStep -cmatch '\n    put\("classes", kept\)\r?\nend' -and @([regex]::Matches($classStep, '\bi\b')).Count -eq 4)
     & $add 'driver: the classes step goes through EnumInstalledFX until its first value is false' $true ($classStep -cmatch 'while true do\r?\n\s+local ok, name, ident = reaper\.EnumInstalledFX\(i\)\r?\n\s+if not ok then break end\r?\n\s+i = i \+ 1')
     & $add 'driver: the classes step reads at most job.max entries, and says so when there are more' $true (

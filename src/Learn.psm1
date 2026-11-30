@@ -478,14 +478,15 @@ function Get-HarnessParamListing {
 }
 
 # A class listing (run.ps1 -List classes) is a launch of its own, with no learn: the driver goes through REAPER's
-# installed-FX list (EnumInstalledFX) and reports only the entries whose file is in the private plugins directory, at
-# most ClassMax of them (anything else of that list is the machine's, and neither written nor counted); each is added
-# once on a track of its own and read back.
+# installed-FX list (EnumInstalledFX) and reports only the entries whose file is the private binary of a plugin being
+# listed (the job names them), at most ClassMax of them; each is added once on a track of its own and read back. Any
+# other entry (the machine's, or a plugin another configuration left in the private directory) is never added, and
+# neither written nor counted.
 $script:ClassMax = 256
 
 # Pure function: what the driver's classes step reported. Installed: VST3 id -> install row (Binary, the private copy);
-# SameFile as above. An entry whose file is none of them (a plugin of another configuration left in the private
-# directory) is dropped. The REAPER name "VST3: <name> (<vendor>)" is split at its last " ("; under another prefix
+# SameFile as above. An entry whose file is none of them is dropped, by file identity (the driver reports only the
+# entries of these files; this holds if one gets through all the same). The REAPER name "VST3: <name> (<vendor>)" is split at its last " ("; under another prefix
 # (VST3i: for an instrument) name and vendor are null. A class that was not added, was added as something else, whose
 # fx_ident is not the private binary with a class ID, or that has no parameter count is not listed: it is a why of its
 # plugin. Returns @{ Problem (the report as a whole cannot be used: nothing else is kept); ByPlugin (id -> @{ Classes;
@@ -496,7 +497,7 @@ function Read-HarnessClassListing {
     $by = @{}
     foreach ($id in $Installed.get_Keys()) { $by[$id] = [pscustomobject]@{ Classes = [Collections.Generic.List[object]]::new(); Whys = [Collections.Generic.List[string]]::new() } }
     $countText = [string]$Report['classes']
-    $problem = if ($Report.ContainsKey('classes_capped')) { "more than $($script:ClassMax) entries of REAPER's list are in the private plugins directory" }
+    $problem = if ($Report.ContainsKey('classes_capped')) { "more than $($script:ClassMax) entries of REAPER's list are of the plugins listed" }
     elseif ($countText -cnotmatch '^\d{1,3}$' -or [int]$countText -gt $script:ClassMax) { "the class count '$countText' is not a whole number from 0 to $($script:ClassMax)" }
     else { '' }
     if ($problem) { return [pscustomobject]@{ Problem = $problem; ByPlugin = $by } }
@@ -569,11 +570,13 @@ function Get-HarnessClassListing {
     }
 }
 
-# The launch of a class listing (Lua step _classes, labelled classes) and what it showed (Get-HarnessClassListing).
+# The launch of a class listing (Lua step _classes, labelled classes) and what it showed (Get-HarnessClassListing). The
+# job names the private binary of each plugin being listed (Ctx.Installed, in the order of the configuration).
 function Invoke-HarnessClassListing {
     param([Parameter(Mandatory)]$Ctx, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
-    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name '_classes' -Step classes -Label 'classes' -Job @{ privateDir = (Join-Path (Get-HarnessPinnedCfgDir) 'plugins'); max = $script:ClassMax } `
+    $binaries = @($Ctx.Config.Plugins.get_Keys() | Where-Object { $Ctx.Installed.ContainsKey($_) } | ForEach-Object { $Ctx.Installed[$_].Binary })
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name '_classes' -Step classes -Label 'classes' -Job @{ binaries = $binaries; max = $script:ClassMax } `
         -TimeoutSec ([double]$Ctx.Limits.learnTimeoutSec)
     $reported = $lua.Why ? $null : (Read-HarnessClassListing -Report $lua.Result -Installed $Ctx.Installed -SameFile $same)
     Get-HarnessClassListing -Ctx $Ctx -FromDriver $reported -LaunchWhy ([string]$lua.Why) -Seen ($lua.Run.Modules ?? @{}) -SameFile $same

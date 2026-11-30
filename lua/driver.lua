@@ -8,8 +8,9 @@
 --               already put there), set parameters by name and read them back, save the project (the runner takes
 --               the plugin blocks from that file); for a parameter listing, after the save, read every parameter of
 --               each instance and sweep the parameters asked for on a fresh instance each
---   classes     go through REAPER's installed-FX list and, for each entry whose file is in the private plugins
---               directory only, add it once by its name on a track of its own and read it back (run.ps1 -List classes)
+--   classes     go through REAPER's installed-FX list and, for each entry whose file is the private binary of a
+--               plugin being listed (and no other), add it once by its name on a track of its own and read it back
+--               (run.ps1 -List classes)
 --   device      open a project, read back the audio device block size and sample rate, the workrender setting and
 --               every FX's reported latency; save a copy when asked (it shows the state each plugin holds)
 --   savereopen  open a project, read its FX, then cycles times: save it as a new file, open that and read the FX again
@@ -313,25 +314,27 @@ function steps.learn()
     end
 end
 
--- job.privateDir: the private plugins directory; job.max: how many of its entries to read at most. EnumInstalledFX(i)
--- gives ok, name, ident (the plugin's file) and ends with ok false. An entry whose ident, slashes made backslashes and
--- compared without regard to case, does not start with the private directory is the machine's: nothing of it is
--- written, not even a count. Each private entry k (1-based) gets c<k>_name, c<k>_ident and c<k>_idx (-1: REAPER could
--- not add it by that name); once added, c<k>_fxname, c<k>_fxident (fx_ident: file and class ID) and c<k>_nparams, then
--- it stays a moment (so the runner's module list sees it loaded) and is deleted with its track. classes: how many were
--- read; classes_capped when there were more than job.max.
+-- job.binaries: the full paths of the private binaries of the plugins being listed; job.max: how many entries to read
+-- at most. EnumInstalledFX(i) gives ok, name, ident (the plugin's file) and ends with ok false. An entry whose ident,
+-- slashes made backslashes and compared without regard to case, is none of job.binaries is never added and nothing of
+-- it is written, not even a count: it is the machine's, or a plugin another configuration left in the private
+-- directory, whose code must not run here. Each kept entry k (1-based) gets c<k>_name, c<k>_ident and c<k>_idx (-1:
+-- REAPER could not add it by that name); once added, c<k>_fxname, c<k>_fxident (fx_ident: file and class ID) and
+-- c<k>_nparams, then it stays a moment (so the runner's module list sees it loaded) and is deleted with its track.
+-- classes: how many were read; classes_capped when there were more than job.max.
 function steps.classes()
     reaper.Main_OnCommand(40023, 0) -- File: New project
     wait(0.5)
     local function norm(path) return (path:gsub("/", "\\")):lower() end
-    local root = (norm(job.privateDir):gsub("\\+$", "")) .. "\\"
+    local listed = {}
+    for _, path in ipairs(job.binaries) do listed[norm(path)] = true end
     local kept = 0
     local i = 0
     while true do
         local ok, name, ident = reaper.EnumInstalledFX(i)
         if not ok then break end
         i = i + 1
-        if type(ident) == "string" and norm(ident):sub(1, #root) == root then
+        if type(ident) == "string" and listed[norm(ident)] then
             if kept == job.max then
                 put("classes_capped", 1)
                 break
