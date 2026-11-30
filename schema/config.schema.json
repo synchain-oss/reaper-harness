@@ -386,7 +386,39 @@
         "bundle": {
           "type": "string",
           "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f]{1,120}\\.vst3$",
-          "description": "VST3 bundle directory name, looked up in -PluginDir"
+          "description": "the name of a .vst3 entry in -PluginDir: a bundle directory or a single .vst3 file"
+        },
+        "class": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,120}$"
+            },
+            "vendor": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,120}$"
+            },
+            "cid": {
+              "type": "string",
+              "pattern": "^[0-9A-Fa-f]{32}$",
+              "description": "class ID, 32 hex digits"
+            }
+          },
+          "required": ["name", "vendor", "cid"],
+          "additionalProperties": false,
+          "description": "the class to test, shown by REAPER as \"VST3: <name> (<vendor>)\": needed without moduleinfo.json or with several Audio Module Classes in it, else checked against it"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!\\.\\.?$)[^\\\\/:*?\"<>|\\u0000-\\u001f]{1,120}$"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy"
         },
         "jsfx": {
           "type": "string",

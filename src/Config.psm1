@@ -80,8 +80,11 @@ function New-HarnessSpec {
     $defs.reportBound = SAny @((SNum -1e15 1e15), (SObj ([ordered]@{ min = (SNum -1e15 1e15); max = (SNum -1e15 1e15) }) -MinKeys 1)) 'a number (exactly that) or { min, max }'
     $defs.reportCriterion = SObj ([ordered]@{ delta = (SRef reportBound); value = (SRef reportBound) }) -MinKeys 1 -Doc 'delta: how much the field grew over the stretch; value: what it reads at its end'
     $defs.reportExpect = SMap $script:IdPattern (SMap $script:FieldPattern (SRef reportCriterion) -Min 1) -Min 1 -Doc 'plugin id -> field -> criterion'
+    $classText = '^[^\u0000-\u001f\u007f-\u009f]{1,120}$'
     $defs.plugin = SObj ([ordered]@{
-            bundle    = (SStr '^[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3$' -Doc 'VST3 bundle directory name, looked up in -PluginDir')
+            bundle    = (SStr '^[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3$' -Doc 'the name of a .vst3 entry in -PluginDir: a bundle directory or a single .vst3 file')
+            class     = (SObj ([ordered]@{ name = (SStr $classText); vendor = (SStr $classText); cid = (SStr '^[0-9A-Fa-f]{32}$' -Doc 'class ID, 32 hex digits') }) @('name', 'vendor', 'cid') -Doc 'the class to test, shown by REAPER as "VST3: <name> (<vendor>)": needed without moduleinfo.json or with several Audio Module Classes in it, else checked against it')
+            resources = (SArr (SStr '^(?!\.\.?$)[^\\/:*?"<>|\u0000-\u001f]{1,120}$') -Min 1 -Max 8 -Unique -Doc 'names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy')
             jsfx      = (SStr -Enum $script:JsfxNames -Doc 'a JSFX shipped with the tool, instead of a bundle')
             expectPdc = (SAny @((SInt 0 1000000), (SStr -Enum 'report')) 'an integer 0..1000000, or "report"' -Doc 'the latency in samples the plugin must report (default 0), or "report": recorded, never compared')
             params    = $params
@@ -534,7 +537,8 @@ function Get-HarnessVariantKey([string]$FxPlugin, [string]$FxState, $FxParams) {
 }
 
 # The plugins: id -> @{ Id; Kind (vst3 | jsfx); Bundle; Jsfx; ExpectPdc (samples, or 'report'); Params; States (name -> source);
-# Report; Probe (name -> ConvertTo-ProbeEntry) }. Report and probe names share one table, without regard to case.
+# Report; Probe (name -> ConvertTo-ProbeEntry); Resources (names); Class (@{ Name; Vendor; Cid upper-case } or $null) }.
+# Report and probe names share one table, without regard to case.
 function ConvertTo-Plugins($Raw, $Problems) {
     $Plugins = [ordered]@{}
     $envs = @{}
@@ -576,9 +580,16 @@ function ConvertTo-Plugins($Raw, $Problems) {
             if (@($probe.get_Values() | Where-Object { $_.Kind -ceq 'dir' }).Count -gt 1) { $Problems.Add("config.plugins.$k.probe: at most one dir variable") }
         }
         $pdc = Get-Or $r 'expectPdc' 0
+        $cls = Get-Or $r 'class' $null
+        $resources = @(Get-Or $r 'resources' @() | ForEach-Object { [string]$_ })
+        if ($hasJs -and ($null -ne $cls -or $resources.Count)) { $Problems.Add("config.plugins.${k}: class and resources are only for VST3 plugins") }
+        # File names: Windows does not tell case apart
+        $once = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($n in $resources) { if (-not $once.Add($n)) { $Problems.Add("config.plugins.$k.resources: '$n' is given twice (names are compared without regard to case)") } }
         $Plugins[$k] = [pscustomobject]@{
             Id = $k; Kind = ($hasJs ? 'jsfx' : 'vst3'); Bundle = [string](Get-Or $r 'bundle' ''); Jsfx = [string](Get-Or $r 'jsfx' ''); ExpectPdc = (($pdc -is [string]) ? 'report' : [int]$pdc)
-            Params = (ConvertTo-ParamTable (Get-Or $r 'params' $null)); States = $States; Report = $report; Probe = $probe
+            Params = (ConvertTo-ParamTable (Get-Or $r 'params' $null)); States = $States; Report = $report; Probe = $probe; Resources = $resources
+            Class = (($null -ne $cls) ? [pscustomobject]@{ Name = [string]$cls['name']; Vendor = [string]$cls['vendor']; Cid = ([string]$cls['cid']).ToUpperInvariant() } : $null)
         }
     }
     $Plugins
@@ -1174,6 +1185,7 @@ function Test-HarnessConfigData {
     $Plugins = ConvertTo-Plugins $Raw.plugins $Problems
     $bundles = @($Plugins.get_Values() | Where-Object { $_.Bundle } | ForEach-Object { $_.Bundle.ToLowerInvariant() })
     if (@($bundles | Sort-Object -Unique).Count -ne $bundles.Count) { $Problems.Add('config.plugins: two plugins use the same bundle') }
+    foreach ($p in @($Plugins.get_Values())) { foreach ($n in $p.Resources) { if ($n.ToLowerInvariant() -cin $bundles) { $Problems.Add("config.plugins.$($p.Id).resources: '$n' is the bundle of a plugin") } } }
     $sig = Get-Or $Raw 'signal' $null
     $Signal = [pscustomobject]@{
         Seconds = [double](Get-Or $sig 'seconds' $script:Defaults.signal.seconds); Seed = [uint32](Get-Or $sig 'seed' $script:Defaults.signal.seed); NoiseDb = [double](Get-Or $sig 'noiseDb' $script:Defaults.signal.noiseDb)
