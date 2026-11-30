@@ -50,7 +50,8 @@ A plugin has exactly one of `bundle` and `jsfx`.
 - `bundle`: the name of a `.vst3` entry in `-PluginDir`: a bundle directory, or a single `.vst3` file. What is on disk
   decides, and the result says which (`layout`: `bundle` or `file`). A bundle's binary is
   `Contents/x86_64-win/<bundle>` inside it; a single file is its own binary. A link or junction, the entry itself or
-  anything in it, is refused in the preflight: copy the files themselves. The name REAPER shows,
+  anything in it, is refused in the preflight: copy the files themselves. So is a bundle holding a directory that
+  cannot be listed. The name REAPER shows,
   `VST3: <name> (<vendor>)`, is that of the class the plugin is tested as (see [class](#class)); two plugins with the
   same name cannot be told apart and are refused in the preflight.
 - `class`: which class of the plugin is tested, required when `moduleinfo.json` does not say it, see [class](#class).
@@ -127,15 +128,20 @@ Not supported:
 1 to 8 names of entries of `-PluginDir`, files or directories, that the plugin needs beside it: some plugins look for
 a folder next to their own file and, without it, run with part of themselves silently missing (a plugin that loses
 its editor's look, for one). Each is copied into the private plugins directory beside the private copies the way the
-bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has no `\` or
-`/` and is not `.` or `..`, has 1 to 120 characters, is not the `bundle` of any plugin and is given once in a plugin
-(both case aside, as Windows compares file names); several plugins may list the same name, which is copied once.
-These are usage errors (exit code 64).
+bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has 1 to 120
+characters, none of `\ / : * ? " < > |` or a control character, and does not end in `.` or a space (Windows would
+read `Helper.dll.` as `Helper.dll`, and `...` as the directory itself); it is not the `bundle` of any plugin and is
+given once in a plugin (both case aside, as Windows compares file names); several plugins may list the same name,
+which is copied once. These are usage errors (exit code 64).
 
-The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir`, that is or
-holds a link or junction, that is or holds a file REAPER would load as a plugin (`*.dll`, `*.vst3`, `*.clap`, any
-case: REAPER scans the private plugins directory and would run it), or that holds more than 2000 files or more than
-256 MiB in all.
+The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir` as an entry of
+exactly its name, that is or holds a link or junction, that is or holds a file REAPER would load as a plugin
+(`*.dll`, `*.vst3`, `*.clap`, any case: REAPER scans the private plugins directory and would run it), that holds a
+directory that cannot be listed, or that holds more than 2000 files or more than 256 MiB in all.
+
+A resource stays beside the plugins only while the configuration lists it: each install first removes the resources
+an earlier install copied into the private plugins directory (the harness keeps their names for that), so a plugin
+run without its `resources`, or with fewer, does not find the old ones beside it. Nothing else there is removed.
 
 The result's `plugins` entry lists each resource with its `name`, `files`, `bytes` and `sha256`
 ([RESULTS.md](RESULTS.md#top-level)).

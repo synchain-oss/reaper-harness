@@ -8,15 +8,18 @@ stays backward compatible or raises that number, and the entry of that version s
 
 - Plugins without `moduleinfo.json`, with several classes, or as a single file. `bundle` names a `.vst3` entry of
   `-PluginDir`, a bundle directory or (new) a single `.vst3` file, which is its own binary; the result's `plugins`
-  says which (`layout`). A link or junction there is refused. `class` (`name`, `vendor`, `cid`) on a VST3 plugin
+  says which (`layout`). A link or junction there is refused, also anywhere inside a bundle: a bundle that holds one
+  (a linked `Contents/Resources`, say) was copied through it before and is now SKIPPED in the preflight; copy the
+  files themselves. `class` (`name`, `vendor`, `cid`) on a VST3 plugin
   names the class to test: optional with one Audio Module Class in `moduleinfo.json` (it must be that one), required
   with several (`cid` picks one) and without `moduleinfo.json`; a class that does not fit is refused before REAPER
   starts, naming the field. Messages and the result say where the class came from (`classFrom`: `moduleinfo` or
   `config`); `version` is null without `moduleinfo.json`. VST3 instruments are not supported.
 - `resources` on a VST3 plugin: 1 to 8 files or directories of `-PluginDir` copied beside the private copies, checked
-  by their hash after copying, each recorded in the result's `plugins` (`name`, `files`, `bytes`, `sha256`). One that
-  is missing, is or holds a link, holds a `*.dll`, `*.vst3` or `*.clap`, or holds more than 2000 files or 256 MiB is
-  refused before REAPER starts.
+  by their hash after copying, each recorded in the result's `plugins` (`name`, `files`, `bytes`, `sha256`). A name
+  ending in `.` or a space is a usage error. One that is missing (as an entry of exactly its name), is or holds a
+  link, holds a `*.dll`, `*.vst3` or `*.clap`, holds a directory that cannot be listed, or holds more than 2000 files
+  or 256 MiB is refused before REAPER starts. Each install first removes the resources an earlier one copied.
 - `run.ps1 -List classes` (with `-ListPlugin` if wanted): one guarded launch with no learn that goes through REAPER's
   list of installed effects (`EnumInstalledFX`), keeps only the entries of the private plugins directory, adds each
   once and reads its name, `fx_ident` and parameter count. Per plugin its classes, with a line to copy into `class`;

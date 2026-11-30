@@ -396,8 +396,15 @@ PASS about the wrong build.
 The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
 it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
 (`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
-(nothing is copied through one), and one over 2000 files or 256 MiB. A resource is copied the way a bundle is, inside
-the private plugins directory only, replacing an older copy there, and the copy must have the hash of its source.
+(nothing is copied through one), and one over 2000 files or 256 MiB. Windows reads some names as others
+(`Helper.dll.` and `Helper.dll ` as `Helper.dll`, `...` as the directory itself), so a resource name may not end in
+`.` or a space, and a resource must be an entry of exactly its name in `-PluginDir`: otherwise a name that does not
+look like a plugin could bring one in. A resource is copied the way a bundle is, inside the private plugins directory
+only, replacing an older copy there, and the copy must have the hash of its source. An older copy is removed only by
+a name Windows reads as an entry of the private plugins directory itself, never the directory or anything above it.
+Each install first removes the resources an earlier install copied (their names are kept in the private
+configuration directory, `Data\reaper-harness\resources.txt`), so a plugin is never tested with a resource beside it
+that its configuration does not list; nothing else of the private plugins directory is removed.
 
 ## Keeping other plugins out
 

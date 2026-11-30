@@ -125,13 +125,15 @@ The console shows the `classes` row and, per class, a line to copy into the conf
 ```
 
 `, the class this configuration uses` ends the line of the class the configuration (its `class` or
-`moduleinfo.json`) names. An entry REAPER shows under another prefix, such as `VST3i:` for an instrument, cannot be
-configured, and its line says so. A plugin REAPER did not list is INCOMPLETE: REAPER was seen to leave a plugin of
-the private plugins directory out of its list, for reasons not known, so a plugin missing from it is never taken to
-have no class. A class added from another file than the private copy is not listed either, and its plugin is
-INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the listing in its
-`listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was listed and 2 when
-one was not.
+`moduleinfo.json`) names; when it names a class and none of those listed is that one (a `cid` that is not the
+plugin's, say), a line `<id>: none of these is the class this configuration uses (cid ...)` follows them. The listing
+does not judge that: a run with that class would. An entry REAPER shows under another prefix, such as `VST3i:` for an
+instrument, cannot be configured, and its line says so. A plugin REAPER did not list is INCOMPLETE: REAPER was seen
+to leave a plugin of the private plugins directory out of its list, for reasons not known, so a plugin missing from
+it is never taken to have no class. A class added from another file than the private copy is not listed either, and
+its plugin is INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the listing
+in its `listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was listed and 2
+when one was not.
 
 ## 4. Run
 
