@@ -413,12 +413,12 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(?!\\.\\.?$)[^\\\\/:*?\"<>|\\u0000-\\u001f]{1,120}$"
+            "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f]{0,119}[^\\\\/:*?\"<>|\\u0000-\\u001f. ]$"
           },
           "minItems": 1,
           "maxItems": 8,
           "uniqueItems": true,
-          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy"
+          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another)"
         },
         "jsfx": {
           "type": "string",

@@ -95,22 +95,27 @@ function Select-HarnessPluginClass($Classes, $Class, [string]$Shown) {
 }
 
 # What a file or directory holds, links not followed: Link (the first link or junction, Path itself included; '' when
-# none) and Loadable (the first entry REAPER would load as a plugin: *.dll, *.vst3, *.clap, any case; '' when none), as
-# paths from Path's own name on; Files (sorted ordinally: path relative to the directory with '/', or the file's own
-# name -> FileInfo) and Bytes. Stops counting past MaxFiles files.
-function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles = [int]::MaxValue) {
+# none), Unreadable (the first directory that could not be listed; '' when none) and Loadable (the first entry REAPER
+# would load as a plugin: *.dll, *.vst3, *.clap, any case; '' when none), as paths from Path's own name on; Files
+# (sorted ordinally: path relative to the directory with '/', or the file's own name -> FileInfo) and Bytes. Stops
+# counting past MaxFiles files. LinkOnly: stops at the first link or unreadable directory and keeps no files.
+function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles = [int]::MaxValue, [switch]$LinkOnly) {
     $root = Get-Item -LiteralPath $Path -Force
     $isDir = $root -is [IO.DirectoryInfo]
     $parent = $isDir ? $root.Parent.FullName : $root.DirectoryName
-    $out = [pscustomobject]@{ Link = ''; Loadable = ''; Files = [Collections.Generic.SortedDictionary[string, IO.FileInfo]]::new([StringComparer]::Ordinal); Bytes = [long]0 }
+    $out = [pscustomobject]@{ Link = ''; Unreadable = ''; Loadable = ''; Files = [Collections.Generic.SortedDictionary[string, IO.FileInfo]]::new([StringComparer]::Ordinal); Bytes = [long]0 }
     $todo = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
     $todo.Push($root)
-    while ($todo.Count -and $out.Files.Count -le $MaxFiles) {
+    while ($todo.Count -and $out.Files.Count -le $MaxFiles -and -not ($LinkOnly -and ($out.Link -or $out.Unreadable))) {
         $i = $todo.Pop()
         $rel = [IO.Path]::GetRelativePath($parent, $i.FullName).Replace('\', '/')
         if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { if (-not $out.Link) { $out.Link = $rel }; continue }
         if (-not $out.Loadable -and $i.Name -match '\.(dll|vst3|clap)$') { $out.Loadable = $rel }
-        if ($i -is [IO.DirectoryInfo]) { foreach ($c in $i.EnumerateFileSystemInfos()) { $todo.Push($c) }; continue }
+        if ($i -is [IO.DirectoryInfo]) {
+            try { foreach ($c in $i.EnumerateFileSystemInfos()) { $todo.Push($c) } } catch { if (-not $out.Unreadable) { $out.Unreadable = $rel } }
+            continue
+        }
+        if ($LinkOnly) { continue }
         $out.Files[($isDir ? $rel.Substring($root.Name.Length + 1) : $root.Name)] = $i
         $out.Bytes += $i.Length
     }
@@ -123,14 +128,25 @@ function Get-HarnessResourceHash($Tree) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($listing))).ToLowerInvariant()
 }
 
-# Why a resource (a file or directory of -PluginDir) cannot go beside the private copies: it is missing, it is or holds
-# a link, it holds what REAPER would load as a plugin (REAPER scans the private plugins directory and would run it), or
-# more than 2000 files or 256 MiB. Returns @{ Why ('' when it can); Scan }.
+# Whether Within holds an entry of exactly the name EntryName (case aside, as Windows compares names). Windows reads
+# some names as others ('x.dll.' and 'x.dll ' as 'x.dll', '...' as Within itself, an 8.3 short name as the long one),
+# and what is found by such a name is not what its name says.
+function Test-HarnessEntryName([string]$Within, [string]$EntryName) {
+    $EntryName -and $EntryName -notmatch '[\\/]' -and [bool]@([IO.DirectoryInfo]::new($Within).EnumerateFileSystemInfos() | Where-Object { [string]::Equals($_.Name, $EntryName, [StringComparison]::OrdinalIgnoreCase) }).Count
+}
+
+# Why a resource (a file or directory of -PluginDir) cannot go beside the private copies: it is missing, it is no entry
+# of exactly its name, it is or holds a link, it holds what REAPER would load as a plugin (REAPER scans the private
+# plugins directory and would run it), a directory in it cannot be listed, or more than 2000 files or 256 MiB.
+# Returns @{ Why ('' when it can); Scan }.
 function Get-HarnessResourceCheck([Parameter(Mandatory)][string]$Source) {
     $leaf = Split-Path -Leaf $Source
-    if (-not (Get-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue)) { return [pscustomobject]@{ Why = "resource $leaf not found in the plugin directory"; Scan = $null } }
+    $no = { param([string]$Why) [pscustomobject]@{ Why = $Why; Scan = $null } }
+    if (-not (Get-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue)) { return & $no "resource $leaf not found in the plugin directory" }
+    if (-not (Test-HarnessEntryName (Split-Path -Parent $Source) $leaf)) { return & $no "resource '$leaf' is no entry of that exact name in the plugin directory (Windows reads the name as another)" }
     $scan = Get-HarnessTreeScan $Source -MaxFiles 2000
     $refusal = if ($scan.Link) { "resource $leaf is or holds a link or junction ($($scan.Link))" }
+    elseif ($scan.Unreadable) { "resource $leaf holds $($scan.Unreadable), which cannot be listed" }
     elseif ($scan.Loadable) { "resource $leaf holds $($scan.Loadable), which REAPER would load as a plugin from the private plugins directory" }
     elseif ($scan.Files.Count -gt 2000) { "resource $leaf holds more than 2000 files" }
     elseif ($scan.Bytes -gt 256MB) { "resource $leaf holds more than 256 MiB" }
@@ -147,8 +163,9 @@ function Get-HarnessPluginEntry([Parameter(Mandatory)][string]$PluginDir, [Param
     $no = { param([string]$Why) $entry.Why = $Why; $entry }
     $item = Get-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue
     if (-not $item) { return & $no "bundle $($Plugin.Bundle) not found in the plugin directory" }
-    $link = (Get-HarnessTreeScan $src).Link
-    if ($link) { return & $no "$($Plugin.Bundle) is or holds a link or junction ($link); copy the files themselves" }
+    $walk = Get-HarnessTreeScan $src -LinkOnly
+    if ($walk.Link) { return & $no "$($Plugin.Bundle) is or holds a link or junction ($($walk.Link)); copy the files themselves" }
+    if ($walk.Unreadable) { return & $no "$($Plugin.Bundle) holds $($walk.Unreadable), which cannot be listed" }
     $isDir = $item -is [IO.DirectoryInfo]
     $entry.Layout = $isDir ? 'bundle' : 'file'
     $entry.Binary = $isDir ? (Get-HarnessBundleBinary $src) : $src
@@ -161,13 +178,20 @@ function Get-HarnessPluginEntry([Parameter(Mandatory)][string]$PluginDir, [Param
 
 function Get-HarnessSha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 
+# Removes Into\Name of the private plugins directory Into when it is there; returns that path. Refused unless Windows
+# reads the path as an entry of Into itself: an empty name, one with a separator, or one Windows reads as another
+# ('x.dll.', '..', '...' and the like, which can lead to Into itself or above it).
+function Remove-HarnessPrivateEntry([string]$Into, [string]$Name) {
+    $dst = Join-Path $Into $Name
+    $exact = $Name -and $Name -notmatch '[\\/]' -and [IO.Path]::GetFullPath($dst) -ceq ([IO.Path]::GetFullPath($Into).TrimEnd('\') + '\' + $Name)
+    if (-not $exact) { throw "refusing to replace '${Name}': not a name of an entry inside the private plugins directory" }
+    if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
+    $dst
+}
+
 # Copies Source into the private plugins directory Into as Name, replacing an older copy there; returns the copy.
 function Copy-HarnessPrivate([string]$Source, [string]$Into, [string]$Name) {
-    $dst = Join-Path $Into $Name
-    if (Test-Path -LiteralPath $dst) {
-        if (-not (Test-HarnessUnder $dst $Into)) { throw "refusing to replace ${Name}: not inside the private plugins directory" }
-        Remove-Item -LiteralPath $dst -Recurse -Force
-    }
+    $dst = Remove-HarnessPrivateEntry $Into $Name
     Copy-Item -LiteralPath $Source -Destination $dst -Recurse
     $dst
 }
@@ -189,14 +213,21 @@ function Copy-HarnessResource([string]$PluginDir, [string]$Into, [string]$Name) 
 # with Info $null (run.ps1 -List classes). Returns rows with Id, Bundle, Layout ('bundle' or 'file'), Source, Private
 # (the copy in the private plugins directory), Binary (private binary), BinaryLeaf, Sha256 (of the binary, full), Info
 # (the class in use) and Resources (the evidence of each resource; one listed by several plugins is copied once).
+# The resources an earlier install copied (their names are kept in Data\reaper-harness\resources.txt) are removed
+# first, so a plugin never finds a resource beside it that this configuration does not list.
 function Install-HarnessPlugins {
     param([Parameter(Mandatory)]$Plugins, [Parameter(Mandatory)][string]$PluginDir, [switch]$AnyClass)
     $cfgDir = Get-HarnessPinnedCfgDir
     $target = Join-Path $cfgDir 'plugins'
     if (-not (Test-HarnessUnder $target $cfgDir)) { throw "the private plugins directory is not inside the configuration directory" }
     $null = New-Item -ItemType Directory -Force -Path $target
+    $vst3 = @($Plugins.get_Values() | Where-Object { $_.Kind -ne 'jsfx' })
+    $kept = Join-Path (Get-HarnessPrivateSubdir 'Data\reaper-harness') 'resources.txt'
+    if (Test-Path -LiteralPath $kept -PathType Leaf) { foreach ($n in @([IO.File]::ReadAllLines($kept) | Where-Object { $_ })) { $null = Remove-HarnessPrivateEntry $target $n } }
+    $names = @($vst3 | ForEach-Object { @($_.PSObject.Properties['Resources'] ? $_.Resources : @()) } | Sort-Object -Unique)
+    [IO.File]::WriteAllLines($kept, [string[]]$names, [Text.UTF8Encoding]::new($false))
     $copied = @{} # resource name, lower case -> its evidence
-    $rows = foreach ($p in @($Plugins.get_Values() | Where-Object { $_.Kind -ne 'jsfx' })) {
+    $rows = foreach ($p in $vst3) {
         $e = Get-HarnessPluginEntry $PluginDir $p
         if ($e.Why -and -not ($AnyClass -and $e.NoClass)) { Stop-Plugin $e.Why }
         $dst = Copy-HarnessPrivate $e.Source $target $p.Bundle

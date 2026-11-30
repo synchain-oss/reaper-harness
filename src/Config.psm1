@@ -84,7 +84,7 @@ function New-HarnessSpec {
     $defs.plugin = SObj ([ordered]@{
             bundle    = (SStr '^[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3$' -Doc 'the name of a .vst3 entry in -PluginDir: a bundle directory or a single .vst3 file')
             class     = (SObj ([ordered]@{ name = (SStr $classText); vendor = (SStr $classText); cid = (SStr '^[0-9A-Fa-f]{32}$' -Doc 'class ID, 32 hex digits') }) @('name', 'vendor', 'cid') -Doc 'the class to test, shown by REAPER as "VST3: <name> (<vendor>)": needed without moduleinfo.json or with several Audio Module Classes in it, else checked against it')
-            resources = (SArr (SStr '^(?!\.\.?$)[^\\/:*?"<>|\u0000-\u001f]{1,120}$') -Min 1 -Max 8 -Unique -Doc 'names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy')
+            resources = (SArr (SStr '^[^\\/:*?"<>|\u0000-\u001f]{0,119}[^\\/:*?"<>|\u0000-\u001f. ]$') -Min 1 -Max 8 -Unique -Doc 'names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another)')
             jsfx      = (SStr -Enum $script:JsfxNames -Doc 'a JSFX shipped with the tool, instead of a bundle')
             expectPdc = (SAny @((SInt 0 1000000), (SStr -Enum 'report')) 'an integer 0..1000000, or "report"' -Doc 'the latency in samples the plugin must report (default 0), or "report": recorded, never compared')
             params    = $params
