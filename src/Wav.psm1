@@ -35,7 +35,8 @@ public sealed class HarnessWavData {
 
 public sealed class HarnessWavScan {
     public HarnessWavData Info; public double Peak; public long Nan, Inf;
-    public string DataSha256; // the payload of the data chunk as stored (Frames x block align bytes from DataAt), lower-case hex
+    // the payload of the data chunk as stored (Frames x block align bytes from DataAt), lower-case hex
+    public string DataSha256;
 }
 
 public sealed class HarnessCompareFacts {
@@ -165,8 +166,8 @@ public static class HarnessWav {
     }
 
     // Peak over the finite samples, NaN and Inf counted apart, without holding the samples; the data as stored is
-    // hashed in the same pass (no chunk header, no pad byte, nothing else of the file): it pins the sample bytes, and a
-    // header written differently (a render time, another chunk) leaves it as it is
+    // hashed in the same pass (no chunk header, no pad byte, nothing else of the file): it pins the sample bytes,
+    // and a header written differently (a render time, another chunk) leaves it as it is
     public static HarnessWavScan Scan(string path) {
         using (var st = Open(path))
         using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)) {
