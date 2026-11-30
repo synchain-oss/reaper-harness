@@ -3070,6 +3070,106 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
         $f.format -ceq 'float32' -and [Math]::Abs($f.peakDb - 20 * [Math]::Log10(0.5)) -lt 1e-5 -and $f.nanCount -eq 1 -and $f.infCount -eq 2 -and
         $null -eq $sf.peakDb -and $sf.nanCount -eq 0 -and $sf.infCount -eq 0 -and $sf.frames -eq 10 -and $sf.format -ceq 'pcm16' -and @($nf.get_Values() | Where-Object { $null -ne $_ }).Count -eq 0)
 
+    # dataSha256: the payload of the data chunk as stored, nothing else of the file. The files are built byte by byte
+    # here: RIFF/WAVE, then the chunks given as id, body, id, body, ... (an odd body gets its pad byte); the expected
+    # hash is taken of the payload bytes built here, not by the code under test
+    $ascii = [Text.Encoding]::ASCII
+    $dataFile = {
+        param([string]$FileLeaf, [object[]]$Parts)
+        $ms = [IO.MemoryStream]::new(); $bw = [IO.BinaryWriter]::new($ms)
+        $bw.Write($ascii.GetBytes('RIFF')); $bw.Write([uint32]0); $bw.Write($ascii.GetBytes('WAVE'))
+        for ($k = 0; $k -lt $Parts.Count; $k += 2) {
+            $body = [byte[]]$Parts[$k + 1]
+            $bw.Write($ascii.GetBytes([string]$Parts[$k])); $bw.Write([uint32]$body.Length); $bw.Write($body); if ($body.Length % 2) { $bw.Write([byte]0) }
+        }
+        $bw.Flush(); $all = $ms.ToArray(); [BitConverter]::GetBytes([uint32]($all.Length - 8)).CopyTo($all, 4)
+        $p = Join-Path $root $FileLeaf; [IO.File]::WriteAllBytes($p, $all); $p
+    }
+    # A fmt chunk at 48000 Hz, of two channels unless given; Extensible: WAVE_FORMAT_EXTENSIBLE (40 bytes), Tag being
+    # its sub-format
+    $fmtOf = {
+        param([int]$Tag, [int]$Bits, [int]$ChannelCount = 2, [switch]$Extensible)
+        $ms = [IO.MemoryStream]::new(); $bw = [IO.BinaryWriter]::new($ms)
+        $bw.Write([uint16]($Extensible ? 0xFFFE : $Tag)); $bw.Write([uint16]$ChannelCount); $bw.Write([uint32]48000); $bw.Write([uint32](48000 * $ChannelCount * $Bits / 8)); $bw.Write([uint16]($ChannelCount * $Bits / 8)); $bw.Write([uint16]$Bits)
+        if ($Extensible) { $bw.Write([uint16]22); $bw.Write([uint16]$Bits); $bw.Write([uint32]3); $bw.Write([uint16]$Tag); $bw.Write([byte[]](0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71)) }
+        $bw.Flush(); , $ms.ToArray()
+    }
+    $shaOfBytes = { param([byte[]]$PayloadBytes) [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($PayloadBytes)).ToLowerInvariant() }
+    $fileSha = { param([string]$Path) (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $describe = {
+        param([string]$FileLeaf, [object[]]$Parts)
+        $why = [Collections.Generic.List[string]]::new()
+        $p = & $dataFile $FileLeaf $Parts
+        [pscustomobject]@{ Path = $p; Facts = (Get-HarnessKeptFileFacts $p "run1/$FileLeaf" $why); Why = $why }
+    }
+    $short = { param($Value) ($Value -is [string] -and $Value.Length -ge 12) ? $Value.Substring(0, 12) : "$Value" }
+    $listBody = $ascii.GetBytes("INFOICMT`u{8}`0`0`0a render")
+    $oddBody = [byte[]](1, 2, 3)
+    $dataSets = @(foreach ($dataSet in @(
+                @('f32', 3, 32, [byte[]]@([single[]](0.5, -0.25, 0.125, 1.0, -1.0, 0.0) | ForEach-Object { [BitConverter]::GetBytes([single]$_) })),
+                @('p16', 1, 16, [byte[]]@([int16[]](1000, -2000, 32767, -32768, 0, 7) | ForEach-Object { [BitConverter]::GetBytes([int16]$_) })))) {
+            $fmtBody = & $fmtOf $dataSet[1] $dataSet[2]
+            $payload = [byte[]]$dataSet[3]
+            $flip = [byte[]]$payload.Clone(); $flip[1] = $flip[1] -bxor 0x01
+            [pscustomobject]@{
+                Name = $dataSet[0]; Payload = $payload; Expected = (& $shaOfBytes $payload)
+                Plain = (& $describe "$($dataSet[0])-plain.wav" @('fmt ', $fmtBody, 'data', $payload))
+                Listed = (& $describe "$($dataSet[0])-list.wav" @('fmt ', $fmtBody, 'LIST', $listBody, 'data', $payload))
+                Padded = (& $describe "$($dataSet[0])-pad.wav" @('fmt ', $fmtBody, 'junk', $oddBody, 'data', $payload, 'id3 ', $oddBody))
+                Flipped = (& $describe "$($dataSet[0])-flip.wav" @('fmt ', $fmtBody, 'data', $flip))
+            }
+        })
+    $dataShown = @($dataSets | ForEach-Object { "$($_.Name): $($_.Plain.Facts.format) $(& $short $_.Plain.Facts.dataSha256) / $(& $short $_.Listed.Facts.dataSha256) / $(& $short $_.Padded.Facts.dataSha256)" }) -join '; '
+    & $add "keep: dataSha256 is the SHA-256 of the data chunk's payload exactly as stored, float32 and pcm16: the same samples behind other headers (a LIST chunk before the data, an odd chunk with its pad byte before and after it) share it while the whole-file sha256 differs ($dataShown)" $false (
+        $dataSets.Count -eq 2 -and @($dataSets | Where-Object {
+                $_.Plain.Facts.dataSha256 -cne $_.Expected -or $_.Listed.Facts.dataSha256 -cne $_.Expected -or $_.Padded.Facts.dataSha256 -cne $_.Expected -or
+                $_.Plain.Facts.sha256 -ceq $_.Listed.Facts.sha256 -or $_.Plain.Facts.sha256 -ceq $_.Padded.Facts.sha256 -or $_.Listed.Facts.sha256 -ceq $_.Padded.Facts.sha256 -or
+                $_.Padded.Facts.sha256 -cne (& $fileSha $_.Padded.Path) -or $_.Plain.Facts.frames -ne 3 -or $_.Padded.Facts.frames -ne 3 -or $_.Plain.Facts.sampleRate -ne 48000 -or $_.Plain.Why.Count -or $_.Listed.Why.Count -or $_.Padded.Why.Count }).Count -eq 0 -and
+        $dataSets[0].Plain.Facts.format -ceq 'float32' -and $dataSets[1].Plain.Facts.format -ceq 'pcm16' -and $dataSets[0].Expected -cmatch '^[0-9a-f]{64}$' -and
+        (@($dataSets[0].Plain.Facts.get_Keys()) -join ',') -ceq 'path,sha256,dataSha256,frames,channels,sampleRate,format,peakDb,nanCount,infCount')
+    & $add "keep: one bit of one sample flipped changes dataSha256, float32 and pcm16 ($(@($dataSets | ForEach-Object { & $short $_.Flipped.Facts.dataSha256 }) -join ', '))" $true (
+        @($dataSets | Where-Object { $_.Flipped.Facts.dataSha256 -cnotmatch '^[0-9a-f]{64}$' -or $_.Flipped.Facts.dataSha256 -ceq $_.Expected -or $_.Flipped.Why.Count }).Count -eq 0)
+    $notWav = Join-Path $root 'not-a-wav.wav'
+    [IO.File]::WriteAllBytes($notWav, $ascii.GetBytes('not a WAV file at all'))
+    $notWhy = [Collections.Generic.List[string]]::new()
+    $notFacts = Get-HarnessKeptFileFacts $notWav 'run1/not-a-wav.wav' $notWhy
+    & $add "keep: a kept file that is not a WAV has its sha256 and a null dataSha256, the reason recorded ($($notWhy -join '; '))" $true (
+        $notFacts.sha256 -ceq (& $fileSha $notWav) -and $notFacts.Contains('dataSha256') -and $null -eq $notFacts.dataSha256 -and $null -eq $notFacts.frames -and
+        ($notWhy -join '; ') -ceq 'not-a-wav.wav could not be read: WAV: not a RIFF/WAVE file')
+
+    # The data chunk's own pad byte: pcm24 mono of 3 frames is a payload of 9 bytes, so a pad byte follows it; it is not
+    # hashed, neither with a LIST chunk after it nor as the last byte of the file
+    $oddPayload = [byte[]](0x10, 0x20, 0x30, 0x40, 0x50, 0xF0, 0x01, 0x02, 0x83)
+    $oddFmt = & $fmtOf 1 24 1
+    $oddFiles = @((& $describe 'p24-odd-list.wav' @('fmt ', $oddFmt, 'data', $oddPayload, 'LIST', $listBody)), (& $describe 'p24-odd-end.wav' @('fmt ', $oddFmt, 'data', $oddPayload)))
+    $oddExpected = & $shaOfBytes $oddPayload
+    & $add "keep: dataSha256 of an odd data chunk (pcm24 mono, 3 frames, 9 bytes) leaves out the chunk's pad byte, with a LIST chunk after it and with the pad byte last in the file ($(@($oddFiles | ForEach-Object { & $short $_.Facts.dataSha256 }) -join ', '))" $false (
+        $oddFiles.Count -eq 2 -and @($oddFiles | Where-Object { $_.Facts.dataSha256 -cne $oddExpected -or $_.Facts.format -cne 'pcm24' -or $_.Facts.channels -ne 1 -or $_.Facts.frames -ne 3 -or $_.Why.Count }).Count -eq 0 -and
+        ([IO.File]::ReadAllBytes($oddFiles[1].Path)).Length -eq 54)
+    # The other formats the reader takes, each the hash of its own stored bytes: pcm24 (3 bytes a sample), pcm32,
+    # float64, and WAVE_FORMAT_EXTENSIBLE (a fmt chunk of 40 bytes) of float32 and pcm24; the float32 samples of the
+    # cases above behind the EXTENSIBLE header keep the plain file's dataSha256
+    $bytePattern = { param([int]$Count) , [byte[]]@(0..($Count - 1) | ForEach-Object { ($_ * 37 + 11) % 256 }) }
+    $formatFiles = @(foreach ($fmtCase in @(
+                @('pcm24', 1, 24, $false, (& $bytePattern 18)), @('pcm32', 1, 32, $false, (& $bytePattern 24)),
+                @('float64', 3, 64, $false, [byte[]]@([double[]](0.5, -0.25, 0.125, 1.0, -1.0, 0.0) | ForEach-Object { [BitConverter]::GetBytes([double]$_) })),
+                @('float32', 3, 32, $true, $dataSets[0].Payload), @('pcm24', 1, 24, $true, (& $bytePattern 18)))) {
+            $casePayload = [byte[]]$fmtCase[4]
+            [pscustomobject]@{
+                Format = $fmtCase[0]; Ext = [bool]$fmtCase[3]; Expected = (& $shaOfBytes $casePayload)
+                Got = (& $describe "$($fmtCase[0])$($fmtCase[3] ? '-ext' : '')-fmt.wav" @('fmt ', (& $fmtOf $fmtCase[1] $fmtCase[2] -Extensible:([bool]$fmtCase[3])), 'data', $casePayload))
+            }
+        })
+    & $add "keep: dataSha256 of pcm24 (3 bytes a sample), pcm32, float64 and WAVE_FORMAT_EXTENSIBLE (float32, pcm24) is the SHA-256 of the payload as stored; the float32 samples behind the EXTENSIBLE header have the plain file's ($(@($formatFiles | ForEach-Object { "$($_.Got.Facts.format)$($_.Ext ? '/ext' : '') $(& $short $_.Got.Facts.dataSha256)" }) -join ', '))" $false (
+        $formatFiles.Count -eq 5 -and @($formatFiles | Where-Object { $_.Got.Facts.dataSha256 -cne $_.Expected -or $_.Got.Facts.format -cne $_.Format -or $_.Got.Facts.frames -ne 3 -or $_.Got.Why.Count }).Count -eq 0 -and
+        $formatFiles[3].Ext -and $formatFiles[3].Got.Facts.dataSha256 -ceq $dataSets[0].Expected -and $formatFiles[3].Got.Facts.sha256 -cne $dataSets[0].Plain.Facts.sha256)
+    # More than one block: the samples are read 65536 at a time, and every block goes into the hash (float32 stereo of
+    # 70000 frames: 140000 samples, three blocks)
+    $blockPayload = [byte[]]::new(70000 * 2 * 4); [Random]::new(1119).NextBytes($blockPayload)
+    $blockFile = & $describe 'f32-blocks.wav' @('fmt ', (& $fmtOf 3 32), 'data', $blockPayload)
+    & $add "keep: dataSha256 of a file of more than one block (float32 stereo, 70000 frames: 140000 samples, read 65536 at a time) is the SHA-256 of the whole payload ($(& $short $blockFile.Facts.dataSha256))" $false (
+        $blockFile.Facts.dataSha256 -ceq (& $shaOfBytes $blockPayload) -and $blockFile.Facts.frames -eq 70000 -and $blockFile.Why.Count -eq 0)
+
     # One scenario kept: with no render, with its render and stem, and by a run of the same second
     $raw = [ordered]@{
         schema = 1; name = 'keep'; plugins = [ordered]@{ gain = [ordered]@{ bundle = 'G.vst3' } }
@@ -3161,10 +3261,10 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     $kh = Invoke-WithModuleStub 'Save-HarnessKeptRender' 'Get-HarnessSha256' $holding { Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 3 -Status 'PASS' -Detail 'ok' }
     $lh = @([IO.File]::ReadAllLines($manifest))
     $eh = ConvertFrom-HarnessJson $lh[-1]
-    & $add "keep: a kept file that cannot be read keeps its line and the stems after it: INCOMPLETE with the reason ($($kh.Detail))" $true (
+    & $add "keep: a kept file that cannot be read keeps its line and the stems after it: INCOMPLETE with the reason, sha256 and dataSha256 of that file null ($($kh.Detail))" $true (
         $kh.Status -ceq 'INCOMPLETE' -and $kh.Detail -ceq 'ok; kept, but gone-256.wav could not be read: the file is in use by another process' -and $lh.Count -eq 4 -and $eh['round'] -eq 3 -and $eh['status'] -ceq 'INCOMPLETE' -and
         $eh['output']['path'] -ceq 'run3/gone-256.wav' -and $null -eq $eh['output']['sha256'] -and $null -eq $eh['output']['frames'] -and $eh['stems'][0]['path'] -ceq 'run3/gone-256-stem-Tone.wav' -and
-        $eh['stems'][0]['sha256'] -cmatch '^[0-9a-f]{64}$' -and (Test-Path -LiteralPath (Join-Path $res "renders/$stamp/run3/gone-256.wav")) -and -not (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Tone.wav')))
+        $eh['stems'][0]['sha256'] -cmatch '^[0-9a-f]{64}$' -and $eh['output'].Contains('dataSha256') -and $null -eq $eh['output']['dataSha256'] -and $eh['stems'][0]['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and (Test-Path -LiteralPath (Join-Path $res "renders/$stamp/run3/gone-256.wav")) -and -not (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Tone.wav')))
     # Local paths: an exception text in the detail, a name a plugin reported. The line is masked as a whole, and the row's
     # copy of it with it
     & $mk

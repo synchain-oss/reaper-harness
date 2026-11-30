@@ -6,6 +6,14 @@ stays backward compatible or raises that number, and the entry of that version s
 
 ## Unreleased
 
+- `dataSha256` next to `sha256` for every kept file a manifest line describes (`output`, `stems`, `comparison.first`
+  and its stems, and so the row's `facts.kept`): all 64 hex digits of the SHA-256 of the payload of its `data` chunk
+  exactly as stored, taken in the same pass over the samples as its peak. Two renders of the same samples share it,
+  while their whole-file `sha256` differ (REAPER writes the time of the render into the file), so it can be compared
+  across runs straight from the manifests; `docs/RESULTS.md` shows how to recompute it with the Python standard
+  library. Null when `sha256` is, or when the file could not be read as a WAV. It covers the sample bytes alone, so
+  compare `frames`, `channels`, `sampleRate` and `format` too; lines written by earlier versions have no `dataSha256`
+  key, read a missing one like null. The manifest and the result stay `schema: 1`.
 - Plugins without `moduleinfo.json`, with several classes, or as a single file. `bundle` names a `.vst3` entry of
   `-PluginDir`, a bundle directory or (new) a single `.vst3` file, which is its own binary; the result's `plugins`
   says which (`layout`). A link or junction there is refused, also anywhere inside a bundle: a bundle that holds one

@@ -617,8 +617,9 @@ bypassed (still loaded, so the chain and its latency are those of the other vari
 `variant: "dry"` and `bypass: true` on every FX. REAPER renders to float32: a kept dry variant of a pcm24 source holds
 the values of the source (x / 2^23), not its bytes, so compare the decoded samples, not the files. REAPER also writes the
 time of the render into the file, so even two renders of identical audio differ in bytes and in the `sha256` the
-manifest gives. The tool's own comparer only reports `identical=yes` for two files of one format and compares values
-only with `maxDiffDb`; it never compares a source file with a render.
+manifest gives, while their `dataSha256`, the hash of the sample data alone, is the same
+([RESULTS.md](RESULTS.md#the-hash-of-the-sample-data)). The tool's own comparer only reports `identical=yes` for two
+files of one format and compares values only with `maxDiffDb`; it never compares a source file with a render.
 
 With the FX bypassed the render stayed identical in value to the source file. Measured on REAPER 7.82 (offline render, 48 kHz,
 a file source with the FX alone on its track): the kept dry variant had a largest absolute difference of 0 against the
@@ -655,9 +656,10 @@ second. `keepFirst: true` keeps it also when the two are identical. The key itse
 Otherwise the first render is a work file like the other references. The line describes it in `comparison.first` (null
 when it is not to be kept; a file of it that could not be moved has `path` null, as `output` does). The whole-file
 hashes of two renders differ even when their audio is identical, because REAPER writes the time of the render into the
-file; `comparison.master.identical` says whether the samples are. A record of whether a plugin is deterministic needs
-`keep` to be in the manifest; without it the row's `facts.comparison` has the same numbers. A repeat whose two renders
-differ keeps two files.
+file; `comparison.master.identical` says whether the samples are, and the `dataSha256` of `first` and of `output`
+(the hash of the sample data alone) are equal exactly when their sample bytes are. A record of whether a plugin is
+deterministic needs `keep` to be in the manifest; without it the row's `facts.comparison` has the same numbers. A
+repeat whose two renders differ keeps two files.
 
 With [probe](#probes) the line has `probe`: the variables and the files collected, in `run<round>/<id>.out/`. The
 files are collected with or without `keep`; without it there is no line, the row lists them (`facts.probe`) and the WAV
