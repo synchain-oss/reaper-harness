@@ -430,6 +430,30 @@ loosely (a single letter adds some plugin), so the full name `VST3: <Name> (<Ven
 adding: the displayed name, `fx_ident` and the class ID of the saved block must all be the expected ones. A plugin
 that does not load is FAIL.
 
+A name is not a file, though: when REAPER shows the name of a plugin under test for another installed effect too (one
+of the machine, or another build left in the private plugins directory that REAPER lists as an entry of its own),
+adding by that name could instantiate that effect, and its code would run before anything could be checked. So every
+launch that adds a plugin under test by name (learning and the sweeps of a [parameter listing](#listing-parameters),
+the `instances` kind, a [class listing](#listing-classes)) first goes once through REAPER's list of installed effects
+(`EnumInstalledFX`) and counts how often each name occurs, compared without regard to case, in memory only: nothing of
+that pass is written. A name counted more than once is not added. Its learn row is INCOMPLETE, not FAIL, since nothing
+of it was tried, and says so: `<plugin> : REAPER shows the name '<name>' for another installed effect too, so it was
+not added (REAPER could load that one)`; a setting of that launch that failed keeps the row FAIL, with both named. A
+parameter listing learns each plugin it lists, so such a plugin is not listed (its learn entry did not pass); the
+sweeps check the same count before their own adds all the same, as a second line. `instances` stops with that error
+before its first cycle (INCOMPLETE). A name not counted at all is added as before: REAPER was seen to leave a plugin
+of the private plugins directory out of its list, and learning such a plugin works; the proof above (`fx_ident`, the
+saved block and the module list) decides there. The count covers the same name only: an effect of another name that
+REAPER's loose matching picks all the same is left to that proof after the add, as before (its code has run by then).
+So is a second file of one class ID: REAPER was seen to list two files of the same plugin and class ID as one entry,
+so the count cannot see them, and adding by that name loaded the other file (an older build left in the private
+plugins directory, say); `fx_ident` and the module list made that row INCOMPLETE, as before. The harness replaces a
+bundle of the same name and removes the resources it copied earlier, but no bundle of another name: a copy left in the
+private plugins directory, under another name, stays there until you remove it, and while REAPER shows its name twice
+every learn of that plugin is INCOMPLETE ([validation record](validation/2026-11-30-learn-unique-names.md)). Not
+counted: the tool's own JSFX, which the transport kind adds by their path under the private `Effects` directory, and a
+named state, which REAPER loads with the project, not by name.
+
 Learning runs in launches of at most `limits.learnBatchSize` settings (default 32), one row each (`learn`, or
 `learn.1` … `learn.<n>`): the first holds every plugin as configured, however many, and then the settings in the
 order the scenarios first use them, those of one scenario together where they fit. Each launch goes through every
@@ -509,15 +533,16 @@ another installed effect too (one of the machine, or another plugin file in the 
 older build another configuration left there), adding it could instantiate that effect, and its code would run. So
 before adding anything the driver goes once through the whole list and counts how often each name occurs (compared
 without regard to case), in memory only: nothing of that pass is written. A name REAPER shows for more than one
-installed effect is not added: that class is not listed and its plugin is INCOMPLETE, saying so. Otherwise no other
-entry has that name, and its `fx_ident` is still checked: a class REAPER added from another file all the same is not
-listed, and its plugin is INCOMPLETE. Adding a plugin runs its code in the REAPER process, as learning does: a
-third-party plugin being listed runs here as it would in a learn launch. No other entry is selected, added or written:
-a plugin another configuration left in the private plugins directory, or one of this configuration that `-ListPlugin`
-leaves out, is never asked for. A class is listed only when it was added under the name it is listed as and its
-`fx_ident` names the private copy, and its plugin is PASS only when the module list showed its binary loaded from the
-private copy and nowhere else. REAPER was seen to leave a plugin of the private plugins directory out of its list, for
-reasons not known, so a configured plugin it did not list is INCOMPLETE, never taken to have no class.
+installed effect is not added: that class is not listed and its plugin is INCOMPLETE, saying so. Learning follows the
+same rule ([above](#learning-the-plugin-blocks)). Otherwise no other entry has that name, and its `fx_ident` is still
+checked: a class REAPER added from another file all the same is not listed, and its plugin is INCOMPLETE. Adding a
+plugin runs its code in the REAPER process, as learning does: a third-party plugin being listed runs here as it would
+in a learn launch. No other entry is selected, asked for or written: a plugin another configuration left in the
+private plugins directory, or one of this configuration that `-ListPlugin` leaves out, is never asked for. A class is
+listed only when it was added under the name it is listed as and its `fx_ident` names the private copy, and its plugin
+is PASS only when the module list showed its binary loaded from the private copy and nowhere else. REAPER was seen to
+leave a plugin of the private plugins directory out of its list, for reasons not known, so a configured plugin it did
+not list is INCOMPLETE, never taken to have no class.
 
 ## No evidence is not a pass
 

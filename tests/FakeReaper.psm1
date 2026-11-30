@@ -21,6 +21,14 @@
 #       with ClassesLeak it adds and reports every entry (a driver whose filter failed). An entry whose Name the list
 #       has more than once (case aside) is reported with shared=1 and not added. Its module list is the binaries it
 #       added. ClassesAdded (a list): the step appends the Name of each entry it adds.
+#       The learn step, its sweeps and the instances step count the names of that list as the driver does (case
+#       aside): a plugin whose name it has more than once is not added (learn: fx<n>_shared=1 and fx<n>_idx=-1; a
+#       sweep: s<s>_shared=1 and _idx=-1; instances: the driver's error, before the first cycle); one it does not
+#       have at all is added. An entry with Steps (a list of step names) is in the list of those steps only, as a
+#       later launch would see it. Added (a list): learn, its sweeps and instances append '<step>: <name>' for each
+#       add by name they make. The sweep's rule only mirrors the driver's second line, and no run reaches it:
+#       the runner sweeps in a parameter listing only, which learns the default variants only, and learning
+#       does not add a default whose name the list has more than once, so it is never swept.
 #       EnvName, EnvSeen (a list): the value of that variable in the environment of every launch ('' when unset)
 #       EnvNames (a list), EnvLog (a list): every launch adds [ordered]@{ args (its arguments joined); <name> (the value
 #       of each of EnvNames in its environment, '' when unset) }
@@ -128,6 +136,12 @@ function Get-FakePdcText($fx) { $script:Spec['PdcUnread'] ? '' : "$(Get-FakePdc 
 function Get-FakeBinaries {
     foreach ($p in $script:Spec.Plugins.get_Values()) { Get-FakeBinary $p }
 }
+
+# REAPER's installed-FX list as a step sees it (Spec.Classes; an entry with Steps only in those steps), and how often
+# it shows each name, case aside (a PowerShell hashtable compares its keys so), as the driver counts them
+function Get-FakeInstalled([string]$ForStep) { @(@($script:Spec['Classes']) | Where-Object { $_ -and (-not $_['Steps'] -or $ForStep -cin $_['Steps']) }) }
+function Get-FakeShown([string]$ForStep) { $shown = @{}; foreach ($c in (Get-FakeInstalled $ForStep)) { $shown[[string]$c.Name] = 1 + ($shown[[string]$c.Name] ?? 0) }; $shown }
+function Add-FakeAdded([string]$AddedWhat) { if ($null -ne $script:Spec['Added']) { $script:Spec['Added'].Add($AddedWhat) } }
 
 # ---- job files ----
 function ConvertFrom-FakeLua([string]$Text) {
@@ -454,6 +468,7 @@ function Invoke-FakeLearn($job, $report) {
     $rpp = [Text.StringBuilder]::new("<REAPER_PROJECT 0.1 `"7.0/win64`" 0 0`n")
     $n = 0
     $made = [Collections.Generic.List[object]]::new() # each entry and the instance it added, for a listing after the save
+    $shown = Get-FakeShown 'learn'
     foreach ($e in @($job['fx'])) {
         $n++
         $key = "fx${n}_"
@@ -464,7 +479,10 @@ function Invoke-FakeLearn($job, $report) {
                 $found = ($fx.Kind -eq 'VST') ? (Find-FakePlugin $fx.Name) : $null
                 if (-not $found) { $fx = $null } else { $fx | Add-Member -NotePropertyName Plugin -NotePropertyValue $found }
             }
+        } elseif ($shown[[string]$e['name']] -gt 1) {
+            $report.Add("${key}shared=1")
         } else {
+            Add-FakeAdded "learn: $($e['name'])"
             $p = Find-FakePlugin $e['name']
             if ($p) {
                 $header = ($p.Kind -eq 'JS') ? "<JS $($p.Ident) `"`"" : "<VST `"$($p.Name)`" `"$($p.Bundle)`" 0 `"`" 1234567890{$($p.Cid)} `"`""
@@ -493,16 +511,15 @@ function Invoke-FakeLearn($job, $report) {
     $null = $rpp.Append(">`n")
     [IO.File]::WriteAllText($job['saveAs'], $rpp.ToString())
     $report.Add('saved=true')
-    Add-FakeListing $job $report $made
+    Add-FakeListing $job $report $made $shown
 }
 
 # The classes step over Spec.Classes (see the header), as the driver does it.
 function Invoke-FakeClasses($job, $report) {
     $listed = @(@($job['binaries']) | ForEach-Object { ([string]$_).Replace('/', '\') })
-    $shown = @{}
-    foreach ($c in @($script:Spec['Classes'])) { $shown[[string]$c.Name] = 1 + ($shown[[string]$c.Name] ?? 0) }
+    $shown = Get-FakeShown 'classes'
     $kept = 0
-    foreach ($c in @($script:Spec['Classes'])) {
+    foreach ($c in (Get-FakeInstalled 'classes')) {
         if (-not $script:Spec['ClassesLeak'] -and ([string]$c.Ident).Replace('/', '\') -notin $listed) { continue }
         if ($kept -eq [int]$job['max']) { $report.Add('classes_capped=1'); break }
         $kept++
@@ -518,8 +535,9 @@ function Invoke-FakeClasses($job, $report) {
 }
 
 # A parameter listing after the save, as the driver reports it: every listed entry's parameters, then the sweeps of an
-# entry on a fresh instance per name. The faults of Spec act on the first listed entry.
-function Add-FakeListing($job, $report, $made) {
+# entry on a fresh instance per name (none for a name the learn step's count has more than once). The faults of Spec
+# act on the first listed entry.
+function Add-FakeListing($job, $report, $made, $shown) {
     $faulty = $true
     foreach ($m in $made) {
         $e = @($job['fx'])[$m.N - 1]
@@ -544,6 +562,8 @@ function Add-FakeListing($job, $report, $made) {
         $swept = @(if ($sweep) { $sweep['names'] })
         for ($s = 1; $s -le $swept.Count; $s++) {
             $q = "${key}s${s}_"
+            if ($shown[[string]$e['name']] -gt 1) { $report.Add("${q}shared=1"); $report.Add("${q}idx=-1"); continue }
+            Add-FakeAdded "sweep: $($e['name'])"
             if ((& $fault 'SweepNoAdd') -and $s -eq 1) { $report.Add("${q}idx=-1"); continue }
             $report.Add("${q}idx=0")
             $report.Add("${q}name=$($fx.Name)$((& $fault 'SweepOtherName') ? ' 2' : '')")
@@ -717,6 +737,10 @@ function Invoke-FakeStep([string]$JobFile) {
         }
         'instances' {
             $behave = 'linger'
+            $shown = Get-FakeShown 'instances'
+            $twins = @(@($job['names']) | Where-Object { $shown[[string]$_] -gt 1 })
+            if ($twins.Count) { $report.Add("error=$($twins[0]) is shown by REAPER for another installed effect too, so it was not added"); break }
+            foreach ($instName in @($job['names'])) { Add-FakeAdded "instances: $instName" }
             $report.Add("cycles_done=$([int]$job['cycles'])"); $report.Add('tracks_left=0')
             foreach ($mark in $job['warmMark'], $job['loopMark']) { [IO.File]::WriteAllText($mark, '1') }
         }

@@ -79,6 +79,16 @@ to read in them.
 Negative rows also have `negative` (true), `builtin`, `expected` (the expected outcome) and `observed`; their
 `status` is PASS only when the observed outcome and the reason both match the case.
 
+A `learn` row is FAIL when a setting of its launch failed (a plugin that did not load or was added as another, a class
+ID or a parameter that is not the one asked for, a state the plugin did not hold), and INCOMPLETE when a tested binary
+was loaded from outside the private copy or never seen loaded, when its launch failed, or when a plugin was not added
+because REAPER shows its name for another installed effect too ([SAFETY.md](SAFETY.md#learning-the-plugin-blocks)):
+nothing of it was tried, and the detail says `<plugin> : REAPER shows the name '<name>' for another installed effect
+too, so it was not added (REAPER could load that one)`. A failed setting next to such a plugin keeps the row FAIL,
+with both named. An `instances` row is INCOMPLETE, with that error of the driver in its detail, when REAPER shows the
+name of one of its plugins for another installed effect too by the time it runs: the step stops before its first
+cycle.
+
 ## Kept renders
 
 A run whose scenarios have `keep` ([CONFIG.md](CONFIG.md#keep)) writes `<ResultDir>/renders/<run stamp>/`:
@@ -188,11 +198,12 @@ A listing (`run.ps1 -List params`, [USAGE.md](USAGE.md#listing-parameters)) writ
 | `plugins[].sweeps[]` | `name`, `index` (the parameter learning sets for that name), `values[]`: `normalized` (as asked), `readNormalized` and `display` (as REAPER read them back), `displayUsable` |
 
 A plugin is PASS when it was listed cleanly and every swept name was found, FAIL when a swept name is not one of its
-parameters, and INCOMPLETE when it was not listed (`why`: its learn entry did not pass, the count of its parameters
-changed while it was read, an instance to sweep could not be added or was not the plugin learned, the driver stopped
-with an error) or some of its parameters could not be read cleanly (they are listed all the same, each with its
-`problem`). The `params` row is the worst of them; with no plugin to list it is INCOMPLETE. Names and display texts
-come from the plugin and are masked like any text of a result file.
+parameters, and INCOMPLETE when it was not listed (`why`: its learn entry did not pass, as for a plugin learning did
+not add because REAPER shows its name for another installed effect too ([above](#a-row-scenarios)); the count of its
+parameters changed while it was read; an instance to sweep could not be added or was not the plugin learned; the
+driver stopped with an error) or some of its parameters could not be read cleanly (they are listed all the same, each
+with its `problem`). The `params` row is the worst of them; with no plugin to list it is INCOMPLETE. Names and display
+texts come from the plugin and are masked like any text of a result file.
 
 ## Class listing
 
@@ -215,11 +226,12 @@ is not listed), when a module of its binary's name was loaded from elsewhere or 
 failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the worst of them;
 with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin being listed are
 selected, added and read at all; any other, a plugin another configuration left in the private plugins directory among
-them, is never selected or added, and nothing of it reaches the result or the console. Each is added by the name
+them, is never selected or asked for, and nothing of it reaches the result or the console. Each is added by the name
 REAPER shows, though, so before adding anything the driver counts, in memory only, how often REAPER shows each name
 (case aside): an entry whose name REAPER shows for another installed effect too (one of the machine, or another plugin
 file in the private plugins directory, such as an older build) is not added, since REAPER could load that one for the
 name, and its plugin's `why` says so. Otherwise no other entry has that name, and its `fx_ident` is still checked.
+Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-row-scenarios)).
 
 ## Example (shortened)
 

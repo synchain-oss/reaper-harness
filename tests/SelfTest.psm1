@@ -2031,7 +2031,7 @@ end
     $listBody = [regex]::Match($driverAll, '(?s)\nlocal function listParams\(key, track, idx\)\r?\n.*?\r?\nend\r?\n').Value
     & $add 'driver: a listing only reads (it sets nothing), and reads the count once more after the last parameter' $true (
         $listBody -and $listBody -cnotmatch 'Set\w*\(' -and $listBody -cmatch '(?s)for p = 0, count - 1 do.*\n    end\r?\n    put\(key \.\. "lcount_end", reaper\.TrackFX_GetNumParams\(track, idx\)\)')
-    $sweepBody = [regex]::Match($driverAll, '(?s)\nlocal function sweepParams\(key, e\)\r?\n.*?\r?\nend\r?\n').Value
+    $sweepBody = [regex]::Match($driverAll, '(?s)\nlocal function sweepParams\(key, e, shown\)\r?\n.*?\r?\nend\r?\n').Value
     & $add 'driver: a sweep adds a fresh instance per name (TrackFX_AddByName with -1), reports its name and fx_ident, and deletes its track again' $true (
         $sweepBody -cmatch '(?s)for s, name in ipairs\(e\.sweep\.names\) do.*?InsertTrackAtIndex.*?TrackFX_AddByName\(track, e\.name, false, -1\).*?put\(q \.\. "name", fxName\).*?put\(q \.\. "ident", named\(track, idx, "fx_ident"\)\).*reaper\.DeleteTrack\(track\)\r?\n    end\r?\nend')
     & $add 'learn report: a plugin that could not be added (index -1) is a failure naming it' $true (@((& $mut { param($r) $r.fx2_idx = '-1' }).Fail -match '^bus could not be added').Count -eq 1)
@@ -2058,6 +2058,17 @@ end
     & $add 'learn report: a saved block with another class ID is a failure' $true (@((& $check (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).Fail -match 'saved block has class ID').Count -eq 1)
     & $add 'learn report: two blocks on a learn track is a failure (which one would be the plugin?)' $true (@((& $check (& $report) (& $savedOf '5A1B2C3D4E5F60718293A4B5C6D7E8F9' 2)).Fail -match 'has 2 plugin blocks').Count -eq 1)
     & $add 'learn report: no saved project at all is a failure for every variant' $true ((& $check (& $report) $null).Fail.Count -eq 2)
+    # An entry the driver did not add because REAPER shows its name for another installed effect too (fx<n>_shared)
+    $sharedLearnWhy = "gain (variant 1) : REAPER shows the name 'VST3: Fixture Gain (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    $sharedOnly = & $mut { param($r) foreach ($k in @($r.get_Keys() | Where-Object { $_ -like 'fx1_*' })) { $r.Remove($k) }; $r.fx1_shared = '1'; $r.fx1_idx = '-1' }
+    $sharedWithKeys = & $mut { param($r) $r.fx1_shared = '1' }
+    $sharedNextToFail = & $mut { param($r) $r.fx1_shared = '1'; $r.fx2_offline = 'true' }
+    & $add "learn report: an entry the driver did not add because REAPER shows its name for another installed effect too (shared) is INCOMPLETE with the reason, not a failure, also when the report has other keys of it; nothing of it is taken ($(@($sharedOnly.Incomplete) -join ' | '))" $true (
+        (@($sharedOnly.Incomplete) -join '|') -ceq $sharedLearnWhy -and $sharedOnly.Fail.Count -eq 0 -and -not $sharedOnly.Blocks.ContainsKey('gain|g') -and -not $sharedOnly.Reads.ContainsKey('gain|g') -and
+        (@($sharedWithKeys.Incomplete) -join '|') -ceq $sharedLearnWhy -and $sharedWithKeys.Fail.Count -eq 0 -and -not $sharedWithKeys.Blocks.ContainsKey('gain|g') -and -not $sharedWithKeys.Reads.ContainsKey('gain|g'))
+    & $add "learn report: next to an entry not added for its name the other entries are judged as before: taken when clean, a failure when offline ($(@($sharedNextToFail.Fail) -join ' | '))" $true (
+        $sharedWithKeys.Blocks.ContainsKey('bus|') -and $sharedWithKeys.Foreign.Count -eq 0 -and (@($sharedNextToFail.Fail) -join '|') -clike 'bus is offline*' -and @($sharedNextToFail.Incomplete).Count -eq 1 -and
+        -not $sharedNextToFail.Blocks.ContainsKey('bus|') -and $ok.Incomplete.Count -eq 0)
     # A named state: REAPER loads it from the block on its track; with nothing set on top it must come back as given
     $stBlock = @('<VST "VST3: Fixture Gain (Fixture Audio)" "Fixture Gain.vst3" 0 "" 1234567890{5A1B2C3D4E5F60718293A4B5C6D7E8F9} ""', 'FAKESTATE QUlFRA==', '>')
     $stTable = [ordered]@{ 'gain@quiet' = [pscustomobject]@{ Plugin = 'gain'; State = 'quiet'; Lines = $stBlock; Sha = '0123456789ab' } }
@@ -2332,7 +2343,7 @@ function Get-VariantCases([string]$Tmp, [string]$RepoRoot) {
     $inst = @{ a = [pscustomobject]@{ Binary = $binA; BinaryLeaf = 'A.vst3' }; b = [pscustomobject]@{ Binary = $binB; BinaryLeaf = 'B.vst3' } }
     $same = { param($x, $y) [string]::Equals($x, $y, [StringComparison]::OrdinalIgnoreCase) }
     $ent = { param([string]$Plugin, [string]$EntryKey) [pscustomobject]@{ Key = $EntryKey; Plugin = $Plugin; State = ''; Params = [ordered]@{} } }
-    $chk = { param([string[]]$Clean, [string[]]$Fail = @(), [string[]]$FromOutside = @()) $bl = @{}; foreach ($k in $Clean) { $bl[$k] = @('x') }; [pscustomobject]@{ Fail = $Fail; Foreign = $FromOutside; Blocks = $bl } }
+    $chk = { param([string[]]$Clean, [string[]]$Fail = @(), [string[]]$FromOutside = @(), [string[]]$NotAdded = @()) $bl = @{}; foreach ($k in $Clean) { $bl[$k] = @('x') }; [pscustomobject]@{ Fail = $Fail; Incomplete = $NotAdded; Foreign = $FromOutside; Blocks = $bl } }
     $jsTable = @{ js = [pscustomobject]@{ Name = 'JS: js'; AddName = 'JS:js.jsfx'; Ident = 'js.jsfx' } }
     $verdict = { param($BatchEntries, $CheckResult, [hashtable]$ModuleList, [string]$LaunchFailed = '') Get-HarnessLearnVerdict -Variants $BatchEntries -Check $CheckResult -LaunchWhy $LaunchFailed -Installed $inst -Jsfx $jsTable -Seen $ModuleList -SameFile $same }
     $aOnly = @((& $ent 'a' 'a|x'), (& $ent 'js' 'js|'))
@@ -2362,6 +2373,16 @@ function Get-VariantCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'learn verdict: a launch that failed is INCOMPLETE and commits nothing' $true ($noLaunch.Status -ceq 'INCOMPLETE' -and $noLaunch.Detail -ceq 'the learn launch failed: timed out after 30 s' -and $noLaunch.Commit.Count -eq 0 -and -not $noLaunch.Foreign)
     $jsOnly = & $verdict @((& $ent 'js' 'js|')) (& $chk @('js|')) @{}
     & $add 'learn verdict: a batch of JSFX only has no binary to prove and passes on fx_ident' $false ($jsOnly.Status -ceq 'PASS' -and $jsOnly.Modules.Verdict -ceq 'NoBinary' -and $jsOnly.Detail -clike '*no plugin binary to check (only JSFX)*')
+    # An entry not added because REAPER shows its name for another installed effect too: nothing of it was tried
+    $sharedWhyA = "a : REAPER shows the name 'VST3: A (V)' for another installed effect too, so it was not added (REAPER could load that one)"
+    $notAddedV = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @('b|y') -NotAdded @($sharedWhyA)) @{ 'B.vst3' = @($binB) }
+    $notAddedSeen = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @('b|y') -NotAdded @($sharedWhyA)) @{ 'A.vst3' = @($binA); 'B.vst3' = @($binB) }
+    & $add "learn verdict: an entry not added for a name REAPER shows for another installed effect too is INCOMPLETE, not FAIL, saying so first (its binary unseen as well), also with every binary seen; the clean entries are committed ($($notAddedV.Detail))" $true (
+        $notAddedV.Status -ceq 'INCOMPLETE' -and $notAddedV.Detail -ceq "$sharedWhyA; the module list never showed A.vst3 loaded, so the private copy is not proven" -and ($notAddedV.Commit -join ',') -ceq 'b|y' -and
+        -not $notAddedV.Foreign -and $notAddedSeen.Status -ceq 'INCOMPLETE' -and $notAddedSeen.Detail -ceq $sharedWhyA -and ($notAddedSeen.Commit -join ',') -ceq 'b|y')
+    $notAddedFail = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @() @('b is offline') -NotAdded @($sharedWhyA)) @{ 'B.vst3' = @($binB) }
+    & $add "learn verdict: a failed entry next to one not added for its name is FAIL, naming both ($($notAddedFail.Detail))" $true (
+        $notAddedFail.Status -ceq 'FAIL' -and $notAddedFail.Detail -ceq "b is offline; $sharedWhyA" -and $notAddedFail.Commit.Count -eq 0)
     # Which failed launch stops learning: one launch of a batch as its Lua step ends (no REAPER, no ini written)
     $stopDir = Join-Path $Tmp 'learn-stop'
     $null = New-Item -ItemType Directory -Force -Path $stopDir
@@ -2585,6 +2606,9 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         ($swOk.NotFound -join ',') -ceq 'Volume')
     $swMut = { param([scriptblock]$Edit) $r = & $sweepRep; & $Edit $r; & $read $r $sw }
     & $add 'listing: an instance to sweep that was not added is a problem of the whole listing' $true (& $whole (& $swMut { param($r) $r.fx1_s1_idx = '-1' }) "the instance to sweep 'Gain' could not be added (index '-1')")
+    $sharedSweepWhy = "the instance to sweep 'Gain': REAPER shows the name 'VST3: Fixture Gain (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    & $add 'listing: an instance to sweep the driver did not add because REAPER shows its name for another installed effect too (shared) is a problem of the whole listing, saying so, whatever else is reported of it' $true (
+        (& $whole (& $swMut { param($r) $r.fx1_s1_shared = '1'; $r.fx1_s1_idx = '-1' }) $sharedSweepWhy) -and (& $whole (& $swMut { param($r) $r.fx1_s1_shared = '1' }) $sharedSweepWhy))
     & $add 'listing: a swept value that was not read back, or read back outside 0..1, is a problem of the whole listing' $true (
         (& $whole (& $swMut { param($r) $r.Remove('fx1_s1_v2') }) "*'Gain': value 2 was not read back") -and (& $whole (& $swMut { param($r) $r.Remove('fx1_s1_v1_display') }) '*value 1 was not read back') -and
         (& $whole (& $swMut { param($r) $r.fx1_s1_v2 = '1.500000000' }) "*'Gain': value 2 was not read back") -and (& $whole (& $swMut { param($r) $r.fx1_s1_v1 = '-0.500000000' }) "*'Gain': value 1 was not read back"))
@@ -2761,10 +2785,33 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         $classStep -cmatch 'if kept == job\.max then\r?\n\s+put\("classes_capped", 1\)\r?\n\s+break\r?\n\s+end\r?\n\s+kept = kept \+ 1' -and $classStep.IndexOf('kept == job.max') -gt $filterAt)
     & $add 'driver: the classes step adds each entry by its name on a track of its own, reads it, then deletes the FX and the track' $true (
         $classStep -cmatch '(?s)InsertTrackAtIndex.*TrackFX_AddByName\(track, name, false, -1\).*put\(q \.\. "fxname", fxName\).*put\(q \.\. "fxident", named\(track, idx, "fx_ident"\)\).*put\(q \.\. "nparams", reaper\.TrackFX_GetNumParams\(track, idx\)\).*wait\(0\.5\)\r?\n\s+reaper\.TrackFX_Delete\(track, idx\)\r?\n\s+end\r?\n\s+reaper\.DeleteTrack\(track\)')
-    $countPass = [regex]::Match($classStep, '(?s)\n    local shown = \{\}\r?\n.*?\n    end\r?\n').Value
-    & $add 'driver: before that filter the classes step counts how often REAPER shows each name (case aside), through EnumInstalledFX until its first value is false, in memory only: that pass writes, adds and inserts nothing' $true (
-        $countPass -cmatch '\A\n    local shown = \{\}\r?\n    local j = 0\r?\n    while true do\r?\n        local ok, name = reaper\.EnumInstalledFX\(j\)\r?\n        if not ok then break end\r?\n        j = j \+ 1\r?\n        if type\(name\) == "string" then shown\[name:lower\(\)\] = \(shown\[name:lower\(\)\] or 0\) \+ 1 end\r?\n    end\r?\n\z' -and
-        $countPass -cnotmatch '\bput\(|TrackFX_|InsertTrack|\bio\.|\bos\.' -and $classStep.IndexOf($countPass) -lt $filterAt -and @([regex]::Matches($classStep, '\bshown\b')).Count -eq 4 -and @([regex]::Matches($classStep, '\bj\b')).Count -eq 4)
+    # One counting pass in the file, which every step that adds a plugin under test by name calls once before its first add
+    $driverText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua'))
+    $countFn = [regex]::Match($driverText, '(?s)\nlocal function countNames\(\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: one helper counts how often REAPER shows each name (case aside), through EnumInstalledFX until its first value is false, in memory only: it writes, adds and inserts nothing; the only other EnumInstalledFX is the classes step''s selection' $true (
+        $countFn -cmatch '\A\nlocal function countNames\(\)\r?\n    local shown = \{\}\r?\n    local j = 0\r?\n    while true do\r?\n        local ok, name = reaper\.EnumInstalledFX\(j\)\r?\n        if not ok then break end\r?\n        j = j \+ 1\r?\n        if type\(name\) == "string" then shown\[name:lower\(\)\] = \(shown\[name:lower\(\)\] or 0\) \+ 1 end\r?\n    end\r?\n    return shown\r?\nend\r?\n\z' -and
+        $countFn -cnotmatch '\bput\(|TrackFX_|InsertTrack|\bio\.|\bos\.' -and @([regex]::Matches($driverText, 'reaper\.EnumInstalledFX\(')).Count -eq 2 -and @([regex]::Matches($classStep, 'EnumInstalledFX\(i\)')).Count -eq 1)
+    & $add 'driver: the rule: a name counted more than once is not added, one not counted at all is (sharedName)' $true (
+        $driverText -cmatch '\nlocal function sharedName\(shown, name\) return \(shown\[name:lower\(\)\] or 0\) > 1 end\r?\n' -and @([regex]::Matches($driverText, 'function sharedName')).Count -eq 1)
+    & $add 'driver: the classes step takes its count from that helper, before the filter and its add' $true (
+        @([regex]::Matches($classStep, 'countNames\(\)')).Count -eq 1 -and $classStep -cmatch '\n    local shown = countNames\(\)\r?\n    local kept = 0\r?\n    local i = 0\r?\n    while true do\r?\n' -and
+        @([regex]::Matches($classStep, '\bshown\b')).Count -eq 2 -and @([regex]::Matches($classStep, '\bj\b')).Count -eq 0)
+    $stepOf = { param([string]$StepName) [regex]::Match($driverText, "(?s)\nfunction steps\.$StepName\(\)\r?\n.*?\r?\nend\r?\n").Value }
+    $learnText = & $stepOf 'learn'; $instText = & $stepOf 'instances'; $transText = & $stepOf 'transport'
+    $sweepText = [regex]::Match($driverText, '(?s)\nlocal function sweepParams\(key, e, shown\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: the learn step counts once, before its first add, and adds an entry by name only when its name is not shown for another effect too: else fx<n>_shared=1 and index -1; a preloaded entry is not added by name' $true (
+        @([regex]::Matches($learnText, 'countNames\(\)')).Count -eq 1 -and $learnText -cmatch '\n    local shown = countNames\(\)\r?\n    local added = \{\}\r?\n    for n, e in ipairs\(job\.fx\) do\r?\n' -and
+        @([regex]::Matches($learnText, 'TrackFX_AddByName')).Count -eq 1 -and
+        $learnText -cmatch 'if e\.preloaded then[^\n]*\r?\n            idx = \(reaper\.TrackFX_GetCount\(track\) == 1\) and 0 or -1\r?\n        elseif sharedName\(shown, e\.name\) then\r?\n            put\(key \.\. "shared", 1\)\r?\n            idx = -1\r?\n        else\r?\n            idx = reaper\.TrackFX_AddByName\(track, e\.name, false, -1\)\r?\n        end\r?\n')
+    & $add 'driver: a sweep takes the learn step''s count (no second pass) and adds nothing for a name shown for another effect too: s<s>_shared=1 and index -1 per name, before its only add' $true (
+        $learnText -cmatch 'pcall\(sweepParams, "fx" \.\. n \.\. "_", e, shown\)' -and $sweepText -cnotmatch 'countNames' -and @([regex]::Matches($sweepText, 'TrackFX_AddByName')).Count -eq 1 -and
+        $sweepText -cmatch '\A\nlocal function sweepParams\(key, e, shown\)\r?\n    if sharedName\(shown, e\.name\) then\r?\n        for s in ipairs\(e\.sweep\.names\) do put\(key \.\. "s" \.\. s \.\. "_shared", 1\); put\(key \.\. "s" \.\. s \.\. "_idx", -1\) end\r?\n        return\r?\n    end\r?\n')
+    & $add 'driver: the instances step counts once and stops with an error naming a name shown for another effect too before the first cycle and its marks, so it adds nothing' $true (
+        $instText -cmatch '\n    openAndWait\(job\.project\)\r?\n    local shown = countNames\(\)\r?\n    for _, name in ipairs\(job\.names\) do\r?\n        if sharedName\(shown, name\) then error\(name \.\. " is shown by REAPER for another installed effect too, so it was not added", 0\) end\r?\n    end\r?\n' -and
+        $instText.IndexOf('sharedName(') -lt $instText.IndexOf('touch(') -and $instText.IndexOf('sharedName(') -lt $instText.IndexOf('TrackFX_AddByName') -and @([regex]::Matches($instText, 'TrackFX_AddByName')).Count -eq 1)
+    & $add 'driver: the transport step''s adds (the tool''s own probe and feed JSFX, by their path) are the only adds the count does not guard, and every add of the file is one of those named here' $true (
+        $transText -cnotmatch 'countNames\(\)|sharedName\(' -and $transText -cmatch '-- The tool''s own JSFX, added by their path under the private Effects directory: no name count' -and @([regex]::Matches($transText, 'TrackFX_AddByName\((clock|tested), job\.(probe|feed), ')).Count -eq 3 -and
+        @([regex]::Matches($driverText, 'TrackFX_AddByName\(')).Count -eq 7 -and @([regex]::Matches($driverText, 'countNames\(\)')).Count -eq 4)
     $sharedAt = $classStep.IndexOf('if type(name) ~= "string" or shown[name:lower()] ~= 1 then')
     & $add 'driver: the classes step adds no kept entry whose name REAPER shows for another installed effect too: it writes c<k>_shared=1 and inserts no track; the only add is in the other branch' $true (
         $sharedAt -gt $filterAt -and $sharedAt -lt $classStep.IndexOf('InsertTrackAtIndex') -and @([regex]::Matches($classStep, 'TrackFX_AddByName|InsertTrackAtIndex')).Count -eq 2 -and

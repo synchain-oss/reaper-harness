@@ -4,10 +4,11 @@
 -- environment variable REAPER_HARNESS_JOB. The driver runs one step, writes "key=value" lines to job.result (last
 -- line done=1) and quits REAPER. Errors are written as error=... before quitting; only the hang step never quits
 -- (for the watchdog negative cases). Every wait yields to REAPER's message loop through a coroutine.
---   learn       open the learn project; add each plugin by name on its own track (or take the one a state block
---               already put there), set parameters by name and read them back, save the project (the runner takes
---               the plugin blocks from that file); for a parameter listing, after the save, read every parameter of
---               each instance and sweep the parameters asked for on a fresh instance each
+--   learn       open the learn project; add each plugin by name on its own track, unless REAPER shows that name for
+--               another installed effect too (or take the one a state block already put there), set parameters by
+--               name and read them back, save the project (the runner takes the plugin blocks from that file); for
+--               a parameter listing, after the save, read every parameter of each instance and sweep the
+--               parameters asked for on a fresh instance each, added by name under the same rule
 --   classes     go through REAPER's installed-FX list and, for each entry whose file is the private binary of a
 --               plugin being listed (and no other), add it once by its name on a track of its own and read it back,
 --               unless REAPER shows that name for another installed effect too (run.ps1 -List classes)
@@ -15,7 +16,8 @@
 --               every FX's reported latency; save a copy when asked (it shows the state each plugin holds)
 --   savereopen  open a project, read its FX, then cycles times: save it as a new file, open that and read the FX again
 --   instances   add and remove plugin instances many times; touch a mark file after the warm-up and at the end so
---               the runner can sample handle and memory counts there
+--               the runner can sample handle and memory counts there; a plugin whose name REAPER shows for
+--               another installed effect too is an error before the first cycle, and nothing is added
 --   transport   open a project, read it back like device, then take the tested track through a list of transport, arm
 --               and monitoring states and count, per state, the blocks its FX chain is run with and what they carry
 --   render      open a project, read the plugin reports once the plugins have stopped, render it, read them again
@@ -207,11 +209,39 @@ local function listParams(key, track, idx)
     put(key .. "lcount_end", reaper.TrackFX_GetNumParams(track, idx))
 end
 
+-- A plugin under test is added by the name REAPER shows (TrackFX_AddByName), and a name is not a file: when REAPER
+-- shows it for another installed effect too (one of the machine, or an older build another configuration left in the
+-- private plugins directory), adding it could instantiate that effect, and its code would run. So each step that adds
+-- one by name (learn and its sweeps, instances, classes) first counts how often REAPER shows each name, case aside,
+-- once and before its first add: in memory only, the pass writes, adds and inserts nothing. A name counted more than
+-- once is never added (sharedName). One not counted at all is added as before: REAPER was seen to leave a plugin of
+-- the private plugins directory out of its list, and fx_ident shows which file was loaded. Not counted: the tool's
+-- own JSFX the transport step adds by their path under the private Effects directory, and a state block, which
+-- REAPER loads with the project, not by name.
+local function countNames()
+    local shown = {}
+    local j = 0
+    while true do
+        local ok, name = reaper.EnumInstalledFX(j)
+        if not ok then break end
+        j = j + 1
+        if type(name) == "string" then shown[name:lower()] = (shown[name:lower()] or 0) + 1 end
+    end
+    return shown
+end
+
+local function sharedName(shown, name) return (shown[name:lower()] or 0) > 1 end
+
 -- Sweeps of entry e (e.sweep = { names, values }): per name s, a fresh instance on a track of its own at the end, so
 -- every sweep starts from the defaults; <key>s<s>_idx, _name and _ident of that instance, _index of the first parameter
 -- of that name (as findParam finds it) or missing, and per value v (1-based) the value set and read back as learn does:
--- _v<v>, _v<v>_display, _v<v>_dexact. The track is deleted again.
-local function sweepParams(key, e)
+-- _v<v>, _v<v>_display, _v<v>_dexact. The track is deleted again. With e.name shown for another effect too (shown:
+-- the learn step's count) nothing is added: <key>s<s>_shared=1 and _idx=-1 for each name.
+local function sweepParams(key, e, shown)
+    if sharedName(shown, e.name) then
+        for s in ipairs(e.sweep.names) do put(key .. "s" .. s .. "_shared", 1); put(key .. "s" .. s .. "_idx", -1) end
+        return
+    end
     for s, name in ipairs(e.sweep.names) do
         local q = key .. "s" .. s .. "_"
         reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)
@@ -246,6 +276,7 @@ local steps = {}
 -- job.project: one track per entry, in order (named learn-<n>, or after the template track of its state), empty or
 -- holding a state block; entry n is on track n whatever its name; job.fx: list of { name = the name to add
 -- it by, preloaded = true when the track already holds it, params = { { name, value, display? } ... } }; job.saveAs.
+-- An entry whose name REAPER shows for another installed effect too is not added (countNames): fx<n>_shared=1.
 -- Reported per entry n (1-based): fx<n>_idx (-1 = REAPER could not add it, or the state block did not load),
 -- fx<n>_name, fx<n>_ident, fx<n>_offline, fx<n>_nparams, and per parameter k:
 -- fx<n>_p<k>=<normalized read back> or missing, fx<n>_p<k>_display=<text read back>; fx<n>_pdc once every
@@ -260,6 +291,7 @@ function steps.learn()
         reaper.Main_OnCommand(40023, 0) -- File: New project
         wait(0.5)
     end
+    local shown = countNames()
     local added = {}
     for n, e in ipairs(job.fx) do
         local track = reaper.GetTrack(0, n - 1)
@@ -269,12 +301,15 @@ function steps.learn()
             reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "learn-" .. n, true)
         end
         local idx
-        if e.preloaded then
+        local key = "fx" .. n .. "_"
+        if e.preloaded then -- loaded with the project from its state block, not by name
             idx = (reaper.TrackFX_GetCount(track) == 1) and 0 or -1
+        elseif sharedName(shown, e.name) then
+            put(key .. "shared", 1)
+            idx = -1
         else
             idx = reaper.TrackFX_AddByName(track, e.name, false, -1)
         end
-        local key = "fx" .. n .. "_"
         put(key .. "idx", idx)
         if idx >= 0 then
             local _, name = reaper.TrackFX_GetFXName(track, idx, "")
@@ -308,7 +343,7 @@ function steps.learn()
     end
     for n, e in ipairs(job.fx) do
         if added[n] and e.sweep then
-            local ok, err = pcall(sweepParams, "fx" .. n .. "_", e)
+            local ok, err = pcall(sweepParams, "fx" .. n .. "_", e, shown)
             if not ok then put("fx" .. n .. "_serror", err) end
         end
     end
@@ -329,17 +364,8 @@ function steps.classes()
     local function norm(path) return (path:gsub("/", "\\")):lower() end
     local listed = {}
     for _, path in ipairs(job.binaries) do listed[norm(path)] = true end
-    -- An entry is added by its name, so a name REAPER shows for more than one installed effect (case aside) could
-    -- load another effect than the entry: how often REAPER shows each name is counted here, in memory only, and
-    -- nothing of it is written.
-    local shown = {}
-    local j = 0
-    while true do
-        local ok, name = reaper.EnumInstalledFX(j)
-        if not ok then break end
-        j = j + 1
-        if type(name) == "string" then shown[name:lower()] = (shown[name:lower()] or 0) + 1 end
-    end
+    -- Each kept entry is added by its name, so only when it is the one entry REAPER shows under that name
+    local shown = countNames()
     local kept = 0
     local i = 0
     while true do
@@ -408,9 +434,13 @@ function steps.savereopen()
 end
 
 -- job.names: plugin names to add on each cycle's track, in order; job.cycles, job.warmup, job.play, job.warmMark,
--- job.loopMark.
+-- job.loopMark. A name REAPER shows for another installed effect too (countNames) is an error before the first cycle.
 function steps.instances()
     openAndWait(job.project)
+    local shown = countNames()
+    for _, name in ipairs(job.names) do
+        if sharedName(shown, name) then error(name .. " is shown by REAPER for another installed effect too, so it was not added", 0) end
+    end
     local made = 0
     if job.warmup == 0 then -- no warm-up cycles: the first sample is taken before the first cycle
         touch(job.warmMark)
@@ -490,6 +520,7 @@ function steps.transport()
     end
     reaper.SetMediaTrackInfo_Value(tested, "I_RECINPUT", -1)
     reaper.SetMediaTrackInfo_Value(tested, "I_RECMODE", 2)
+    -- The tool's own JSFX, added by their path under the private Effects directory: no name count (see countNames)
     local cfx = reaper.TrackFX_AddByName(clock, job.probe, false, -1000)
     local pfx = reaper.TrackFX_AddByName(tested, job.probe, false, -1000)
     put("clock_ident", cfx >= 0 and named(clock, cfx, "fx_ident") or "")
