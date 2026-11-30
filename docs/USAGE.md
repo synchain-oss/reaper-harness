@@ -114,8 +114,11 @@ launch and no learn. The VST3 plugins of the configuration (or those `-ListPlugi
 error) are installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is
 accepted for this listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver
 goes through REAPER's list of installed effects, keeps only the entries whose file is the private copy of a plugin
-being listed, adds each on a track of its own, reads the name it shows, its `fx_ident` and its parameter count, and
-removes it again. No other plugin is added, also not one another configuration left in the private plugins directory.
+being listed, adds each on a track of its own by the name REAPER shows (as learning does), reads that name, its
+`fx_ident` and its parameter count, and removes it again. No other entry is selected or added, also not one another
+configuration left in the private plugins directory. But when another plugin file there has the same name as a kept
+entry (an older build, say), REAPER may load that one for the name, and its code runs; that class is then not listed
+and the plugin is INCOMPLETE, because its `fx_ident` names another file.
 `-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
 runs within `limits.learnTimeoutSec`.
 

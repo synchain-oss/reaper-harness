@@ -162,8 +162,11 @@ by its name, was added as something else, from another file than the private cop
 count (that class is not listed), when a module of its binary's name was loaded from elsewhere or none was seen, or
 when the launch failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the
 worst of them; with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin
-being listed are added and read at all; any other, a plugin another configuration left in the private plugins
-directory among them, is never added, and nothing of it reaches the result or the console.
+being listed are selected, added and read at all; any other, a plugin another configuration left in the private
+plugins directory among them, is never selected or added, and nothing of it reaches the result or the console. Each is
+added by the name REAPER shows, though, so when another plugin file there has the same name (an older build, say),
+REAPER may load that one for it and its code runs; that class then has another file in `fx_ident`, is not listed, and
+the plugin is INCOMPLETE.
 
 ## Example (shortened)
 

@@ -502,14 +502,18 @@ them, at most 256, and writes nothing about any other entry, not even how many t
 is not the private copy of a plugin being listed (compared by file identity, as the module list is) is dropped as
 well, so what reaches the result and the console are the classes of the plugins you listed, masked like any text.
 
-Each kept entry is added on a track of its own by the name REAPER shows, read (its name, `fx_ident` and parameter
-count) and deleted with its track; the project is never saved. Adding a plugin runs its code in the REAPER process, as
-learning does: a third-party plugin being listed runs here as it would in a learn launch. No other entry is added: a
-plugin another configuration left in the private plugins directory, or one of this configuration that `-ListPlugin`
-leaves out, is not run by the listing. A class is listed only when it was added under the name it is listed as and its
-`fx_ident` names the private copy, and its plugin is PASS only when the module list showed its binary loaded from the
-private copy and nowhere else. REAPER was seen to leave a plugin of the private plugins directory out of its list, for
-reasons not known, so a configured plugin it did not list is INCOMPLETE, never taken to have no class.
+Each kept entry is added on a track of its own, read (its name, `fx_ident` and parameter count) and deleted with its
+track; the project is never saved. Entries are selected by the private binary, but each is added by the name REAPER
+shows (`TrackFX_AddByName`), the way learning adds plugins. Adding a plugin runs its code in the REAPER process, as
+learning does: a third-party plugin being listed runs here as it would in a learn launch. No other entry is selected,
+added or written: a plugin another configuration left in the private plugins directory, or one of this configuration
+that `-ListPlugin` leaves out, is never asked for. A selected name is still only a name, though: when another plugin
+file in the private plugins directory has the same name (an older build another configuration left there, say),
+REAPER may instantiate that one for it, and its code runs. That class is then not listed and its plugin is INCOMPLETE,
+because its `fx_ident` names another file. A class is listed only when it was added under the name it is listed as
+and its `fx_ident` names the private copy, and its plugin is PASS only when the module list showed its binary loaded
+from the private copy and nowhere else. REAPER was seen to leave a plugin of the private plugins directory out of its
+list, for reasons not known, so a configured plugin it did not list is INCOMPLETE, never taken to have no class.
 
 ## No evidence is not a pass
 
