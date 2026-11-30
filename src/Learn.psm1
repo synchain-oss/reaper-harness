@@ -531,7 +531,8 @@ function Read-HarnessClassListing {
 # and for the row: PASS when at least one class was listed, every class it saw was read cleanly and the module list
 # showed its binary loaded from the private copy only; INCOMPLETE otherwise (REAPER may leave a plugin out of its list).
 # NotRead: what the result says before anything was read; LaunchWhy: why the launch failed; Seen: its module list.
-# Returns @{ Status; Detail; Facts; Lines (a "class" line to copy into the configuration per class); Listing (masked) }.
+# Returns @{ Status; Detail; Facts; Lines (a "class" line to copy into the configuration per class, and a line when
+# none of a plugin's classes is the one the configuration uses); Listing (masked) }.
 function Get-HarnessClassListing {
     param([Parameter(Mandatory)]$Ctx, $FromDriver = $null, [string]$NotRead = '', [string]$LaunchWhy = '', [hashtable]$Seen = @{}, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
@@ -557,6 +558,7 @@ function Get-HarnessClassListing {
             $about = "$(Format-HarnessCount $c.params 'parameter')$(($c.selected -eq $true) ? ', the class this configuration uses' : '')"
             $lines.Add(($null -ne $c.name) ? "${id}: `"class`": $(ConvertTo-HarnessJsonText ([ordered]@{ name = $c.name; vendor = $c.vendor; cid = $c.cid })), $about" : "${id}: REAPER shows it as '$($c.reaperName)', which is not a VST3 effect: it cannot be configured ($about)")
         }
+        if ($classes.Count -and $row.Info -and -not @($classes | Where-Object { $_.selected -eq $true }).Count) { $lines.Add("${id}: none of these is the class this configuration uses (cid $($row.Info.Cid))") }
         $entries.Add([ordered]@{ id = $id; bundle = $row.Bundle; layout = $row.Layout; sha256 = $row.Sha256.Substring(0, 12); status = ($why ? 'INCOMPLETE' : 'PASS'); why = ($why ? $why : $null); classes = $classes })
     }
     $status = ($whys.Count -or -not $entries.Count) ? 'INCOMPLETE' : 'PASS'
