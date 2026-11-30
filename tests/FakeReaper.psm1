@@ -26,7 +26,9 @@
 #       sweep: s<s>_shared=1 and _idx=-1; instances: the driver's error, before the first cycle); one it does not
 #       have at all is added. An entry with Steps (a list of step names) is in the list of those steps only, as a
 #       later launch would see it. Added (a list): learn, its sweeps and instances append '<step>: <name>' for each
-#       add by name they make.
+#       add by name they make. The sweep's rule only mirrors the driver's second line, and no run reaches it:
+#       the runner sweeps in a parameter listing only, which learns the default variants only, and learning
+#       does not add a default whose name the list has more than once, so it is never swept.
 #       EnvName, EnvSeen (a list): the value of that variable in the environment of every launch ('' when unset)
 #       EnvNames (a list), EnvLog (a list): every launch adds [ordered]@{ args (its arguments joined); <name> (the value
 #       of each of EnvNames in its environment, '' when unset) }
