@@ -7,6 +7,8 @@
 # the launch opens already has its block (from the template or state file), so REAPER loads that state. The plugin
 # blocks REAPER wrote into the saved project are what every other project of the round uses, so no plugin state is
 # ever written by hand.
+# A name REAPER shows for another installed effect too is not added (the driver counts the names): that entry is
+# INCOMPLETE, since nothing of it was tried.
 # Checks: each FX was added (TrackFX_AddByName matches loosely, so the name REAPER shows must equal the expected
 # "VST3: <Name> (<Vendor>)" exactly), is not offline, fx_ident names the private binary and the class ID of the class in
 # use (moduleinfo.json or the configured class), the saved block has that class ID too, and every parameter exists and reads back as configured.
@@ -160,8 +162,9 @@ function Split-HarnessFxIdent([string]$Ident) {
 # AddName, Ident) describe what was asked; States ("<plugin>@<state>" -> state with Lines) the named states; Report is
 # the driver's key=value table; Saved is Get-HarnessFxBlocks of the saved project; TrackNames the names the learn
 # project gave the tracks (learn-<n> where missing); SameFile (a, b) decides whether two paths are one file (default
-# Test-HarnessSameFile). Returns @{ Fail; Foreign; Blocks (variant key -> lines, only for entries that failed nothing);
-# Names (id -> name REAPER shows);
+# Test-HarnessSameFile). Returns @{ Fail; Incomplete (entries not added: REAPER shows their name for another installed
+# effect too, fx<n>_shared, whatever else is reported); Foreign; Blocks (variant key -> lines, only for entries that
+# failed nothing); Names (id -> name REAPER shows);
 # AddNames (id -> name to add it by); Reads (variant key -> Name, Pdc, Params (name -> Read, Display) as reported, and
 # the Sr and Block they were read at) }.
 function Test-HarnessLearnReport {
@@ -169,6 +172,7 @@ function Test-HarnessLearnReport {
           [Parameter(Mandatory)][hashtable]$Report, $Saved, [string[]]$TrackNames = @(), [scriptblock]$SameFile)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
     $fail = [Collections.Generic.List[string]]::new()
+    $incomplete = [Collections.Generic.List[string]]::new()
     $foreign = [Collections.Generic.List[string]]::new()
     $blocks = @{}
     $names = @{}
@@ -188,6 +192,7 @@ function Test-HarnessLearnReport {
         # Only an entry that added no failure of its own is taken (an offline plugin goes on to be checked, and is not)
         $failsBefore = $fail.Count
         $foreignBefore = $foreign.Count
+        if ($Report.ContainsKey("${k}shared")) { $incomplete.Add("$label : REAPER shows the name '$($addNames[$v.Plugin])' for another installed effect too, so it was not added (REAPER could load that one)"); continue }
         $idx = $Report["${k}idx"]
         if ($idx -ne '0') {
             $fail.Add($v.State ? "$label did not load from its state block (index $idx)" : "$label could not be added as '$($addNames[$v.Plugin])' (index $idx): the plugin did not load or is not known to REAPER"); continue
@@ -232,18 +237,19 @@ function Test-HarnessLearnReport {
         $blocks[$v.Key] = $list[0].Lines
         $reads[$v.Key] = [pscustomobject]@{ Name = $Report["${k}name"]; Pdc = $Report["${k}pdc"]; Params = $readParams; Sr = $script:LearnRate; Block = $script:LearnBlock }
     }
-    [pscustomobject]@{ Fail = $fail.ToArray(); Foreign = $foreign.ToArray(); Blocks = $blocks; Names = $names; AddNames = $addNames; Reads = $reads }
+    [pscustomobject]@{ Fail = $fail.ToArray(); Incomplete = $incomplete.ToArray(); Foreign = $foreign.ToArray(); Blocks = $blocks; Names = $names; AddNames = $addNames; Reads = $reads }
 }
 
 # Pure function: the outcome of one learn batch from what its launch showed. Check: Test-HarnessLearnReport of it ($null
 # when the launch failed: LaunchWhy); Installed: VST3 id -> install row; Jsfx: JSFX id -> row; Seen: the module list of
 # the launch. In this order: a tested binary from outside the private copy (any installed binary in the module list,
 # also in a batch of JSFX only, or an fx_ident) is INCOMPLETE and commits nothing (Foreign); a launch that failed is
-# INCOMPLETE; an entry that failed is FAIL; a binary of a plugin of this batch never seen loaded is INCOMPLETE
-# (binaries of plugins of other batches may be unseen). Commit: the keys of entries that failed nothing whose plugin was
-# proven in this launch (a VST3 by its binary Private in the module list, a JSFX of Jsfx by fx_ident and its saved
-# block; a plugin that is neither is never committed). Modules: the module verdict over the binaries of this batch's
-# plugins (NoBinary when it has none).
+# INCOMPLETE; an entry that failed is FAIL (the entries not added are named too); an entry not added because REAPER
+# shows its name for another installed effect too (Check.Incomplete: nothing of it was tried) or a binary of a plugin
+# of this batch never seen loaded is INCOMPLETE (binaries of plugins of other batches may be unseen), each named.
+# Commit: the keys of entries that failed nothing whose plugin was proven in this launch (a VST3 by its binary Private
+# in the module list, a JSFX of Jsfx by fx_ident and its saved block; a plugin that is neither is never committed).
+# Modules: the module verdict over the binaries of this batch's plugins (NoBinary when it has none).
 function Get-HarnessLearnVerdict {
     param([Parameter(Mandatory)][object[]]$Variants, $Check = $null, [string]$LaunchWhy = '', [hashtable]$Installed = @{}, [hashtable]$Jsfx = @{}, [hashtable]$Seen = @{}, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
@@ -266,10 +272,11 @@ function Get-HarnessLearnVerdict {
             }
         })
     $proof = ($mod.Verdict -ceq 'NoBinary') ? 'no plugin binary to check (only JSFX), each JSFX found at its private path (fx_ident)' : 'every tested binary loaded from the private copy (module list and fx_ident)'
+    $unseen = ($mod.Verdict -cnotin 'Proven', 'NoBinary') ? "the module list never showed $(@($mod.Binaries.get_Keys() | Where-Object { $mod.Binaries[$_] -eq 'Unseen' }) -join ', ') loaded, so the private copy is not proven" : ''
     $status, $detail = if ($why.Count) { 'INCOMPLETE', ('not the private copy: ' + ($why -join '; ')) }
     elseif ($LaunchWhy) { 'INCOMPLETE', "the learn launch failed: $LaunchWhy" }
-    elseif ($Check.Fail.Count) { 'FAIL', ($Check.Fail -join '; ') }
-    elseif ($mod.Verdict -cnotin 'Proven', 'NoBinary') { 'INCOMPLETE', "the module list never showed $(@($mod.Binaries.get_Keys() | Where-Object { $mod.Binaries[$_] -eq 'Unseen' }) -join ', ') loaded, so the private copy is not proven" }
+    elseif ($Check.Fail.Count) { 'FAIL', ((@($Check.Fail) + @($Check.Incomplete)) -join '; ') }
+    elseif ($Check.Incomplete.Count -or $unseen) { 'INCOMPLETE', (@(@($Check.Incomplete) + $unseen | Where-Object { $_ }) -join '; ') }
     else { 'PASS', "$($Variants.Count) plugin variants learned; $proof" }
     [pscustomobject]@{ Status = $status; Detail = $detail; Commit = $commit; Modules = $mod; Foreign = [bool]$why.Count }
 }
@@ -333,8 +340,9 @@ function Invoke-HarnessLearn {
 # Installed: the install row of a VST3 (Binary, Info.Cid), or Jsfx: the row of a JSFX (Ident); SameFile as above.
 # Returns @{ Count; Nparams; Params; Sweeps; NotFound; Unclean; HostBy; Problem }. Problem, and nothing else is kept,
 # when: the driver stopped listing or sweeping; the count is missing, not a whole number up to 65536 or not the same at the end; a
-# parameter has no name; an instance to sweep was not added, is not the plugin that was learned (its name, binary and
-# class ID, or its JSFX path) or a swept value was not read back. A parameter whose value is not a number from 0 to 1,
+# parameter has no name; an instance to sweep was not added (_shared: REAPER shows its name for another installed
+# effect too), is not the plugin that was learned (its name, binary and class ID, or its JSFX path) or a swept value
+# was not read back. A parameter whose value is not a number from 0 to 1,
 # that has no display text, or whose name is not exact (a control character, or not UTF-8) gets a problem of its own and
 # counts in Unclean. REAPER's own parameters (host): an ident that is ':bypass', ':wet' or ':delta' (case-sensitive), with
 # nothing or the parameter's own index in decimal in front (REAPER 7.82 gives '612:wet' to parameter 612, and
@@ -394,6 +402,7 @@ function Read-HarnessParamListing {
     for ($s = 1; $s -le $swept.Count; $s++) {
         $q = "${Key}s${s}_"
         $label = "the instance to sweep '$($swept[$s - 1])'"
+        if ($Report.ContainsKey("${q}shared")) { $problems.Add("${label}: REAPER shows the name '$($Report["${Key}name"])' for another installed effect too, so it was not added (REAPER could load that one)"); continue }
         if ([string]$Report["${q}idx"] -cnotmatch '^\d+$') { $problems.Add("$label could not be added (index '$($Report["${q}idx"])')"); continue }
         if ([string]$Report["${q}name"] -cne [string]$Report["${Key}name"]) { $problems.Add("$label was added as '$($Report["${q}name"])', not as '$($Report["${Key}name"])'"); continue }
         $sid = [string]$Report["${q}ident"]
