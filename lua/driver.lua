@@ -4,10 +4,11 @@
 -- environment variable REAPER_HARNESS_JOB. The driver runs one step, writes "key=value" lines to job.result (last
 -- line done=1) and quits REAPER. Errors are written as error=... before quitting; only the hang step never quits
 -- (for the watchdog negative cases). Every wait yields to REAPER's message loop through a coroutine.
---   learn       open the learn project; add each plugin by name on its own track (or take the one a state block
---               already put there), set parameters by name and read them back, save the project (the runner takes
---               the plugin blocks from that file); for a parameter listing, after the save, read every parameter of
---               each instance and sweep the parameters asked for on a fresh instance each
+--   learn       open the learn project; add each plugin by name on its own track, unless REAPER shows that name for
+--               another installed effect too (or take the one a state block already put there), set parameters by
+--               name and read them back, save the project (the runner takes the plugin blocks from that file); for
+--               a parameter listing, after the save, read every parameter of each instance and sweep the
+--               parameters asked for on a fresh instance each, added by name under the same rule
 --   classes     go through REAPER's installed-FX list and, for each entry whose file is the private binary of a
 --               plugin being listed (and no other), add it once by its name on a track of its own and read it back,
 --               unless REAPER shows that name for another installed effect too (run.ps1 -List classes)
@@ -15,7 +16,8 @@
 --               every FX's reported latency; save a copy when asked (it shows the state each plugin holds)
 --   savereopen  open a project, read its FX, then cycles times: save it as a new file, open that and read the FX again
 --   instances   add and remove plugin instances many times; touch a mark file after the warm-up and at the end so
---               the runner can sample handle and memory counts there
+--               the runner can sample handle and memory counts there; a plugin whose name REAPER shows for
+--               another installed effect too is an error before the first cycle, and nothing is added
 --   transport   open a project, read it back like device, then take the tested track through a list of transport, arm
 --               and monitoring states and count, per state, the blocks its FX chain is run with and what they carry
 --   render      open a project, read the plugin reports once the plugins have stopped, render it, read them again
