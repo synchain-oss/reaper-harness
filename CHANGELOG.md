@@ -21,10 +21,11 @@ stays backward compatible or raises that number, and the entry of that version s
   link, holds a `*.dll`, `*.vst3` or `*.clap`, holds a directory that cannot be listed, or holds more than 2000 files
   or 256 MiB is refused before REAPER starts. Each install first removes the resources an earlier one copied.
 - `run.ps1 -List classes` (with `-ListPlugin` if wanted): one guarded launch with no learn that goes through REAPER's
-  list of installed effects (`EnumInstalledFX`), keeps only the entries of the private plugins directory, adds each
-  once and reads its name, `fx_ident` and parameter count. Per plugin its classes, with a line to copy into `class`;
-  a plugin REAPER did not list is INCOMPLETE. Nothing else of REAPER's list is written or counted, and the scan cache
-  is not read. The result file ends `-list-classes.json`. The configuration and the result stay `schema: 1`.
+  list of installed effects (`EnumInstalledFX`), keeps only the entries whose file is the private copy of a plugin
+  being listed, adds each once and reads its name, `fx_ident` and parameter count. Per plugin its classes, with a line
+  to copy into `class`; a plugin REAPER did not list is INCOMPLETE. Nothing else of REAPER's list is added, written or
+  counted, not even a plugin another configuration left in the private plugins directory, and the scan cache is not
+  read. The result file ends `-list-classes.json`. The configuration and the result stay `schema: 1`.
 - `windows.capture` on a transport state with `holdMs`: 1 to 8 rising offsets in ms of the hold, none after `holdMs`,
   at most 32 shots a scenario, none in a negative case (refused before REAPER starts otherwise). At each, a PNG of the
   client area of the first held window of the state, the plugin's floating window of this REAPER, taken by the harness

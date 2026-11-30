@@ -494,21 +494,21 @@ listing still refuse it.
 
 REAPER's plugin scan cache still never goes into results, logs or the repository. The listing does not open or read
 `reaper-vstplugins64.ini` (the scan shield writes it exactly as for any run): it asks the REAPER it started, through
-REAPER's own `EnumInstalledFX`, which is the list of every plugin installed on the machine. So the driver keeps only
-the entries whose file, slashes made backslashes and compared without regard to case, is inside the private plugins
-directory the job names, at most 256 of them, and writes nothing about any other entry, not even how many there are.
-In PowerShell an entry that is no configured plugin's private copy (compared by file identity, as the module list is)
-is dropped too, so what reaches the result and the console are the classes of the plugins you configured, masked like
-any text.
+REAPER's own `EnumInstalledFX`, which is the list of every plugin installed on the machine. So the job names, by its
+full path, the private binary of each plugin being listed (those of the configuration, or of `-ListPlugin`), and the
+driver keeps only the entries whose file, slashes made backslashes and compared without regard to case, is one of
+them, at most 256, and writes nothing about any other entry, not even how many there are. In PowerShell an entry that
+is not the private copy of a plugin being listed (compared by file identity, as the module list is) is dropped as
+well, so what reaches the result and the console are the classes of the plugins you listed, masked like any text.
 
 Each kept entry is added on a track of its own by the name REAPER shows, read (its name, `fx_ident` and parameter
 count) and deleted with its track; the project is never saved. Adding a plugin runs its code in the REAPER process, as
-learning does: a third-party plugin of the private plugins directory runs here as it would in a learn launch, and so
-does a plugin another configuration left there, which is added and then left out of what is written. A class
-is listed only when it was added under the name it is listed as and its `fx_ident` names the private copy, and its
-plugin is PASS only when the module list showed its binary loaded from the private copy and nowhere else. REAPER was
-seen to leave a plugin of the private plugins directory out of its list, for reasons not known, so a configured plugin
-it did not list is INCOMPLETE, never taken to have no class.
+learning does: a third-party plugin being listed runs here as it would in a learn launch. No other entry is added: a
+plugin another configuration left in the private plugins directory, or one of this configuration that `-ListPlugin`
+leaves out, is not run by the listing. A class is listed only when it was added under the name it is listed as and its
+`fx_ident` names the private copy, and its plugin is PASS only when the module list showed its binary loaded from the
+private copy and nowhere else. REAPER was seen to leave a plugin of the private plugins directory out of its list, for
+reasons not known, so a configured plugin it did not list is INCOMPLETE, never taken to have no class.
 
 ## No evidence is not a pass
 

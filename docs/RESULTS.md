@@ -155,15 +155,15 @@ A class listing (`run.ps1 -List classes`, [USAGE.md](USAGE.md#listing-classes)) 
 | `plugins` | per VST3 plugin of the configuration (or of `-ListPlugin`), in its order: `id`, `bundle`, `layout`, `sha256` (12 hex digits), `status`, `why` (null when there is nothing to say), `classes` |
 | `plugins[].classes[]` | per entry of REAPER's list of installed effects whose file is the plugin's private copy, in REAPER's order: `reaperName` (the name REAPER shows), `name` and `vendor` (`reaperName` split as `VST3: <name> (<vendor>)` at its last ` (`; both null under another prefix, such as `VST3i:` for an instrument, which cannot be configured), `cid` (from `fx_ident` once added), `params` (its parameter count), `selected` (true for the class the configuration's `class` or `moduleinfo.json` names, false for another, null when neither names one) |
 
-A plugin is PASS when at least one class of it was listed, every entry of its file was added and read cleanly, and
-the module list showed its binary loaded from the private copy only. It is INCOMPLETE when REAPER listed no class of
-it (REAPER was seen to leave a plugin of the private plugins directory out of its list), when an entry could not be
-added by its name, was added as something else, from another file than the private copy (`fx_ident`) or without a
-parameter count (that class is not listed), when a module of its binary's name was loaded from elsewhere or none was
-seen, or when the launch failed or more than 256 entries of REAPER's list are in the private plugins directory. The
-`classes` row is the worst of them; with no plugin to list it is INCOMPLETE. Only entries whose file is in the private
-plugins directory are read at all; one that is no configured plugin's private copy (a plugin of another configuration
-left there) is left out, and nothing else of REAPER's list reaches the result or the console.
+A plugin is PASS when at least one class of it was listed, every entry of its file was added and read cleanly, and the
+module list showed its binary loaded from the private copy only. It is INCOMPLETE when REAPER listed no class of it
+(REAPER was seen to leave a plugin of the private plugins directory out of its list), when an entry could not be added
+by its name, was added as something else, from another file than the private copy (`fx_ident`) or without a parameter
+count (that class is not listed), when a module of its binary's name was loaded from elsewhere or none was seen, or
+when the launch failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the
+worst of them; with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin
+being listed are added and read at all; any other, a plugin another configuration left in the private plugins
+directory among them, is never added, and nothing of it reaches the result or the console.
 
 ## Example (shortened)
 

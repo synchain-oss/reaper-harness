@@ -113,8 +113,9 @@ Like a parameter listing it is a run of one round, under every guard of a run, a
 launch and no learn. The VST3 plugins of the configuration (or those `-ListPlugin` names; a JSFX there is a usage
 error) are installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is
 accepted for this listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver
-goes through REAPER's list of installed effects, keeps only the entries in the private plugins directory, adds each on
-a track of its own, reads the name it shows, its `fx_ident` and its parameter count, and removes it again.
+goes through REAPER's list of installed effects, keeps only the entries whose file is the private copy of a plugin
+being listed, adds each on a track of its own, reads the name it shows, its `fx_ident` and its parameter count, and
+removes it again. No other plugin is added, also not one another configuration left in the private plugins directory.
 `-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
 runs within `limits.learnTimeoutSec`.
 
