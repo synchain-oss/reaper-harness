@@ -2802,6 +2802,49 @@ try {
     }
 }
 
+# ---- a plugin under test is never added by a name REAPER shows for another installed effect too ----
+# REAPER's installed-FX list as the stand-in shows it: the private gain and bus, and in two cases an effect outside the
+# private plugins directory that REAPER shows under gain's name (case aside), to every step or to instances only. The
+# instances scenario needs a learn launch of every plugin first, then its own launch.
+$twinGainFile = Join-Path $Work 'elsewhere\Gain Twin.vst3'
+$uniqueList = @(@{ Name = 'VST3: Fixture Gain (Fixture Audio)'; Ident = $gainPriv }, @{ Name = 'VST3: Fixture Bus (Fixture Audio)'; Ident = $busPriv })
+$uniqueAdded = [Collections.Generic.List[string]]::new()
+$uniqueCfg = $e2e.Clone(); $uniqueCfg.ResultDir = Join-Path $Work 'e2e-unique'
+$uniqueRun = {
+    param([object[]]$Installed)
+    $uniqueAdded.Clear()
+    Set-FakeReaper @{ Pwsh = $pwshExe; CfgDir = $pinned.Dir; Plugins = $plugins; Seen = $seenArgs; OwnModules = $true; Added = $uniqueAdded; Classes = $Installed }
+    $uniqueRes = Invoke-HarnessSuite @uniqueCfg -Only '^instances$' -NoNegative -SelfTestHooks $hooks -InformationVariable uniqueSaid
+    $saidLines = @($uniqueSaid | ForEach-Object { [string]$_.MessageData }) + @(Complete-HarnessRun -Outcome $uniqueRes -ResultDir $uniqueCfg.ResultDir 6>&1 | ForEach-Object { "$_" })
+    $resultName = [regex]::Match(($saidLines -join "`n"), 'result (\S+\.json)').Groups[1].Value
+    [pscustomobject]@{
+        Res = $uniqueRes; Exit = $saidLines[-1]; Added = ($uniqueAdded -join '|'); Rows = (@($uniqueRes.runs[0].scenarios | ForEach-Object { "$($_.id)=$($_.status)" }) -join ',')
+        Text = ((@($saidLines) -join "`n") + "`n" + ($resultName ? [IO.File]::ReadAllText((Join-Path $uniqueCfg.ResultDir $resultName)) : ''))
+    }
+}
+$learnRowOf = { param($RunOut) try { & $rowOf $RunOut.Res 'learn' } catch { $null } }
+try {
+    $plainOut = & $uniqueRun $uniqueList
+    $twinOut = & $uniqueRun ($uniqueList + @(@{ Name = 'vst3: fixture gain (fixture audio)'; Ident = $twinGainFile }))
+    $instOut = & $uniqueRun ($uniqueList + @(@{ Name = 'VST3: Fixture Gain (Fixture Audio)'; Ident = $twinGainFile; Steps = @('instances') }))
+} finally {
+    Set-FakeReaper @{ Pwsh = $pwshExe; CfgDir = $pinned.Dir; Plugins = $plugins; Seen = $seenArgs }
+}
+Write-Case "unique names end to end: a plugin whose name REAPER shows once is learned and added by instances as before: PASS, exit 0 ($($plainOut.Rows); exit $($plainOut.Exit); $($plainOut.Added))" $false (
+    & $holds { $plainOut.Res.verdict -ceq 'PASS' -and $plainOut.Exit -eq 0 -and $plainOut.Rows -ceq 'learn=PASS,instances=PASS' -and
+        $plainOut.Added -clike '*learn: VST3: Fixture Gain (Fixture Audio)*' -and $plainOut.Added -clike '*instances: VST3: Fixture Gain (Fixture Audio)*' })
+$twinWhyLearn = "gain : REAPER shows the name 'VST3: Fixture Gain (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+Write-Case "unique names end to end: a plugin whose name REAPER shows for an effect outside the private plugins directory too (case aside) is not added: the learn row INCOMPLETE with the reason, not FAIL, its binary never loaded, the others learned, exit 2, and nothing of the other effect in the result or on the console ($($twinOut.Rows); exit $($twinOut.Exit); $(try { (& $learnRowOf $twinOut).detail } catch { 'no row' }))" $true (
+    & $holds { $twinOut.Res.verdict -ceq 'INCOMPLETE' -and $twinOut.Exit -eq 2 -and $twinOut.Rows -ceq 'learn=INCOMPLETE,instances=INCOMPLETE' -and
+        (& $learnRowOf $twinOut).detail -ceq "$twinWhyLearn; the module list never showed Fixture Gain.vst3 loaded, so the private copy is not proven" -and
+        (& $learnRowOf $twinOut).facts.binaries['Fixture Gain.vst3'] -ceq 'Unseen' -and (& $learnRowOf $twinOut).facts.binaries['Fixture Bus.vst3'] -ceq 'Private' -and
+        $twinOut.Added -cnotlike '*Fixture Gain*' -and $twinOut.Added -clike '*learn: VST3: Fixture Bus (Fixture Audio)*' -and
+        (& $rowOf $twinOut.Res 'instances').detail -clike 'not run: *(see the learn row)' -and $twinOut.Text -clike "*$twinWhyLearn*" -and $twinOut.Text -cnotmatch 'Gain Twin|elsewhere' })
+Write-Case "unique names end to end: a name REAPER shows for another effect too by the time instances runs stops that step before its first cycle: INCOMPLETE with the driver's error, nothing added by it, exit 2 ($($instOut.Rows); exit $($instOut.Exit); $(try { (& $rowOf $instOut.Res 'instances').detail } catch { 'no row' }))" $true (
+    & $holds { $instOut.Res.verdict -ceq 'INCOMPLETE' -and $instOut.Exit -eq 2 -and $instOut.Rows -ceq 'learn=PASS,instances=INCOMPLETE' -and
+        (& $rowOf $instOut.Res 'instances').detail -ceq 'the Lua driver reported an error: VST3: Fixture Gain (Fixture Audio) is shown by REAPER for another installed effect too, so it was not added' -and
+        $instOut.Added -clike '*learn: VST3: Fixture Gain (Fixture Audio)*' -and $instOut.Added -cnotlike '*instances:*' -and $instOut.Text -cnotmatch 'Gain Twin|elsewhere' })
+
 # ---- what a round counts as left behind ----
 $oneScenario = @{ Only = '^chain-offline-48000$'; NoNegative = $true }
 # A reaper.exe of somebody else appearing while the round runs: the locks are free between launches, so that can happen
