@@ -8,13 +8,17 @@ stays backward compatible or raises that number, and the entry of that version s
 
 - Learning, the sweeps of `-List params` and the `instances` kind add a plugin under test by name only when REAPER's
   list of installed effects does not show that name for another effect too (case aside), the rule `-List classes`
-  follows: adding by such a name could instantiate the other effect (one of the machine, or an older build left in the
-  private plugins directory) and run its code before `fx_ident` could show it. Such a plugin is not added: its learn
+  follows: adding by such a name could instantiate the other effect (one of the machine, or another build left in the
+  private plugins directory that REAPER lists apart) and run its code before `fx_ident` could show it. Such a plugin
+  is not added: its learn
   row is INCOMPLETE, not FAIL (FAIL when another setting of that launch failed), and says so, and `-List params`
   does not list it; the sweeps check the same count before their own adds as a second line, and `instances` stops
   before its first cycle (INCOMPLETE). A name the list does not show at all is added as before, and `fx_ident` and
   the module list decide (also for an effect of another name REAPER's loose matching picks). Each launch counts the
-  names once, in memory only. Configuration and result file stay `schema: 1`.
+  names once, in memory only. REAPER lists two files of one class ID as one entry, which the count cannot see: the
+  proof catches an add of the other file, as before. A copy under another name left in the private plugins directory
+  stays until removed by hand, and keeps that plugin's learn INCOMPLETE while REAPER shows its name twice.
+  Configuration and result file stay `schema: 1`.
 - `dataSha256` next to `sha256` for every kept file a manifest line describes (`output`, `stems`, `comparison.first`
   and its stems, and so the row's `facts.kept`): all 64 hex digits of the SHA-256 of the payload of its `data` chunk
   exactly as stored, taken in the same pass over the samples as its peak. Two renders of the same samples share it,

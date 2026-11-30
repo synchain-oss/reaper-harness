@@ -161,10 +161,11 @@ left in the private plugins directory, which is what the rule is for.
 
 - The plugin directories given to the runs hold the original and the two copies; they stay with the notes of the
   work, outside the repository, and are deleted at the end.
-- The harness installs every configured bundle into the private plugins directory and never removes a bundle again.
-  So the copy of the last render call (class ID `...33`) was still there after the last call, and it made every learn
-  of ZL Equalizer 2 in that configuration INCOMPLETE (last paragraph of section b). Nothing was installed on the
-  machine and no downloaded binary was started outside REAPER.
+- The harness installs every configured bundle into the private plugins directory. It replaces a bundle of the same
+  name and removes the resources an earlier install copied, but it removes no bundle of another name. So the copy of
+  the last render call (class ID `...33`) was still there after the last call, and it made every learn
+  of ZL Equalizer 2 in that configuration INCOMPLETE (last paragraph of section b) until it was removed by hand
+  afterwards. Nothing was installed on the machine and no downloaded binary was started outside REAPER.
 
 ## Known limitations
 
