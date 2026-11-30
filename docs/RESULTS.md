@@ -198,12 +198,12 @@ A listing (`run.ps1 -List params`, [USAGE.md](USAGE.md#listing-parameters)) writ
 | `plugins[].sweeps[]` | `name`, `index` (the parameter learning sets for that name), `values[]`: `normalized` (as asked), `readNormalized` and `display` (as REAPER read them back), `displayUsable` |
 
 A plugin is PASS when it was listed cleanly and every swept name was found, FAIL when a swept name is not one of its
-parameters, and INCOMPLETE when it was not listed (`why`: its learn entry did not pass, the count of its parameters
-changed while it was read, an instance to sweep could not be added, was not added because REAPER shows its name for
-another installed effect too, or was not the plugin learned, the driver stopped with an error) or some of its
-parameters could not be read cleanly (they are listed all the same, each with its `problem`). The `params` row is the
-worst of them; with no plugin to list it is INCOMPLETE. Names and display texts come from the plugin and are masked
-like any text of a result file.
+parameters, and INCOMPLETE when it was not listed (`why`: its learn entry did not pass, as for a plugin learning did
+not add because REAPER shows its name for another installed effect too ([above](#a-row-scenarios)); the count of its
+parameters changed while it was read; an instance to sweep could not be added or was not the plugin learned; the
+driver stopped with an error) or some of its parameters could not be read cleanly (they are listed all the same, each
+with its `problem`). The `params` row is the worst of them; with no plugin to list it is INCOMPLETE. Names and display
+texts come from the plugin and are masked like any text of a result file.
 
 ## Class listing
 

@@ -438,12 +438,15 @@ kind, a [class listing](#listing-classes)) first goes once through REAPER's list
 (`EnumInstalledFX`) and counts how often each name occurs, compared without regard to case, in memory only: nothing of
 that pass is written. A name counted more than once is not added. Its learn row is INCOMPLETE, not FAIL, since nothing
 of it was tried, and says so: `<plugin> : REAPER shows the name '<name>' for another installed effect too, so it was
-not added (REAPER could load that one)`; a sweep leaves its plugin unlisted for that reason, and `instances` stops
-with that error before its first cycle (INCOMPLETE). A name not counted at all is added as before: REAPER was seen to
-leave a plugin of the private plugins directory out of its list, and learning such a plugin works; the proof above
-(`fx_ident`, the saved block and the module list) decides there. Not counted: the tool's own JSFX, which the transport
-kind adds by their path under the private `Effects` directory, and a named state, which REAPER loads with the project,
-not by name.
+not added (REAPER could load that one)`; a setting of that launch that failed keeps the row FAIL, with both named. A
+parameter listing learns each plugin it lists, so such a plugin is not listed (its learn entry did not pass); the
+sweeps check the same count before their own adds all the same, as a second line. `instances` stops with that error
+before its first cycle (INCOMPLETE). A name not counted at all is added as before: REAPER was seen to leave a plugin
+of the private plugins directory out of its list, and learning such a plugin works; the proof above (`fx_ident`, the
+saved block and the module list) decides there. The count covers the same name only: an effect of another name
+that REAPER's loose matching picks all the same is left to that proof after the add, as before (its code has run by
+then). Not counted: the tool's own JSFX, which the transport kind adds by their path under the private `Effects`
+directory, and a named state, which REAPER loads with the project, not by name.
 
 Learning runs in launches of at most `limits.learnBatchSize` settings (default 32), one row each (`learn`, or
 `learn.1` … `learn.<n>`): the first holds every plugin as configured, however many, and then the settings in the
