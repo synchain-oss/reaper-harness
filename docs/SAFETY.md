@@ -396,7 +396,8 @@ PASS about the wrong build.
 The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
 it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
 (`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
-(nothing is copied through one), and one over 2000 files or 256 MiB. Windows reads some names as others
+(nothing is copied through one), and one over 2000 files, 2000 directories or 256 MiB (its walk stops as soon as a
+count is past its limit, so very many directories cannot keep the preflight busy). Windows reads some names as others
 (`Helper.dll.` and `Helper.dll ` as `Helper.dll`, `...` as the directory itself), so a resource name may not end in
 `.` or a space, and a resource must be an entry of exactly its name in `-PluginDir`: otherwise a name that does not
 look like a plugin could bring one in. A resource is copied the way a bundle is, inside the private plugins directory

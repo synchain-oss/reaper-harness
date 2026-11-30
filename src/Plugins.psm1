@@ -97,22 +97,30 @@ function Select-HarnessPluginClass($Classes, $Class, [string]$Shown) {
 # What a file or directory holds, links not followed: Link (the first link or junction, Path itself included; '' when
 # none), Unreadable (the first directory that could not be listed; '' when none) and Loadable (the first entry REAPER
 # would load as a plugin: *.dll, *.vst3, *.clap, any case; '' when none), as paths from Path's own name on; Files
-# (sorted ordinally: path relative to the directory with '/', or the file's own name -> FileInfo) and Bytes. Stops
-# counting past MaxFiles files. LinkOnly: stops at the first link or unreadable directory and keeps no files.
-function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles = [int]::MaxValue, [switch]$LinkOnly) {
+# (sorted ordinally: path relative to the directory with '/', or the file's own name -> FileInfo) and Bytes; FileCount
+# and DirCount, the files and directories found so far (a file Path is one file; a directory Path is not counted). The
+# walk stops as soon as more than MaxFiles files or more than MaxDirs directories are found, in the middle of listing a
+# directory too, so a stopped scan holds part of the tree only. LinkOnly: stops at the first link or unreadable
+# directory and keeps no files.
+function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles = [int]::MaxValue, [int]$MaxDirs = [int]::MaxValue, [switch]$LinkOnly) {
     $root = Get-Item -LiteralPath $Path -Force
     $isDir = $root -is [IO.DirectoryInfo]
     $parent = $isDir ? $root.Parent.FullName : $root.DirectoryName
-    $out = [pscustomobject]@{ Link = ''; Unreadable = ''; Loadable = ''; Files = [Collections.Generic.SortedDictionary[string, IO.FileInfo]]::new([StringComparer]::Ordinal); Bytes = [long]0 }
+    $out = [pscustomobject]@{ Link = ''; Unreadable = ''; Loadable = ''; Files = [Collections.Generic.SortedDictionary[string, IO.FileInfo]]::new([StringComparer]::Ordinal); Bytes = [long]0; FileCount = [int](-not $isDir); DirCount = 0 }
     $todo = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
     $todo.Push($root)
-    while ($todo.Count -and $out.Files.Count -le $MaxFiles -and -not ($LinkOnly -and ($out.Link -or $out.Unreadable))) {
+    while ($todo.Count -and $out.FileCount -le $MaxFiles -and $out.DirCount -le $MaxDirs -and -not ($LinkOnly -and ($out.Link -or $out.Unreadable))) {
         $i = $todo.Pop()
         $rel = [IO.Path]::GetRelativePath($parent, $i.FullName).Replace('\', '/')
         if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { if (-not $out.Link) { $out.Link = $rel }; continue }
         if (-not $out.Loadable -and $i.Name -match '\.(dll|vst3|clap)$') { $out.Loadable = $rel }
         if ($i -is [IO.DirectoryInfo]) {
-            try { foreach ($c in $i.EnumerateFileSystemInfos()) { $todo.Push($c) } } catch { if (-not $out.Unreadable) { $out.Unreadable = $rel } }
+            try {
+                foreach ($c in $i.EnumerateFileSystemInfos()) {
+                    $todo.Push($c)
+                    if ($c -is [IO.DirectoryInfo] ? (++$out.DirCount -gt $MaxDirs) : (++$out.FileCount -gt $MaxFiles)) { break }
+                }
+            } catch { if (-not $out.Unreadable) { $out.Unreadable = $rel } }
             continue
         }
         if ($LinkOnly) { continue }
@@ -137,18 +145,19 @@ function Test-HarnessEntryName([string]$Within, [string]$EntryName) {
 
 # Why a resource (a file or directory of -PluginDir) cannot go beside the private copies: it is missing, it is no entry
 # of exactly its name, it is or holds a link, it holds what REAPER would load as a plugin (REAPER scans the private
-# plugins directory and would run it), a directory in it cannot be listed, or more than 2000 files or 256 MiB.
-# Returns @{ Why ('' when it can); Scan }.
+# plugins directory and would run it), a directory in it cannot be listed, or more than 2000 files, more than 2000
+# directories or 256 MiB (the walk stops as soon as a count is past its limit). Returns @{ Why ('' when it can); Scan }.
 function Get-HarnessResourceCheck([Parameter(Mandatory)][string]$Source) {
     $leaf = Split-Path -Leaf $Source
     $no = { param([string]$Why) [pscustomobject]@{ Why = $Why; Scan = $null } }
     if (-not (Get-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue)) { return & $no "resource $leaf not found in the plugin directory" }
     if (-not (Test-HarnessEntryName (Split-Path -Parent $Source) $leaf)) { return & $no "resource '$leaf' is no entry of that exact name in the plugin directory (Windows reads the name as another)" }
-    $scan = Get-HarnessTreeScan $Source -MaxFiles 2000
+    $scan = Get-HarnessTreeScan $Source -MaxFiles 2000 -MaxDirs 2000
     $refusal = if ($scan.Link) { "resource $leaf is or holds a link or junction ($($scan.Link))" }
     elseif ($scan.Unreadable) { "resource $leaf holds $($scan.Unreadable), which cannot be listed" }
     elseif ($scan.Loadable) { "resource $leaf holds $($scan.Loadable), which REAPER would load as a plugin from the private plugins directory" }
-    elseif ($scan.Files.Count -gt 2000) { "resource $leaf holds more than 2000 files" }
+    elseif ($scan.FileCount -gt 2000) { "resource $leaf holds more than 2000 files" }
+    elseif ($scan.DirCount -gt 2000) { "resource $leaf holds more than 2000 directories" }
     elseif ($scan.Bytes -gt 256MB) { "resource $leaf holds more than 256 MiB" }
     else { '' }
     [pscustomobject]@{ Why = $refusal; Scan = $scan }

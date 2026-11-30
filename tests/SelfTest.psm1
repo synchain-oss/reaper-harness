@@ -1865,6 +1865,18 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $manyOk = & $resCheck 'many'
     [IO.File]::WriteAllBytes((Join-Path $many 'f2001.txt'), [byte[]]@())
     & $add "resource: 2000 files are fine, 2001 are refused ($manyOk)" $true ($manyOk -eq '' -and (& $resCheck 'many') -ceq 'resource many holds more than 2000 files')
+    # Directories are counted too (empty or nested ones; the resource itself is not one of them)
+    $dirs = Join-Path $clsDir 'dirs'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $dirs 'd1\inner')
+    for ($i = 2; $i -le 1999; $i++) { $null = [IO.Directory]::CreateDirectory((Join-Path $dirs "d$i")) }
+    $dirsOk = & $resCheck 'dirs'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $dirs 'd1\inner\deeper'))
+    & $add "resource: 2000 directories are fine, nested ones counted too, 2001 are refused ($dirsOk)" $true ($dirsOk -eq '' -and (& $resCheck 'dirs') -ceq 'resource dirs holds more than 2000 directories')
+    $dirsCut = Get-HarnessTreeScan $dirs -MaxDirs 100
+    $manyCut = Get-HarnessTreeScan $many -MaxFiles 100
+    $dirsAll = Get-HarnessTreeScan $dirs -LinkOnly
+    & $add "tree scan: the walk stops at the first directory or file past its limit, in the middle of a listing, not at the end of the tree; a plugin entry's walk has no limit (directories $($dirsCut.DirCount) of $($dirsAll.DirCount), files $($manyCut.FileCount) with $($manyCut.Files.Count) kept)" $false (
+        $dirsCut.DirCount -eq 101 -and $manyCut.FileCount -eq 101 -and $manyCut.Files.Count -eq 0 -and $dirsAll.DirCount -eq 2001)
     $bigDir = Join-Path $clsDir 'big'
     $null = New-Item -ItemType Directory -Force -Path $bigDir
     $sized = { param([string]$SizedLeaf, [long]$Length) $fs = [IO.File]::Create((Join-Path $bigDir $SizedLeaf)); try { $fs.SetLength($Length) } finally { $fs.Dispose() } }

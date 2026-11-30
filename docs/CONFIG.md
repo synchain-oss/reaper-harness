@@ -146,7 +146,9 @@ which is copied once. These are usage errors (exit code 64).
 The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir` as an entry of
 exactly its name, that is or holds a link or junction, that is or holds a file REAPER would load as a plugin
 (`*.dll`, `*.vst3`, `*.clap`, any case: REAPER scans the private plugins directory and would run it), that holds a
-directory that cannot be listed, or that holds more than 2000 files or more than 256 MiB in all.
+directory that cannot be listed, or that holds more than 2000 files, more than 2000 directories (empty or nested ones
+too; the resource itself is not counted) or more than 256 MiB in all. The preflight stops going through a resource as
+soon as either count is past 2000, so a very large one is refused without being walked to its end.
 
 A resource stays beside the plugins only while the configuration lists it: each install first removes the resources
 an earlier install copied into the private plugins directory (the harness keeps their names for that), so a plugin

@@ -18,8 +18,9 @@ stays backward compatible or raises that number, and the entry of that version s
 - `resources` on a VST3 plugin: 1 to 8 files or directories of `-PluginDir` copied beside the private copies, checked
   by their hash after copying, each recorded in the result's `plugins` (`name`, `files`, `bytes`, `sha256`). A name
   ending in `.` or a space is a usage error. One that is missing (as an entry of exactly its name), is or holds a
-  link, holds a `*.dll`, `*.vst3` or `*.clap`, holds a directory that cannot be listed, or holds more than 2000 files
-  or 256 MiB is refused before REAPER starts. Each install first removes the resources an earlier one copied.
+  link, holds a `*.dll`, `*.vst3` or `*.clap`, holds a directory that cannot be listed, or holds more than 2000 files,
+  more than 2000 directories or 256 MiB is refused before REAPER starts; the check stops going through a resource as
+  soon as either count is past 2000. Each install first removes the resources an earlier one copied.
 - `run.ps1 -List classes` (with `-ListPlugin` if wanted): one guarded launch with no learn that goes through REAPER's
   list of installed effects (`EnumInstalledFX`), keeps only the entries whose file is the private copy of a plugin
   being listed, adds each once and reads its name, `fx_ident` and parameter count. Per plugin its classes, with a line
