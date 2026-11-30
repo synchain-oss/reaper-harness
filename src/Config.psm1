@@ -3,8 +3,8 @@
 # The configuration file (schema 1): strict reading, validation and normalisation.
 #   Read-HarnessConfig -Path <file> [-Kinds <extension kind table>]
 #       reads and validates; returns the normalised configuration (defaults filled in, matrices expanded, built-in
-#       negative cases appended). Any problem throws "USAGE: config: ..." listing every problem: the caller exits
-#       with 64 and REAPER is never started.
+#       negative cases appended; ConfigDir, and FileSha256: the SHA-256 of the bytes that were parsed). Any problem
+#       throws "USAGE: config: ..." listing every problem: the caller exits with 64 and REAPER is never started.
 #   Get-HarnessConfigSpec / ConvertTo-HarnessJsonSchema
 #       the structure as data, and the JSON Schema generated from it (schema/config.schema.json is that output;
 #       the self-test regenerates it and compares, and checks Test-Json agrees with this validator on fixtures)
@@ -39,6 +39,8 @@ $script:StatePattern = '^[a-z0-9][a-z0-9-]{0,39}$'
 $script:TrackNamePattern = '^[^"\u0000-\u001f]{1,64}$'
 $script:ChannelPattern = '^(L|R|[1-9][0-9]?)$'
 $script:FieldPattern = '^[A-Za-z_][A-Za-z0-9_]{0,63}$'
+# A parameter name a configuration can set (a parameter listing says which names match it)
+$script:ParamNamePattern = '^[^\u0000-\u001f]{1,128}$'
 # Stem files are named after their track: plain ASCII without characters Windows refuses, not ending in a space or a dot
 # (a name of one character included, so "." is no stem name)
 $script:StemNamePattern = '^(?:[A-Za-z0-9()+_-]|[A-Za-z0-9()+_.-][A-Za-z0-9 ()+_.-]*[A-Za-z0-9()+_-])$'
@@ -56,7 +58,7 @@ function New-HarnessSpec {
     $mode = SStr -Enum $script:Modes -Doc 'offline: full-speed offline render; 1x: REAPER''s 1x offline render, at real-time speed but still offline; online: online render, in real time. Whether a plugin is told it runs offline depends on REAPER''s preference to inform plugins of the offline rendering state, which the tool does not set'
     $range = SArr (SNum -400 24) -Min 2 -Max 2 -Doc '[min, max] in dB'
     $defs.paramValue = SAny @((SNum 0 1), (SObj ([ordered]@{ normalized = (SNum 0 1); display = (SStr '^[^\u0000-\u001f]{0,128}$') }) @('normalized'))) 'a normalized value 0..1, or { normalized, display }'
-    $params = SMap '^[^\u0000-\u001f]{1,128}$' (SRef paramValue) -Doc 'parameter name -> value, set by name and read back by the Lua driver'
+    $params = SMap $script:ParamNamePattern (SRef paramValue) -Doc 'parameter name -> value, set by name and read back by the Lua driver'
     $relPath = SStr '^[^\u0000-\u001f]{1,260}$' -Doc 'a path relative to the configuration file, inside its directory'
     $defs.stateSource = SAny @(
         (SObj ([ordered]@{ template = $relPath; track = (SStr $script:TrackNamePattern -Doc 'name of the track in the template project'); fx = (SInt 1 1000 -Doc 'which FX of that track, counted from 1') }) @('template', 'track', 'fx'))
@@ -69,16 +71,26 @@ function New-HarnessSpec {
             pid      = (SStr $script:FieldPattern -Doc 'the field holding the id of the process that wrote the file: it must be the REAPER of that step')
             periodMs = (SInt 10 10000 -Doc 'how often at most the plugin writes the file, default 500')
         }) @('env', 'fields') -Doc 'the plugin writes counts of its own to a small JSON file'
+    $defs.probeValue = SAny @(
+        (SObj ([ordered]@{ file = $relPath }) @('file'))
+        (SObj ([ordered]@{ dir = (SBool -Doc 'true: a new empty directory for each render'); min = (SInt 0 32 -Doc 'the fewest files the plugin must write there, default 1') }) @('dir'))
+    ) '{ file } or { dir, min }' -Doc 'a path the harness makes: the copy of a file of the configuration, or a new empty directory'
+    $probeName = '^[A-Z][A-Z0-9_]{2,63}$'
+    $probeMap = SMap $probeName (SRef probeValue) -Min 1
     $defs.reportBound = SAny @((SNum -1e15 1e15), (SObj ([ordered]@{ min = (SNum -1e15 1e15); max = (SNum -1e15 1e15) }) -MinKeys 1)) 'a number (exactly that) or { min, max }'
     $defs.reportCriterion = SObj ([ordered]@{ delta = (SRef reportBound); value = (SRef reportBound) }) -MinKeys 1 -Doc 'delta: how much the field grew over the stretch; value: what it reads at its end'
     $defs.reportExpect = SMap $script:IdPattern (SMap $script:FieldPattern (SRef reportCriterion) -Min 1) -Min 1 -Doc 'plugin id -> field -> criterion'
+    $classText = '^[^\u0000-\u001f\u007f-\u009f]{1,120}$'
     $defs.plugin = SObj ([ordered]@{
-            bundle    = (SStr '^[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3$' -Doc 'VST3 bundle directory name, looked up in -PluginDir')
+            bundle    = (SStr '^[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3$' -Doc 'the name of a .vst3 entry in -PluginDir: a bundle directory or a single .vst3 file')
+            class     = (SObj ([ordered]@{ name = (SStr $classText); vendor = (SStr $classText); cid = (SStr '^[0-9A-Fa-f]{32}$' -Doc 'class ID, 32 hex digits') }) @('name', 'vendor', 'cid') -Doc 'the class to test, shown by REAPER as "VST3: <name> (<vendor>)": needed without moduleinfo.json or with several Audio Module Classes in it, else checked against it')
+            resources = (SArr (SStr '^[^\\/:*?"<>|\u0000-\u001f]{0,119}[^\\/:*?"<>|\u0000-\u001f. ]$') -Min 1 -Max 8 -Unique -Doc 'names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another). Duplicates are judged without regard to case, as Windows compares file names (uniqueItems alone does not)')
             jsfx      = (SStr -Enum $script:JsfxNames -Doc 'a JSFX shipped with the tool, instead of a bundle')
-            expectPdc = (SInt 0 1000000)
+            expectPdc = (SAny @((SInt 0 1000000), (SStr -Enum 'report')) 'an integer 0..1000000, or "report"' -Doc 'the latency in samples the plugin must report (default 0), or "report": recorded, never compared')
             params    = $params
             states    = (SMap $script:StatePattern (SRef stateSource) -Min 1 -Doc 'named plugin states taken from a project or a file')
             report    = (SRef report)
+            probe     = (SMap $probeName (SRef probeValue) -Min 1 -Doc 'environment variables the plugin reads, each set to a path the harness makes, for the renders that ask for them (scenarios[].probe); names as report.env, with a longer deny list (docs/SAFETY.md)')
         })
     $defs.fx = SObj ([ordered]@{
             plugin = (SStr $script:IdPattern -Doc 'id from plugins')
@@ -96,6 +108,7 @@ function New-HarnessSpec {
             name       = (SStr $script:TrackNamePattern)
             source     = (SBool -Doc 'the track carries the test signal')
             signal     = (SObj ([ordered]@{ seed = (SInt 0 4294967295); noiseDb = (SNum -200 0); sine = $sine }) -Doc 'this track''s signal: each field given replaces the one of the top-level signal')
+            file       = (SStr $relPath.pattern -Doc 'a WAV file the track plays instead of the test signal (pcm16, pcm24 or float32, 1 or 2 channels, at the scenario''s rate), relative to the configuration file; only on a source track, not with signal')
             folder     = (SBool -Doc 'a REAPER folder (bus) track; its children are the following tracks that name it as parent')
             parent     = (SStr $script:TrackNamePattern -Doc 'name of the folder track this track belongs to')
             volume     = (SNum 0 4 -Doc 'linear track volume')
@@ -108,6 +121,14 @@ function New-HarnessSpec {
     $defs.layout = SObj ([ordered]@{ tracks = (SArr (SRef track) -Min 1) }) @('tracks')
     $bypass = SAny @((SBool), (SArr (SStr $script:IdPattern) -Min 1 -Unique)) 'true (every FX) or a list of plugin ids'
     $defs.compareVariant = SObj ([ordered]@{ layout = (SStr $script:IdPattern); block = $block; mode = $mode; bypass = $bypass })
+    # A parameter variant of a render: the FX of the named plugins with another state or other parameters, and more bypassed
+    $defs.variantFx = SObj ([ordered]@{ state = (SStr $script:StatePattern -Doc 'a state of that plugin, in place of the FX''s own'); params = $params }) -MinKeys 1 -Doc 'every FX of that plugin in the layout gets these on top'
+    $defs.variant = SObj ([ordered]@{
+            id     = (SStr $script:StatePattern -Doc 'appended to the scenario id: <id>[-<matrix>]-<variant id>')
+            fx     = (SMap $script:IdPattern (SRef variantFx) -Min 1 -Doc 'plugin id -> state and parameters')
+            bypass = $bypass
+            probe  = (SMap $probeName (SRef probeValue) -Min 1 -Doc 'replaces values of the scenario''s probe')
+        }) @('id')
     $defs.matrix = SObj ([ordered]@{ mode = (SArr $mode -Min 1 -Unique); sr = (SArr $rate -Min 1 -Unique); block = (SArr $block -Min 1 -Unique) })
     # The device step renders nothing, so a render mode would only multiply identical scenarios
     $defs.deviceMatrix = SObj ([ordered]@{ sr = (SArr $rate -Min 1 -Unique); block = (SArr $block -Min 1 -Unique) })
@@ -133,6 +154,8 @@ function New-HarnessSpec {
             windows   = (SObj ([ordered]@{
                         plugin       = (SStr $script:IdPattern -Doc 'a plugin on the tested track (once)')
                         count        = (SInt 1 1000 -Doc 'open and close its floating window this many times during the window')
+                        holdMs       = (SInt 0 60000 -Doc 'keep each window open at least this long before it is closed, in ms of message-loop time; default 0: ten turns of the message loop. count x holdMs is at most 600000')
+                        capture      = (SArr (SInt 0 60000) -Min 1 -Max 8 -Unique -Doc 'shots of the held window, in ms of the hold: each a PNG of its client area, taken when the hold time reaches it (rising, at most holdMs; needs holdMs above 0); in the first window of the state that opened; at most 32 in a scenario; not in a negative case; never judged')
                         maxBlockDiff = (SInt 0 1000000 -Doc 'the most the tested chain''s blocks may differ from the device''s in the window, default 4')
                     }) @('plugin', 'count'))
             expect    = (SRef transportExpect)
@@ -143,7 +166,7 @@ function New-HarnessSpec {
         }) -Doc 'the input fed to the tested track through its input FX chain: the harness test signal, or a WAV file at the scenario sample rate'
     # Criteria of one render file, also used by stems
     $criteria = [ordered]@{
-        maxDiffDb     = (SNum -400 24 -Doc 'allowed residual in dBFS (a mix of several tracks can differ by more than full scale); absent means bit-identical')
+        maxDiffDb     = (SAny @((SNum -400 24), (SStr -Enum 'report')) 'a number -400..24, or "report"' -Doc 'allowed residual in dBFS (a mix of several tracks can differ by more than full scale), or "report": measured and written down, never judged; absent means bit-identical')
         lag           = (SInt -4096 4096 -Doc 'expected lag in samples (the test render later than the reference is positive), default 0')
         peakMaxDb     = (SNum -400 24 -Doc 'the test render must not peak above this')
         notSilent     = (SBool -Doc 'the test render must peak above -120 dBFS')
@@ -165,8 +188,13 @@ function New-HarnessSpec {
     foreach ($e in $criteria.GetEnumerator()) { $renderProps[$e.Key] = $e.Value }
     $renderProps.stems = SArr (SRef stem) -Min 1 -Doc 'tracks rendered as stems of their own, next to the master'
     $renderProps.report = SRef reportExpect
+    $renderProps.probe = SAny @((SBool), $probeMap) 'true, or variable -> { file } or { dir, min }' -Doc 'set the probe variables of the plugins of the layout for this render and collect what they write; an object replaces some values'
     $renderProps.host = SRef host
     $renderProps.matrix = SRef matrix
+    $renderProps.keep = SBool -Doc 'keep the render (and its stems) under renders/ of the result directory, with a line in its manifest'
+    $renderProps.keepFirst = SBool -Doc 'with keep, compare "repeat" and a reported residual: keep the first render too, also when the two are bit-identical'
+    $renderProps.tailSeconds = SNum 0 60 -Doc 'seconds rendered past the end of the longest source, at the scenario sample rate; default 0'
+    $renderProps.variants = SArr (SRef variant) -Min 1 -Max 1000 -Doc 'one scenario per variant, the layout with its settings on top; needs compare'
     $p = & $common 'render'; foreach ($e in $renderProps.GetEnumerator()) { $p[$e.Key] = $e.Value }
     $Kinds.render = SObj $p @('id', 'kind', 'layout')
     $p = & $common 'device'; foreach ($e in ([ordered]@{ layout = (SStr $script:IdPattern); sr = $rate; block = $block; host = (SRef host); matrix = (SRef deviceMatrix) }).GetEnumerator()) { $p[$e.Key] = $e.Value }
@@ -194,7 +222,7 @@ function New-HarnessSpec {
             signal     = (SObj ([ordered]@{ seconds = (SNum 0.5 600); seed = (SInt 0 4294967295); noiseDb = (SNum -200 0); sine = $sine }))
             limits     = (SObj ([ordered]@{
                         renderTimeoutSec = (SNum 1 3600); luaTimeoutSec = (SNum 1 3600); learnTimeoutSec = (SNum 1 3600); lockWaitSec = (SNum 0 86400)
-                        lagSearch = (SInt 0 4096); headSeconds = (SNum 0 600 -ExclusiveMin)
+                        lagSearch = (SInt 0 4096); headSeconds = (SNum 0 600 -ExclusiveMin); learnBatchSize = (SInt 1 256 -Doc 'plugin variants per learn launch, default 32 (the default variants of all plugins share the first launch, however many there are)')
                         instances = (SObj ([ordered]@{ cycles = (SInt 1 10000); warmup = (SInt 0 10000); play = (SBool); maxHandleGrowth = (SInt 0 1000000); maxPrivateGrowthMB = (SNum 0 1000000) }))
                     }))
             layouts    = (SMap $script:IdPattern (SRef layout) -Min 1)
@@ -207,12 +235,13 @@ function New-HarnessSpec {
 
 $script:Spec = New-HarnessSpec
 function Get-HarnessConfigSpec { $script:Spec }
+function Get-HarnessParamNamePattern { $script:ParamNamePattern }
 
-# Negative variant of a kind: the same fields without matrix, plus expect and expectDetail (both required).
+# Negative variant of a kind: the same fields without matrix, keep, keepFirst, variants and probe, plus expect and expectDetail (both required).
 function Get-NegativeKindSpec([string]$Kind) {
     $k = $script:Spec.Kinds[$Kind]
     $Props = [ordered]@{}
-    foreach ($e in $k.props.GetEnumerator()) { if ($e.Key -cne 'matrix') { $Props[$e.Key] = $e.Value } }
+    foreach ($e in $k.props.GetEnumerator()) { if ($e.Key -cnotin 'matrix', 'keep', 'keepFirst', 'variants', 'probe') { $Props[$e.Key] = $e.Value } }
     $Props.expect = SStr -Enum $script:Expectable
     $Props.expectDetail = SStr -Doc 'regex (.NET, case sensitive) the outcome detail must match'
     SObj $Props (@($k.req) + 'expect', 'expectDetail')
@@ -402,7 +431,7 @@ function ConvertTo-HarnessJsonSchema {
 # ---- defaults ----
 $script:Defaults = @{
     signal    = [ordered]@{ seconds = 4.0; seed = 1; noiseDb = -20.0 }
-    limits    = [ordered]@{ renderTimeoutSec = 90.0; luaTimeoutSec = 120.0; learnTimeoutSec = 120.0; lockWaitSec = 1800.0; lagSearch = 64; headSeconds = 2.0 }
+    limits    = [ordered]@{ renderTimeoutSec = 90.0; luaTimeoutSec = 120.0; learnTimeoutSec = 120.0; lockWaitSec = 1800.0; lagSearch = 64; headSeconds = 2.0; learnBatchSize = 32 }
     instances = [ordered]@{ cycles = 25; warmup = 5; play = $false; maxHandleGrowth = 150; maxPrivateGrowthMB = 150.0 }
     sineDb    = -20.0
     sr        = 48000
@@ -453,8 +482,20 @@ function Get-HarnessBuiltinNegatives {
 function New-CriteriaDefaults { [ordered]@{ maxDiffDb = $null; lag = 0; peakMaxDb = $null; notSilent = $false; rmsDb = $null; energyRatioDb = $null; rmsChangeDb = $null } }
 function New-RenderDefaults {
     $d = New-CriteriaDefaults
-    $d.stems = @(); $d.report = [ordered]@{}; $d.host = (New-HostDefaults); $d.mutate = $null
+    $d.stems = @(); $d.report = [ordered]@{}; $d.host = (New-HostDefaults); $d.mutate = $null; $d.keep = $false; $d.variant = $null; $d.variantLayout = $null
+    $d.keepFirst = $false; $d.tailSeconds = 0.0; $d.tailFrames = [long]0; $d.probe = $null
     $d
+}
+
+# A residual that is reported, not judged: maxDiffDb is the word "report", exactly (criteria built by hand are not
+# validated, so no other spelling may mean it).
+function Test-HarnessResidualReported($Holder) { $Holder.maxDiffDb -is [string] -and $Holder.maxDiffDb -ceq 'report' }
+
+# Whether a render scenario reports a residual: its own, or one of a stem compared with the reference.
+function Test-HarnessScenarioReports($Scenario) {
+    if (Test-HarnessResidualReported $Scenario) { return $true }
+    foreach ($st in @($Scenario.stems)) { if ($st.Compare -ceq 'reference' -and (Test-HarnessResidualReported $st.Criteria)) { return $true } }
+    $false
 }
 function New-HostDefaults { [pscustomobject]@{ AnticipativeFx = $true; RunFxWhenStopped = $true; InformOfflineState = $true } }
 
@@ -482,7 +523,22 @@ function ConvertTo-ParamTable($Raw) {
     $params
 }
 
-# The plugins: id -> @{ Id; Kind (vst3 | jsfx); Bundle; Jsfx; ExpectPdc; Params; States (name -> source) }.
+# Parameters of one FX (pure): Top over Base, names in the order of Sort-Object -CaseSensitive.
+function Merge-HarnessParams($Base, $Top) {
+    $params = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+    foreach ($pn in @(@($Base.get_Keys()) + @($Top.get_Keys()) | Sort-Object -Unique -CaseSensitive)) { $params[$pn] = $Top.Contains($pn) ? $Top[$pn] : $Base[$pn] }
+    $params
+}
+
+# The key of one FX setting (pure): plugin, state and the normalized values in the order of Params. Equal settings give
+# equal keys and are learned once; display texts are no part of it.
+function Get-HarnessVariantKey([string]$FxPlugin, [string]$FxState, $FxParams) {
+    $FxPlugin + ($FxState ? "@$FxState" : '') + '|' + (@($FxParams.get_Keys() | ForEach-Object { '{0}={1}' -f $_, $FxParams[$_].Normalized.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) -join ';')
+}
+
+# The plugins: id -> @{ Id; Kind (vst3 | jsfx); Bundle; Jsfx; ExpectPdc (samples, or 'report'); Params; States (name -> source);
+# Report; Probe (name -> ConvertTo-ProbeEntry); Resources (names); Class (@{ Name; Vendor; Cid upper-case } or $null) }.
+# Report and probe names share one table, without regard to case.
 function ConvertTo-Plugins($Raw, $Problems) {
     $Plugins = [ordered]@{}
     $envs = @{}
@@ -507,15 +563,101 @@ function ConvertTo-Plugins($Raw, $Problems) {
             $report = [pscustomobject]@{ Env = [string]$rep['env']; Fields = @($rep['fields'] | ForEach-Object { [string]$_ }); PidField = [string](Get-Or $rep 'pid' ''); PeriodMs = [int](Get-Or $rep 'periodMs' 500) }
             $why = Test-HarnessReportEnvName $report.Env
             if ($why) { $Problems.Add("config.plugins.$k.report.env: $why") }
-            if ($envs.ContainsKey($report.Env)) { $Problems.Add("config.plugins.$k.report.env: '$($report.Env)' is the report variable of $($envs[$report.Env]) too") }
-            $envs[$report.Env] = $k
+            if ($envs.ContainsKey($report.Env)) { $Problems.Add("config.plugins.$k.report.env: '$($report.Env)' is $(Get-EnvHolder $envs[$report.Env]) too") }
+            $envs[$report.Env] = @{ Plugin = $k; Kind = 'the report variable' }
         }
+        $probe = [ordered]@{}
+        $rawProbe = Get-Or $r 'probe' $null
+        if ($rawProbe) {
+            if ($hasJs) { $Problems.Add("config.plugins.$k.probe: probe variables are for VST3 plugins (a JSFX reads no environment)") }
+            foreach ($n in $rawProbe.get_Keys()) {
+                $probe[$n] = ConvertTo-ProbeEntry $rawProbe[$n] "config.plugins.$k.probe.$n" $n $k $false $Problems
+                $why = Test-HarnessReportEnvName $n -What 'a probe variable' -Strict
+                if ($why) { $Problems.Add("config.plugins.$k.probe.${n}: $why") }
+                if ($envs.ContainsKey($n)) { $Problems.Add("config.plugins.$k.probe.${n}: '$n' is $(Get-EnvHolder $envs[$n]) too") }
+                $envs[$n] = @{ Plugin = $k; Kind = 'a probe variable' }
+            }
+            if (@($probe.get_Values() | Where-Object { $_.Kind -ceq 'dir' }).Count -gt 1) { $Problems.Add("config.plugins.$k.probe: at most one dir variable") }
+        }
+        $pdc = Get-Or $r 'expectPdc' 0
+        $cls = Get-Or $r 'class' $null
+        $resources = @(Get-Or $r 'resources' @() | ForEach-Object { [string]$_ })
+        if ($hasJs -and ($null -ne $cls -or $resources.Count)) { $Problems.Add("config.plugins.${k}: class and resources are only for VST3 plugins") }
+        # File names: Windows does not tell case apart
+        $once = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($n in $resources) { if (-not $once.Add($n)) { $Problems.Add("config.plugins.$k.resources: '$n' is given twice (names are compared without regard to case)") } }
         $Plugins[$k] = [pscustomobject]@{
-            Id = $k; Kind = ($hasJs ? 'jsfx' : 'vst3'); Bundle = [string](Get-Or $r 'bundle' ''); Jsfx = [string](Get-Or $r 'jsfx' ''); ExpectPdc = [int](Get-Or $r 'expectPdc' 0)
-            Params = (ConvertTo-ParamTable (Get-Or $r 'params' $null)); States = $States; Report = $report
+            Id = $k; Kind = ($hasJs ? 'jsfx' : 'vst3'); Bundle = [string](Get-Or $r 'bundle' ''); Jsfx = [string](Get-Or $r 'jsfx' ''); ExpectPdc = (($pdc -is [string]) ? 'report' : [int]$pdc)
+            Params = (ConvertTo-ParamTable (Get-Or $r 'params' $null)); States = $States; Report = $report; Probe = $probe; Resources = $resources
+            Class = (($null -ne $cls) ? [pscustomobject]@{ Name = [string]$cls['name']; Vendor = [string]$cls['vendor']; Cid = ([string]$cls['cid']).ToUpperInvariant() } : $null)
         }
     }
     $Plugins
+}
+
+# Who holds a plugin variable name already: "the report variable of <id>" or "a probe variable of <id>".
+function Get-EnvHolder($Holder) { "$($Holder.Kind) of $($Holder.Plugin)" }
+
+# One probe value: @{ Name; Plugin; Kind (file | dir); File (config-relative, '' for a dir); Min (0 for a file). An
+# override that gives no min has Min $null and takes the one below it (Merge-HarnessProbe).
+function ConvertTo-ProbeEntry($Raw, [string]$Path, [string]$Name, [string]$Owner, [bool]$Override, $Problems) {
+    if ($Raw.Contains('file')) { return [pscustomobject]@{ Name = $Name; Plugin = $Owner; Kind = 'file'; File = [string]$Raw['file']; Min = 0 } }
+    if (-not [bool]$Raw['dir']) { $Problems.Add("$Path.dir: only true (a new empty directory for each render)") }
+    $least = $Raw.Contains('min') ? [int]$Raw['min'] : ($Override ? $null : 1)
+    [pscustomobject]@{ Name = $Name; Plugin = $Owner; Kind = 'dir'; File = ''; Min = $least }
+}
+
+# The probe variables the plugins of a layout declare (name -> entry), in the order of its plugin list.
+function Get-LayoutProbe($UsedIn, $PluginTable) {
+    $probe = [ordered]@{}
+    foreach ($pluginId in $UsedIn.Plugins) {
+        if (-not $PluginTable.Contains($pluginId)) { continue }
+        $declared = $PluginTable[$pluginId].Probe
+        foreach ($n in $declared.get_Keys()) { $probe[$n] = $declared[$n] }
+    }
+    $probe
+}
+
+# Overrides of a scenario's or a variant's probe: name -> entry, each a variable of Base of the same kind.
+function ConvertTo-ProbeOverrides($Raw, [string]$Path, $Base, [string]$layoutId, $Problems) {
+    $over = [ordered]@{}
+    foreach ($n in $Raw.get_Keys()) {
+        if (-not $Base.Contains($n)) { $Problems.Add("$Path.${n}: not a probe variable of a plugin in layout '$layoutId'"); continue }
+        $e = ConvertTo-ProbeEntry $Raw[$n] "$Path.$n" $n $Base[$n].Plugin $true $Problems
+        if ($e.Kind -cne $Base[$n].Kind) { $Problems.Add("$Path.${n}: $n is a $($Base[$n].Kind) variable"); continue }
+        $over[$n] = $e
+    }
+    $over
+}
+
+# A probe with overrides on top (pure): a new map, neither is changed; a dir override without min keeps the one below.
+function Merge-HarnessProbe($Base, $Top) {
+    $m = [ordered]@{}
+    foreach ($n in $Base.get_Keys()) { $m[$n] = $Base[$n] }
+    foreach ($n in $Top.get_Keys()) {
+        $e = $Top[$n]
+        if ($null -eq $e.Min) { $e = $e.PSObject.Copy(); $e.Min = $Base[$n].Min }
+        $m[$n] = $e
+    }
+    $m
+}
+
+# The effective probe of a render scenario: every variable the plugins of its layout declare, its overrides on top.
+# $null without probe (or false), and without a defined layout (a problem of its own already).
+function ConvertTo-ScenarioProbe($Raw, [string]$Path, $UsedIn, $PluginTable, [string]$CompareKind, $Problems) {
+    if ($null -eq $UsedIn -or $null -eq $Raw -or ($Raw -is [bool] -and -not $Raw)) { return $null }
+    $probe = Get-LayoutProbe $UsedIn $PluginTable
+    if (-not $probe.get_Count()) { $Problems.Add("$Path.probe: layout '$($UsedIn.Id)' uses no plugin that declares probe variables"); return $null }
+    foreach ($pluginId in @($probe.get_Values() | ForEach-Object { $_.Plugin } | Select-Object -Unique)) {
+        $uses = @($UsedIn.Tracks | ForEach-Object { $_.Fx } | Where-Object { $_.Plugin -ceq $pluginId }).Count
+        if ($uses -ne 1) { $Problems.Add("$Path.probe: the layout uses '$pluginId' $uses times; a plugin told its paths needs exactly one instance") }
+    }
+    $dirs = @($probe.get_Values() | Where-Object { $_.Kind -ceq 'dir' }).Count
+    if ($dirs -gt 1) { $Problems.Add("$Path.probe: the plugins of the layout declare $dirs dir variables; a render collects one directory") }
+    # The dry reference has no FX; a repeat or a compare variant would render the plugin a second time without them
+    if ($CompareKind -cin 'repeat', 'variant') { $Problems.Add("$Path.probe: a render that sets probe variables compares with ""dry"" or ""none"": a repeat or a compare variant would load the plugin again without them") }
+    if ($Raw -is [bool]) { return $probe }
+    Merge-HarnessProbe $probe (ConvertTo-ProbeOverrides $Raw "$Path.probe" $probe $UsedIn.Id $Problems)
 }
 
 # Report criteria (plugin -> field -> { delta, value }) of a transport state or a render: plugin -> field -> @{ Delta;
@@ -588,21 +730,19 @@ function ConvertTo-Layout([string]$Id, $Raw, $Plugins, $Signal, $Problems) {
             $state = [string](Get-Or $fx 'state' '')
             if ($state -and $def -and -not $def.States.Contains($state)) { $Problems.Add("${Path}.fx[$j]: plugin '$plugin' has no state '$state'") }
             # The plugin's own parameters first, the FX's on top
-            $params = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-            $own = ConvertTo-ParamTable (Get-Or $fx 'params' $null)
-            $pluginParams = $def ? $def.Params : @{}
-            foreach ($pn in @(@($pluginParams.get_Keys()) + @($own.get_Keys()) | Sort-Object -Unique -CaseSensitive)) { $params[$pn] = $own.Contains($pn) ? $own[$pn] : $pluginParams[$pn] }
-            $variantKey = $plugin + ($state ? "@$state" : '') + '|' + (@($params.get_Keys() | ForEach-Object { '{0}={1}' -f $_, $params[$_].Normalized.ToString('R', [Globalization.CultureInfo]::InvariantCulture) }) -join ';')
-            $fxList.Add([pscustomobject]@{ Plugin = $plugin; State = $state; Bypass = [bool](Get-Or $fx 'bypass' $false); Params = $params; Variant = $variantKey })
+            $params = Merge-HarnessParams ($def ? $def.Params : @{}) (ConvertTo-ParamTable (Get-Or $fx 'params' $null))
+            $fxList.Add([pscustomobject]@{ Plugin = $plugin; State = $state; Bypass = [bool](Get-Or $fx 'bypass' $false); Params = $params; Variant = (Get-HarnessVariantKey $plugin $state $params) })
             $j++
         }
         $sends = @(Get-Or $t 'sends' @() | ForEach-Object { [pscustomobject]@{ To = [string]$_['to']; Mode = [string](Get-Or $_ 'mode' 'post'); Volume = [double](Get-Or $_ 'volume' 1.0) } })
         $track = [pscustomobject]@{
             Name = $Name; Source = [bool]$t.source; Signal = (ConvertTo-TrackSignal (Get-Or $t 'signal' $null) $Signal); Folder = [bool](Get-Or $t 'folder' $false); Parent = $parent
             Volume = [double](Get-Or $t 'volume' 1.0); Pan = [double](Get-Or $t 'pan' 0.0); Mute = [bool](Get-Or $t 'mute' $false); MasterSend = [bool](Get-Or $t 'masterSend' $true)
-            Sends = $sends; Fx = $fxList.ToArray(); Depth = $open.Count
+            Sends = $sends; Fx = $fxList.ToArray(); Depth = $open.Count; File = [string](Get-Or $t 'file' '')
         }
         if ($track.Signal -and -not $track.Source) { $Problems.Add("${Path}: signal is given but the track carries no signal (source is false)") }
+        if ($track.File -and -not $track.Source) { $Problems.Add("${Path}: file is given but the track carries no signal (source is false)") }
+        if ($track.File -and $track.Signal) { $Problems.Add("${Path}: file and signal are both given: a track plays a file or a test signal, not both") }
         $names[$Name] = $track
         $tracks.Add($track)
         if ($track.Folder) { $open.Add($Name) }
@@ -653,7 +793,7 @@ function Find-RoutingCycle([object[]]$Nodes) {
 function Get-HarnessDryLayout {
     [pscustomobject]@{
         Id = '@dry'; Plugins = @()
-        Tracks = @([pscustomobject]@{ Name = 'Dry'; Source = $true; Signal = $null; Folder = $false; Parent = ''; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @(); Depth = 0 })
+        Tracks = @([pscustomobject]@{ Name = 'Dry'; Source = $true; Signal = $null; Folder = $false; Parent = ''; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @(); Depth = 0; File = '' })
     }
 }
 
@@ -758,9 +898,12 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 $vl = [string](Get-Or $c 'layout' $o.layout)
                 $vlPlugins = $null
                 if ($c.Contains('layout')) { if (-not $Layouts.Contains($vl)) { $Problems.Add("$Path.compare.layout: layout '$vl' is not defined in layouts") } else { $variantLayout = $Layouts[$vl]; $vlPlugins = $variantLayout.Plugins } } else { $vlPlugins = $LayoutPlugins; $variantLayout = $layout }
+                # SameLayout: no layout of its own, so it renders the scenario's (with the scenario's variant on top, when it has one);
+                # OwnBypass: it gives its bypass, else it takes the scenario's (after variant expansion, too)
                 $o.compare = [pscustomobject]@{
                     Kind = 'variant'; Layout = $vl; Block = [int](Get-Or $c 'block' $o.block); Mode = [string](Get-Or $c 'mode' $o.mode)
                     Bypass = $c.Contains('bypass') ? (ConvertTo-Bypass $c['bypass'] "$Path.compare.bypass" $vlPlugins $Problems $Plugins) : $o.bypass
+                    SameLayout = -not $c.Contains('layout'); OwnBypass = $c.Contains('bypass')
                 }
             }
             $Channels = $o.mono ? 1 : 2
@@ -795,7 +938,20 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
             $o.stems = $stems.ToArray()
             $o.report = ConvertTo-ReportCriteria (Get-Or $Raw 'report' $null) "$Path.report" $PluginTable $layout $Problems
             if ($o.report.get_Count() -and $o.host.RunFxWhenStopped) { $Problems.Add("$Path.report: judging a render by a report needs host.runFxWhenStopped false: with it on, the plugin also runs in real time before and after the render") }
+            $reports = Test-HarnessScenarioReports $o
+            # The second render would be the driver's render step and the first -renderproject: a difference between the
+            # two ways of rendering would read as a plugin that is not deterministic
+            if ($o.report.get_Count() -and $o.compare.Kind -eq 'repeat' -and $reports) { $Problems.Add("$Path.report: a repeat that reports its residual cannot judge plugin reports as well: its two renders would be made in two different ways") }
+            $o.probe = ConvertTo-ScenarioProbe (Get-Or $Raw 'probe' $null) $Path $layout $PluginTable $o.compare.Kind $Problems
             $o.mutate = $null
+            $o.keep = [bool](Get-Or $Raw 'keep' $false)
+            $o.keepFirst = [bool](Get-Or $Raw 'keepFirst' $false)
+            if ($Raw.Contains('keepFirst') -and -not ($o.keep -and $o.compare.Kind -eq 'repeat' -and $reports)) { $Problems.Add("$Path.keepFirst: needs keep true, compare ""repeat"" and maxDiffDb ""report"" (on the scenario or a stem compared with the reference)") }
+            # Per leg: the frames of the tail at this leg's rate
+            $o.tailSeconds = [double](Get-Or $Raw 'tailSeconds' 0)
+            $o.tailFrames = [long][Math]::Round($o.tailSeconds * $o.sr, [MidpointRounding]::AwayFromZero)
+            if ($o.tailSeconds -gt 0 -and $o.tailFrames -lt 1) { $Problems.Add("$Path.tailSeconds: $($o.tailSeconds.ToString('R', [Globalization.CultureInfo]::InvariantCulture)) s is less than one frame at $($o.sr) Hz") }
+            $o.variant = $null; $o.variantLayout = $null # set by New-HarnessVariantScenario
         }
         'device' { }
         'savereopen' {
@@ -823,7 +979,7 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
             $f = Get-Or $Raw 'feed' $null
             # File, Sha256 and FileChannels are filled in by Read-HarnessFeeds (Transport.psm1), which reads the file
             $o.feed = ($null -eq $f) ? $null : [pscustomobject]@{ Wav = [string](Get-Or $f 'wav' ''); Channels = [string](Get-Or $f 'channels' 'different'); File = ''; Sha256 = ''; FileChannels = 2 }
-            $o.states = ConvertTo-TransportStates @($Raw['states']) $Path $o.sr $o.block $Problems -PluginTable $PluginTable -UsedIn $layout -TestedTrack $o.track
+            $o.states = ConvertTo-TransportStates @($Raw['states']) $Path $o.sr $o.block $Problems -PluginTable $PluginTable -UsedIn $layout -TestedTrack $o.track -Negative:$Negative
         }
     }
     [pscustomobject]$o
@@ -831,10 +987,13 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
 
 # The states of a transport scenario: names unique, at least one with an expectation (a scenario that judges nothing
 # would be an empty PASS), no expectation that contradicts itself, every window at least 4 blocks long. Windows: a plugin
-# that is on the tested track (TestedTrack of the layout UsedIn) exactly once; Fx is its index in that track's FX.
-function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int]$DeviceBlock, $Problems, $PluginTable = @{}, $UsedIn = $null, [string]$TestedTrack = '') {
+# that is on the tested track (TestedTrack of the layout UsedIn) exactly once; Fx is its index in that track's FX. At
+# most ten minutes of holding windows open in one state: a digit too many would keep REAPER busy for hours. Shots
+# (windows.capture) need a hold, rise and end within it, are not taken in a negative case, and number at most 32.
+function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int]$DeviceBlock, $Problems, $PluginTable = @{}, $UsedIn = $null, [string]$TestedTrack = '', [switch]$Negative) {
     $seen = @{}
     $judged = 0
+    $shotCount = 0
     $trackFx = @($UsedIn ? @($UsedIn.Tracks | Where-Object { $_.Name -ceq $TestedTrack } | Select-Object -First 1 | ForEach-Object { $_.Fx }) : @())
     $out = for ($i = 0; $i -lt $Raw.Count; $i++) {
         $r = $Raw[$i]
@@ -850,7 +1009,21 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
             $judged++
             $at = @(for ($k = 0; $k -lt $trackFx.Count; $k++) { if ($trackFx[$k].Plugin -ceq $w['plugin']) { $k } })
             if ($UsedIn -and $at.Count -ne 1) { $Problems.Add("$p.windows.plugin: '$($w['plugin'])' is on the tested track $($at.Count) times; its window needs exactly one") }
-            $win = [pscustomobject]@{ Plugin = [string]$w['plugin']; Count = [int]$w['count']; MaxBlockDiff = [int](Get-Or $w 'maxBlockDiff' 4); Fx = ($at.Count ? $at[0] : -1) }
+            $win = [pscustomobject]@{ Plugin = [string]$w['plugin']; Count = [int]$w['count']; HoldMs = [int](Get-Or $w 'holdMs' 0); MaxBlockDiff = [int](Get-Or $w 'maxBlockDiff' 4); Fx = ($at.Count ? $at[0] : -1)
+                Capture = [int[]]@(Get-Or $w 'capture' @() | ForEach-Object { [int]$_ }) }
+            $holding = $win.Count * $win.HoldMs
+            if ($holding -gt 600000) { $Problems.Add("$p.windows: $($win.Count) windows held $($win.HoldMs) ms each is $holding ms of holding, more than 600000 in one state") }
+            # One problem a state at most: the first that applies
+            $offsets = $win.Capture
+            $shotCount += $offsets.Count
+            $falls = @(for ($k = 1; $k -lt $offsets.Count; $k++) { if ($offsets[$k] -lt $offsets[$k - 1]) { $k } })
+            $shotWhy = if (-not $offsets.Count) { '' }
+            elseif ($Negative) { 'no shots in a negative case' }
+            elseif ($win.HoldMs -le 0) { 'shots are taken while the window is held open: it needs holdMs above 0' }
+            elseif ($falls.Count) { "the offsets must rise: $($offsets[$falls[0]]) comes after $($offsets[$falls[0] - 1])" }
+            elseif ($offsets[-1] -gt $win.HoldMs) { "$($offsets[-1]) ms is after the hold of $($win.HoldMs) ms" }
+            else { '' }
+            if ($shotWhy) { $Problems.Add("$p.windows.capture: $shotWhy") }
         }
         $e = Get-Or $r 'expect' $null
         $x = $null
@@ -865,7 +1038,125 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
         [pscustomobject]@{ Name = $stateName; Transport = [string]$r['transport']; Arm = [bool]$r['arm']; Monitor = [string]$r['monitor']; Samples = $samples; Windows = $win; Report = $crit; Expect = $x }
     }
     if ($Raw.Count -and $judged -eq 0) { $Problems.Add("$Path.states: no state has an expect or windows: the scenario would judge nothing") }
+    if ($shotCount -gt 32) { $Problems.Add("$Path.states: $shotCount shots in one scenario, more than 32") }
     , @($out)
+}
+
+# ---- parameter variants of a render ----
+# The variants of one scenario item, checked once before its matrix is expanded: @{ Id; Fx (plugin -> @{ State; Params });
+# Bypass; Probe (name -> override) } each. None when the item has none, or when its layout is not defined (a problem of its own already).
+function ConvertTo-Variants($ScenarioRaw, [string]$Path, $Layouts, $PluginTable, $Problems) {
+    if ($ScenarioRaw['kind'] -cne 'render' -or -not $ScenarioRaw.Contains('variants')) { return , @() }
+    if (-not $ScenarioRaw.Contains('compare')) { $Problems.Add("${Path}: a scenario with variants needs compare (`"none`" to only render)") }
+    $layoutId = [string]$ScenarioRaw['layout']
+    if (-not $Layouts.Contains($layoutId)) { return , @() }
+    $used = $Layouts[$layoutId].Plugins
+    $ids = @{}
+    $list = for ($i = 0; $i -lt $ScenarioRaw['variants'].Count; $i++) {
+        $variantRaw = $ScenarioRaw['variants'][$i]
+        $vp = "$Path.variants[$i]"
+        $vid = [string]$variantRaw['id']
+        $twice = $ids.ContainsKey($vid)
+        if ($twice) { $Problems.Add("${vp}: variant id '$vid' is used twice") }
+        $ids[$vid] = $true
+        $over = [ordered]@{}
+        $rawFx = Get-Or $variantRaw 'fx' ([ordered]@{})
+        foreach ($pluginId in @($rawFx.get_Keys())) {
+            $fp = "$vp.fx.$pluginId"
+            if (-not $PluginTable.Contains($pluginId)) { $Problems.Add("${fp}: plugin '$pluginId' is not defined in plugins"); continue }
+            if ($pluginId -cnotin $used) { $Problems.Add("${fp}: plugin '$pluginId' is not used in layout '$layoutId'"); continue }
+            $vState = [string](Get-Or $rawFx[$pluginId] 'state' '')
+            if ($vState -and -not $PluginTable[$pluginId].States.Contains($vState)) { $Problems.Add("${fp}: plugin '$pluginId' has no state '$vState'") }
+            $vParams = ConvertTo-ParamTable (Get-Or $rawFx[$pluginId] 'params' $null)
+            if (-not $vState -and -not $vParams.get_Count()) { $Problems.Add("${fp}: needs state or params") }
+            $over[$pluginId] = [pscustomobject]@{ State = $vState; Params = $vParams }
+        }
+        $bypass = ConvertTo-Bypass (Get-Or $variantRaw 'bypass' $null) "$vp.bypass" $used $Problems @($PluginTable.get_Keys())
+        $vProbe = [ordered]@{}
+        if ($variantRaw.Contains('probe')) {
+            $scenarioProbe = Get-Or $ScenarioRaw 'probe' $false
+            if ($scenarioProbe -is [bool] -and -not $scenarioProbe) { $Problems.Add("$vp.probe: needs probe on the scenario") }
+            else { $vProbe = ConvertTo-ProbeOverrides $variantRaw['probe'] "$vp.probe" (Get-LayoutProbe $Layouts[$layoutId] $PluginTable) $layoutId $Problems }
+        }
+        # Checked like the others, but not expanded: its id would clash again in every leg of a matrix
+        if (-not $twice) { [pscustomobject]@{ Id = $vid; Fx = $over; Bypass = $bypass; Probe = $vProbe } }
+    }
+    , @($list)
+}
+
+# A layout with a variant on top (pure; the layout is shared and never changed): every FX of a plugin the variant names
+# takes its state when it gives one and its parameters over the FX's own, and the key of that setting. Shallow copies:
+# only Fx of a track and State, Params and Variant of such an FX are replaced; file, signal, sends, the FX's own bypass
+# and everything else stay as they are.
+function New-HarnessVariantLayout($BaseLayout, $Variant) {
+    $tracks = foreach ($t in $BaseLayout.Tracks) {
+        $copy = $t.PSObject.Copy()
+        $copy.Fx = @(foreach ($fx in $t.Fx) {
+                if (-not $Variant.Fx.Contains($fx.Plugin)) { $fx; continue }
+                $over = $Variant.Fx[$fx.Plugin]
+                $f = $fx.PSObject.Copy()
+                if ($over.State) { $f.State = $over.State }
+                $f.Params = Merge-HarnessParams $fx.Params $over.Params
+                $f.Variant = Get-HarnessVariantKey $f.Plugin $f.State $f.Params
+                $f
+            })
+        $copy
+    }
+    [pscustomobject]@{ Id = $BaseLayout.Id; Tracks = @($tracks); Plugins = $BaseLayout.Plugins }
+}
+
+# Two bypass lists as one (pure): '*' (every FX) wins, otherwise each plugin id once, in order
+function Join-HarnessBypass([string[]]$ScenarioBypass, [string[]]$VariantBypass) {
+    $ids = @(@($ScenarioBypass) + @($VariantBypass) | Where-Object { $_ })
+    if ('*' -cin $ids) { return , @('*') }
+    , @($ids | Select-Object -Unique)
+}
+
+# One expanded scenario of a variant (pure): <id>-<variant id>, the variant's layout, the bypass of both. A compare
+# variant without a layout of its own renders the same variant layout, and without a bypass of its own takes this one.
+function New-HarnessVariantScenario($Scenario, $Variant, $BaseLayout) {
+    $s = $Scenario.PSObject.Copy()
+    $s.id = "$($Scenario.id)-$($Variant.Id)"
+    $s.variant = $Variant.Id
+    $s.variantLayout = New-HarnessVariantLayout $BaseLayout $Variant
+    $s.bypass = Join-HarnessBypass $Scenario.bypass $Variant.Bypass
+    if ($s.compare.Kind -ceq 'variant' -and $s.compare.SameLayout -and -not $s.compare.OwnBypass) { $c = $s.compare.PSObject.Copy(); $c.Bypass = $s.bypass; $s.compare = $c }
+    # A new map: the legs of a matrix and the other variants share the scenario's
+    if ($Variant.PSObject.Properties['Probe'] -and $Variant.Probe.get_Count() -and $s.probe) { $s.probe = Merge-HarnessProbe $s.probe $Variant.Probe }
+    $s
+}
+
+# Every report and probe variable name of a configuration (-OnlyReports: the report names), sorted (wrap the call in
+# @()); none for one built by hand without them.
+function Get-HarnessPluginEnvNames($Conf, [switch]$OnlyReports) {
+    $table = ($Conf -is [Collections.IDictionary]) ? $Conf['Plugins'] : (($null -ne $Conf -and $Conf.PSObject.Properties['Plugins']) ? $Conf.Plugins : $null)
+    if ($null -eq $table) { return }
+    $names = foreach ($p in @($table.get_Values())) {
+        if ($p.PSObject.Properties['Report'] -and $p.Report) { $p.Report.Env }
+        if ($p.PSObject.Properties['Probe'] -and $p.Probe -and -not $OnlyReports) { @($p.Probe.get_Keys()) }
+    }
+    @($names | Where-Object { $_ } | Sort-Object -Unique)
+}
+
+# One learned entry per setting (Get-HarnessVariantKey): the display texts asked of one parameter of it must agree, over
+# every layout and every variant layout. A display given once and left out elsewhere is checked all the same (learn).
+function Test-HarnessDisplays([object[]]$Layouts, $Problems) {
+    $first = @{}
+    $told = @{}
+    foreach ($l in $Layouts) {
+        foreach ($fx in @($l.Tracks | ForEach-Object { $_.Fx })) {
+            foreach ($pn in $fx.Params.get_Keys()) {
+                $d = $fx.Params[$pn].Display
+                if ($null -eq $d) { continue }
+                $k = "$($fx.Variant)`n$pn"
+                if (-not $first.ContainsKey($k)) { $first[$k] = $d; continue }
+                if ($first[$k] -cne $d -and -not $told.ContainsKey($k)) {
+                    $told[$k] = $true # once per setting
+                    $Problems.Add("plugin '$($fx.Plugin)' parameter '$pn' at $($fx.Params[$pn].Normalized.ToString('R', [Globalization.CultureInfo]::InvariantCulture)) is asked to show both '$($first[$k])' and '$d': one learned setting has one display text")
+                }
+            }
+        }
+    }
 }
 
 # Reads, validates and normalises one configuration file. Kinds: extension kinds already registered (kind -> @{
@@ -874,11 +1165,15 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
 function Read-HarnessConfig {
     param([Parameter(Mandatory)][string]$Path, [hashtable]$Kinds = @{})
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Stop-Usage "config: file not found: $(Split-Path -Leaf $Path)" }
-    $Text = [IO.File]::ReadAllText($Path)
+    # One read: the hash the run records is the hash of the bytes it parsed (decoded as File.ReadAllText would)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $reader = [IO.StreamReader]::new([IO.MemoryStream]::new($bytes), [Text.Encoding]::UTF8, $true)
+    try { $Text = $reader.ReadToEnd() } finally { $reader.Dispose() }
     try { $Raw = ConvertFrom-HarnessJson $Text } catch { Stop-Usage "config: $($_.Exception.Message)" }
     $result = Test-HarnessConfigData -Raw $Raw -Kinds $Kinds
     if ($result.Problems.Count) { Stop-Usage ("config has $($result.Problems.Count) problem(s): " + ($result.Problems -join '; ')) }
-    $result.Config | Add-Member -NotePropertyName ConfigDir -NotePropertyValue (Split-Path -Parent ([IO.Path]::GetFullPath($Path))) -PassThru
+    $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    $result.Config | Add-Member -NotePropertyName ConfigDir -NotePropertyValue (Split-Path -Parent ([IO.Path]::GetFullPath($Path))) -PassThru | Add-Member -NotePropertyName FileSha256 -NotePropertyValue $sha -PassThru
 }
 
 # Pure function (no files): structural and cross-reference checks of parsed data. Returns @{ Problems; Config }.
@@ -890,6 +1185,7 @@ function Test-HarnessConfigData {
     $Plugins = ConvertTo-Plugins $Raw.plugins $Problems
     $bundles = @($Plugins.get_Values() | Where-Object { $_.Bundle } | ForEach-Object { $_.Bundle.ToLowerInvariant() })
     if (@($bundles | Sort-Object -Unique).Count -ne $bundles.Count) { $Problems.Add('config.plugins: two plugins use the same bundle') }
+    foreach ($p in @($Plugins.get_Values())) { foreach ($n in $p.Resources) { if ($n.ToLowerInvariant() -cin $bundles) { $Problems.Add("config.plugins.$($p.Id).resources: '$n' is the bundle of a plugin") } } }
     $sig = Get-Or $Raw 'signal' $null
     $Signal = [pscustomobject]@{
         Seconds = [double](Get-Or $sig 'seconds' $script:Defaults.signal.seconds); Seed = [uint32](Get-Or $sig 'seed' $script:Defaults.signal.seed); NoiseDb = [double](Get-Or $sig 'noiseDb' $script:Defaults.signal.noiseDb)
@@ -915,13 +1211,21 @@ function Test-HarnessConfigData {
                 foreach ($axis in $item['matrix'].get_Keys()) { if ($item.Contains($axis)) { $Problems.Add("${Path}: '$axis' is given both directly and in matrix") } }
                 if ($item['matrix'].get_Count() -eq 0) { $Problems.Add("${Path}.matrix: needs at least one of mode, sr, block (device and transport: sr, block)") }
             }
-            foreach ($expanded in (Expand-Matrix $item)) { $all.Add((ConvertTo-Scenario $expanded $Path ($section -eq 'negative') $Layouts $Plugins $Limits $Problems $Kinds)) }
+            # baseId: the id as written, before matrix and variant expansion; the legs of a matrix outside, its variants inside
+            $variantList = ConvertTo-Variants $item $Path $Layouts $Plugins $Problems
+            foreach ($expanded in (Expand-Matrix $item)) {
+                $one = ConvertTo-Scenario $expanded $Path ($section -eq 'negative') $Layouts $Plugins $Limits $Problems $Kinds | Add-Member -NotePropertyName baseId -NotePropertyValue ([string]$item['id']) -PassThru
+                if (-not $variantList.Count) { $all.Add($one) }
+                foreach ($v in $variantList) { $all.Add((New-HarnessVariantScenario $one $v $Layouts[$one.layout])) }
+            }
         }
     }
+    Test-HarnessDisplays (@($Layouts.get_Values()) + @($all | Where-Object { $_.PSObject.Properties['variantLayout'] -and $_.variantLayout } | ForEach-Object { $_.variantLayout })) $Problems
     $seen = @{}
     foreach ($s in $all) {
-        if ($s.id.Length -gt 80) { $Problems.Add("scenario id '$($s.id)' is longer than 80 characters after matrix expansion") }
-        if ($s.id -cin $reserved) { $Problems.Add("scenario id '$($s.id)' is reserved for a built-in negative case") }
+        if ($s.id.Length -gt 80) { $Problems.Add("scenario id '$($s.id)' is longer than 80 characters after matrix and variant expansion") }
+        if ($s.id -cin 'learn', 'round-error') { $Problems.Add("scenario id '$($s.id)' is the id of a row the tool writes") }
+        elseif ($s.id -cin $reserved) { $Problems.Add("scenario id '$($s.id)' is reserved for a built-in negative case") }
         if ($seen.ContainsKey($s.id)) { $Problems.Add("scenario id '$($s.id)' is used twice") }
         $seen[$s.id] = $true
     }
@@ -948,4 +1252,4 @@ function Read-HarnessConfigExtensions([Parameter(Mandatory)][string]$Path) {
 }
 
 Export-ModuleMember -Function Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
-    Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber
+    Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames

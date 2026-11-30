@@ -67,8 +67,11 @@ paths masked. Numbers, booleans, characters, dates and enums in the facts stay w
 written as its text, masked the same way. JSON has no NaN or infinity, so those are written as the strings `"NaN"`,
 `"Infinity"` and `"-Infinity"`, and dates as ISO 8601 strings.
 
-Scenarios of extension kinds always get the learned plugin blocks: by the time `Run` is called, `$Ctx.Blocks` and
-`$Ctx.Names` (plugin id → the name REAPER shows) are filled, and the private copies are proven.
+Scenarios of extension kinds always get every learned plugin block: they run only when every learn row of the round
+passed (with several learn launches, every one), and by the time `Run` is called `$Ctx.Blocks` and `$Ctx.Names`
+(plugin id → the name REAPER shows) are filled, and the private copies are proven. `$Ctx.LearnReads`
+holds what the learn launch read back per variant key (the key of `$Ctx.Blocks`): `Name`, `Pdc`, `Params` (name →
+`Read`, `Display`, as REAPER reported them) and the `Sr` and `Block` they were read at (48000, 512).
 
 `$Ctx.Api` holds the building blocks the built-in kinds use; call them with `&`:
 
@@ -76,20 +79,30 @@ Scenarios of extension kinds always get the learned plugin blocks: by the time `
 |---|---|
 | `Outcome` | `& $Ctx.Api.Outcome PASS 'detail' $facts` |
 | `Layout` | `& $Ctx.Api.Layout $Ctx '<layout id>'`: the normalised layout |
-| `NewRun` | `& $Ctx.Api.NewRun -Ctx $Ctx -Name <file name> -Layout <layout> [-Sr] [-Block] [-Mode] [-Channels] [-Bypass] [-NoFx] [-Stems <track names>] [-AnticipativeFx <bool>]`: writes the project (from the learned blocks) and sets the audio device (anticipative FX on unless `-AnticipativeFx $false`); returns `Project`, `Wav` (the master) and `Stems` (track name → file). The master is `<Name>.wav`; with stems REAPER writes `<Name>-stem-<track>.wav` per stem and the master as `<Name>-stem-Master.wav`. Start your names with the scenario id: names starting with `_` are the harness's own |
-| `Render` | `& $Ctx.Api.Render $Ctx <project> <wav> [-Also <files>]`: one render launch; returns `Run` and `Why` (empty when it worked; a file of `-Also`, such as the stems of `NewRun`, that the render did not produce is a reason too) |
-| `LuaStep` | `& $Ctx.Api.LuaStep -Ctx $Ctx -Name <file name> -Step <step> [-Job @{...}] [-Watch @{ label = <mark file> }] [-TimeoutSec]`: one driver launch; returns `Run`, `Result` (the key=value lines as a hashtable) and `Why` |
-| `Compare` | `& $Ctx.Api.Compare -A <wav> -B <wav> [-MaxDiffDb] [-Lag] [-PeakMaxDb] [-NotSilent]`: the comparer; returns an outcome |
-| `Reference` | `& $Ctx.Api.Reference $Ctx <layout id> <sr> <block> <mode> <channels> [-Stems <track names>] [-AnticipativeFx <bool>]`: the dry reference render, cached per round; returns `Wav`, `Stems` and `Why` (empty when it worked) |
-| `Judge` | `& $Ctx.Api.Judge $Ctx <criteria> <reference wav, or '' for none> <test wav>`: one file against criteria as `render` judges it (an object with all of `maxDiffDb`, `lag`, `peakMaxDb`, `notSilent`, `rmsDb`, `energyRatioDb`, `rmsChangeDb`, `$null` for those not used; without a reference the file is judged on its own); returns an outcome |
+| `ScenarioLayout` | `& $Ctx.Api.ScenarioLayout -Config $Ctx.Config -Scenario $scenario`: the layout a scenario renders: its variant's (see [CONFIG.md](CONFIG.md#variants)) when it has one, else its configured layout (`@dry`: the dry one), null without a layout |
+| `NewRun` | `& $Ctx.Api.NewRun -Ctx $Ctx -Name <file name> -Layout <layout> [-Sr] [-Block] [-Mode] [-Channels] [-Bypass] [-NoFx] [-Stems <track names>] [-AnticipativeFx <bool>] [-NoItems] [-TailFrames <frames>]`: writes the project (from the learned blocks) and sets the audio device (anticipative FX on unless `-AnticipativeFx $false`); returns `Project`, `Wav` (the master), `Stems` (track name → file) and `Frames`. With `-TailFrames` every item is that many frames longer than its source and plays it once ([tails](CONFIG.md#tails)), and `Frames` is the length the render must have (0 without a tail). A track with a [`file`](CONFIG.md#source-files) plays the round's checked copy of it, as long as the file; a scenario whose layout (or `compare.layout`) uses a file whose copy failed its check is INCOMPLETE before `Run` is called. Nothing is resampled or mixed down: `NewRun` throws (the row is INCOMPLETE) when such a file is at another rate than `-Sr` or has more channels than `-Channels`; with `-NoItems` nothing is placed and nothing is asked of the file. The master is `<Name>.wav`; with stems REAPER writes `<Name>-stem-<track>.wav` per stem and the master as `<Name>-stem-Master.wav`. Start your names with the scenario id: names starting with `_` are the harness's own |
+| `Render` | `& $Ctx.Api.Render $Ctx <project> <wav> [-Also <files>] [-Frames <frames>]`: one render launch; returns `Run` and `Why` (empty when it worked; a file of `-Also`, such as the stems of `NewRun`, that the render did not produce is a reason too, and with `-Frames` above 0, `Frames` of `NewRun`, so is a file that has not exactly that many frames). Its `-ProbeEnv` (and that of `LuaStep`) is the harness's own, for the render of a scenario with [probe](CONFIG.md#probes): extension kinds have no probe, and a name given to it meets the longer deny list of probe variables at launch |
+| `LuaStep` | `& $Ctx.Api.LuaStep -Ctx $Ctx -Name <file name> -Step <step> [-Job @{...}] [-Watch @{ label = <mark file> }] [-TimeoutSec] [-Label <label>]`: one driver launch; returns `Run`, `Result` (the key=value lines as a hashtable) and `Why`. `-Label` names the launch in the retries and the module check (default: the step). Its `-Captures` is the harness's own, for the shots of the transport kind's [held windows](CONFIG.md#transport); every launch refuses shot files outside the work directory |
+| `Compare` | `& $Ctx.Api.Compare -A <wav> -B <wav> [-MaxDiffDb] [-Lag] [-PeakMaxDb] [-NotSilent] [-ReportResidual]`: the comparer; returns an outcome with `Residual`, the residual as data (the fields of `comparison.master` in [RESULTS.md](RESULTS.md#a-row-scenarios); null when a file is missing or cannot be read). With `-ReportResidual` (never together with `-MaxDiffDb`) the residual is written down, not judged ([reported residuals](CONFIG.md#reported-residuals)) |
+| `Reference` | `& $Ctx.Api.Reference $Ctx <layout id> <sr> <block> <mode> <channels> [-Stems <track names>] [-AnticipativeFx <bool>] [-TailFrames <frames>]`: the dry reference render, cached per round; returns `Wav`, `Stems` and `Why` (empty when it worked) |
+| `Judge` | `& $Ctx.Api.Judge $Ctx <criteria> <reference wav, or '' for none> <test wav>`: one file against criteria as `render` judges it (an object with all of `maxDiffDb`, `lag`, `peakMaxDb`, `notSilent`, `rmsDb`, `energyRatioDb`, `rmsChangeDb`, `$null` for those not used; without a reference the file is judged on its own); returns an outcome with `Residual` as `Compare` does (null when the file is judged on its own). `maxDiffDb` may be the word `report`, and then the residual is only reported; only that exact word means it: criteria built by hand are not validated, so any other text is bound as a number, and one that is no number makes the scenario INCOMPLETE |
 | `StateProof`, `FxBlocks` | `& $Ctx.Api.StateProof -Layout <layout> -Blocks $Ctx.Blocks -States $Ctx.States -Saved (& $Ctx.Api.FxBlocks <text of a project REAPER saved>)`: whether every FX with a named state holds it, as `device` and `savereopen` check; returns `Problems` and `Proven` |
-| `FxReport`, `ParamReads` | check a driver report of tracks and FX against a layout, as `device` does |
+| `FxReport`, `ParamReads` | check a driver report of tracks and FX against a layout, as `device` does. The latency of a plugin with `expectPdc: "report"` is not compared; pass `-Gaps` (a `[Collections.Generic.List[string]]`) to get each such reading that is missing, and make the outcome INCOMPLETE for them as `device` does (a FAIL stays FAIL); without `-Gaps` a missing reading throws, so the scenario is INCOMPLETE (`the scenario threw: ...`) and never passes without the reading |
 | `HostFailure` | the one-line reason for a launch that did not end normally |
 | `HidePaths` | masks local paths in a text |
 | `Signal` | the path of the test signal file for a rate and channel count |
 
+`Get-HarnessResidualFacts` (Wav.psm1) builds that `Residual` from the comparer's facts, and `Get-HarnessOutcomeFact`
+(Scenarios.psm1) reads one fact of an outcome (`comparison`, `tail`, `report`); both are exported for the modules of
+the tool, not members of `$Ctx.Api`.
+
 Every launch through these goes through the same guards, locks, watchdog, dialog handling and module check as the
-built-in kinds. Do not start REAPER any other way.
+built-in kinds. Do not start REAPER any other way. Before it takes anything, every launch checks the environment it is
+to set: each value a full path inside the work directory, under a name the deny list allows (the job variable aside,
+[SAFETY.md](SAFETY.md#probe-variables-and-collected-files)). A declared report name of the configuration is held to
+the list of report variables; every other name, one given to `-ProbeEnv` included, to the longer list of probe
+variables. Otherwise it throws, REAPER is not started and the scenario is INCOMPLETE. And every launch takes the
+configuration's report and probe names out of the environment REAPER inherits, unless it sets them itself.
 
 ### Preflight
 

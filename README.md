@@ -4,10 +4,10 @@ Unattended REAPER host tests for VST3 plugins on Windows: render null tests, byp
 reopen, instance churn. Every run uses a private, isolated REAPER configuration and never touches
 your own REAPER setup.
 
-> **Status:** v0.1.0, the first preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3
-> only; real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a
-> change to either format stays backward compatible or raises that number, and the changelog says how to migrate.
-> The command line may still change between 0.x versions.
+> **Status:** v0.2.0, the second preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3 effects only;
+> real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a change to
+> either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
+> line may still change between 0.x versions.
 
 [中文说明](README.zh-CN.md)
 
@@ -32,17 +32,24 @@ your own REAPER setup.
 
 | kind | |
 |---|---|
-| `render` | renders a layout (tracks, folders, sends, pan and mute, FX chains with parameters set by name or named plugin states, a test signal per track) and compares it with a dry render, a repeat render or a variant (another block size, render mode, bypass or layout), or judges it on its own: bit-identical, or within a residual, at an expected lag, with peak, silence and per-channel level and balance checks; the master and any track as a stem of its own |
+| `render` | renders a layout (tracks, folders, sends, pan and mute, FX chains with parameters set by name or named plugin states, a test signal or a WAV file of your own per track) and compares it with a dry render, a repeat render or a variant (another block size, render mode, bypass or layout), or judges it on its own: bit-identical, or within a residual, or with the residual only measured and reported, at an expected lag, with peak, silence and per-channel level and balance checks; up to 60 s rendered past the end of the sources (a tail); the master and any track as a stem of its own, kept on request; one scenario as many parameter variants (plugin parameters, states, bypass), each a scenario of its own; a test build of a plugin can be given files and a directory of its own, whose files are collected |
 | `device` | the dummy device runs at the configured block size, sample rate and anticipative FX setting; every FX is loaded, not offline, reports the expected latency, reads back its parameters and holds the state it was given |
 | `savereopen` | saving and reopening, once or many times, keeps every FX, parameter and state, and the reopened project renders bit-identically |
 | `instances` | adding and removing instances many times does not grow handles or memory beyond limits |
-| `transport` | takes a track through transport (stop, play, pause), record arm and input monitoring states and checks in each whether its FX chain is run and what reaches it from an input fed by the tool, optionally opening and closing the plugin's window meanwhile; nothing is ever recorded |
+| `transport` | takes a track through transport (stop, play, pause), record arm and input monitoring states and checks in each whether its FX chain is run and what reaches it from an input fed by the tool, optionally opening and closing the plugin's window meanwhile, held open and captured as images; nothing is ever recorded |
 
 A small JSFX that ships with the tool delays the signal and reports the delay as latency (or not), so plugin delay
 compensation can be tested without depending on the effects that come with REAPER; two more count the blocks a chain
 is run with and feed a track's input for `transport`. A test build of a plugin can [report counts of its own](docs/CONFIG.md#reports),
-such as whether the host told it a render was offline; they are judged next to the audio. Extensions add
+such as whether the host told it a render was offline; they are judged next to the audio. A render scenario can
+[keep its render and stems](docs/CONFIG.md#keep) next to the result file, with a manifest line saying what each file
+is, what each track played and every FX as rendered, for analysis outside the tool. Extensions add
 product-specific kinds and driver steps ([docs/EXTENDING.md](docs/EXTENDING.md)).
+
+A plugin under test can be a VST3 bundle or a single `.vst3` file. One without `moduleinfo.json`, or a bundle with
+several classes, names its [class](docs/CONFIG.md#class) in the configuration; `run.ps1 -List classes` shows the
+classes REAPER finds, each as a line to copy. Files or folders a plugin needs beside it go along as its
+[resources](docs/CONFIG.md#resources).
 
 ## Quick start
 
@@ -54,6 +61,12 @@ pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Init
 
 # check a configuration and the machine (never starts REAPER)
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir D:\build\VST3
+
+# list the parameters of the plugins (one REAPER launch, no scenario run)
+pwsh run.ps1 -List params -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+
+# list the classes REAPER shows for the plugins (one REAPER launch, no scenario run)
+pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
 # run
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results

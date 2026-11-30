@@ -102,6 +102,12 @@
           "exclusiveMinimum": 0,
           "maximum": 600
         },
+        "learnBatchSize": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256,
+          "description": "plugin variants per learn launch, default 32 (the default variants of all plugins share the first launch, however many there are)"
+        },
         "instances": {
           "type": "object",
           "properties": {
@@ -282,6 +288,40 @@
       "additionalProperties": false,
       "description": "the plugin writes counts of its own to a small JSON file"
     },
+    "probeValue": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f]{1,260}$",
+              "description": "a path relative to the configuration file, inside its directory"
+            }
+          },
+          "required": ["file"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dir": {
+              "type": "boolean",
+              "description": "true: a new empty directory for each render"
+            },
+            "min": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32,
+              "description": "the fewest files the plugin must write there, default 1"
+            }
+          },
+          "required": ["dir"],
+          "additionalProperties": false
+        }
+      ],
+      "description": "a path the harness makes: the copy of a file of the configuration, or a new empty directory"
+    },
     "reportBound": {
       "anyOf": [
         {
@@ -346,7 +386,39 @@
         "bundle": {
           "type": "string",
           "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f]{1,120}\\.vst3$",
-          "description": "VST3 bundle directory name, looked up in -PluginDir"
+          "description": "the name of a .vst3 entry in -PluginDir: a bundle directory or a single .vst3 file"
+        },
+        "class": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,120}$"
+            },
+            "vendor": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,120}$"
+            },
+            "cid": {
+              "type": "string",
+              "pattern": "^[0-9A-Fa-f]{32}$",
+              "description": "class ID, 32 hex digits"
+            }
+          },
+          "required": ["name", "vendor", "cid"],
+          "additionalProperties": false,
+          "description": "the class to test, shown by REAPER as \"VST3: <name> (<vendor>)\": needed without moduleinfo.json or with several Audio Module Classes in it, else checked against it"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[^\\\\/:*?\"<>|\\u0000-\\u001f]{0,119}[^\\\\/:*?\"<>|\\u0000-\\u001f. ]$"
+          },
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "description": "names of files or directories in -PluginDir the plugin needs beside it; copied beside the private copy. Not ending in a dot or a space (Windows would read the name as another). Duplicates are judged without regard to case, as Windows compares file names (uniqueItems alone does not)"
         },
         "jsfx": {
           "type": "string",
@@ -354,9 +426,18 @@
           "description": "a JSFX shipped with the tool, instead of a bundle"
         },
         "expectPdc": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1000000
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            {
+              "type": "string",
+              "const": "report"
+            }
+          ],
+          "description": "the latency in samples the plugin must report (default 0), or \"report\": recorded, never compared"
         },
         "params": {
           "type": "object",
@@ -381,6 +462,17 @@
         },
         "report": {
           "$ref": "#/$defs/report"
+        },
+        "probe": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]{2,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/probeValue"
+          },
+          "minProperties": 1,
+          "description": "environment variables the plugin reads, each set to a path the harness makes, for the renders that ask for them (scenarios[].probe); names as report.env, with a longer deny list (docs/SAFETY.md)"
         }
       },
       "additionalProperties": false
@@ -483,6 +575,11 @@
           "additionalProperties": false,
           "description": "this track's signal: each field given replaces the one of the top-level signal"
         },
+        "file": {
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001f]{1,260}$",
+          "description": "a WAV file the track plays instead of the test signal (pcm16, pcm24 or float32, 1 or 2 channels, at the scenario's rate), relative to the configuration file; only on a source track, not with signal"
+        },
         "folder": {
           "type": "boolean",
           "description": "a REAPER folder (bus) track; its children are the following tracks that name it as parent"
@@ -576,6 +673,79 @@
           ]
         }
       },
+      "additionalProperties": false
+    },
+    "variantFx": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+          "description": "a state of that plugin, in place of the FX's own"
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[^\\u0000-\\u001f]{1,128}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/paramValue"
+          },
+          "description": "parameter name -> value, set by name and read back by the Lua driver"
+        }
+      },
+      "minProperties": 1,
+      "additionalProperties": false,
+      "description": "every FX of that plugin in the layout gets these on top"
+    },
+    "variant": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+          "description": "appended to the scenario id: <id>[-<matrix>]-<variant id>"
+        },
+        "fx": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9-]{0,39}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/variantFx"
+          },
+          "minProperties": 1,
+          "description": "plugin id -> state and parameters"
+        },
+        "bypass": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,39}$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "probe": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]{2,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/probeValue"
+          },
+          "minProperties": 1,
+          "description": "replaces values of the scenario's probe"
+        }
+      },
+      "required": ["id"],
       "additionalProperties": false
     },
     "matrix": {
@@ -730,6 +900,24 @@
               "maximum": 1000,
               "description": "open and close its floating window this many times during the window"
             },
+            "holdMs": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "description": "keep each window open at least this long before it is closed, in ms of message-loop time; default 0: ten turns of the message loop. count x holdMs is at most 600000"
+            },
+            "capture": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 60000
+              },
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "description": "shots of the held window, in ms of the hold: each a PNG of its client area, taken when the hold time reaches it (rising, at most holdMs; needs holdMs above 0); in the first window of the state that opened; at most 32 in a scenario; not in a negative case; never judged"
+            },
             "maxBlockDiff": {
               "type": "integer",
               "minimum": 0,
@@ -783,10 +971,18 @@
               "description": "reference: with the same stem of the reference render (default unless the scenario compares with none); none: on its own"
             },
             "maxDiffDb": {
-              "type": "number",
-              "minimum": -400,
-              "maximum": 24,
-              "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale); absent means bit-identical"
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": -400,
+                  "maximum": 24
+                },
+                {
+                  "type": "string",
+                  "const": "report"
+                }
+              ],
+              "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale), or \"report\": measured and written down, never judged; absent means bit-identical"
             },
             "lag": {
               "type": "integer",
@@ -955,10 +1151,18 @@
                 ]
               },
               "maxDiffDb": {
-                "type": "number",
-                "minimum": -400,
-                "maximum": 24,
-                "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale); absent means bit-identical"
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -400,
+                    "maximum": 24
+                  },
+                  {
+                    "type": "string",
+                    "const": "report"
+                  }
+                ],
+                "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale), or \"report\": measured and written down, never judged; absent means bit-identical"
               },
               "lag": {
                 "type": "integer",
@@ -1044,11 +1248,52 @@
               "report": {
                 "$ref": "#/$defs/reportExpect"
               },
+              "probe": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "object",
+                    "propertyNames": {
+                      "pattern": "^[A-Z][A-Z0-9_]{2,63}$"
+                    },
+                    "additionalProperties": {
+                      "$ref": "#/$defs/probeValue"
+                    },
+                    "minProperties": 1
+                  }
+                ],
+                "description": "set the probe variables of the plugins of the layout for this render and collect what they write; an object replaces some values"
+              },
               "host": {
                 "$ref": "#/$defs/host"
               },
               "matrix": {
                 "$ref": "#/$defs/matrix"
+              },
+              "keep": {
+                "type": "boolean",
+                "description": "keep the render (and its stems) under renders/ of the result directory, with a line in its manifest"
+              },
+              "keepFirst": {
+                "type": "boolean",
+                "description": "with keep, compare \"repeat\" and a reported residual: keep the first render too, also when the two are bit-identical"
+              },
+              "tailSeconds": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 60,
+                "description": "seconds rendered past the end of the longest source, at the scenario sample rate; default 0"
+              },
+              "variants": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/variant"
+                },
+                "minItems": 1,
+                "maxItems": 1000,
+                "description": "one scenario per variant, the layout with its settings on top; needs compare"
               }
             },
             "required": ["id", "kind", "layout"],
@@ -1413,10 +1658,18 @@
                 ]
               },
               "maxDiffDb": {
-                "type": "number",
-                "minimum": -400,
-                "maximum": 24,
-                "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale); absent means bit-identical"
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -400,
+                    "maximum": 24
+                  },
+                  {
+                    "type": "string",
+                    "const": "report"
+                  }
+                ],
+                "description": "allowed residual in dBFS (a mix of several tracks can differ by more than full scale), or \"report\": measured and written down, never judged; absent means bit-identical"
               },
               "lag": {
                 "type": "integer",
@@ -1504,6 +1757,12 @@
               },
               "host": {
                 "$ref": "#/$defs/host"
+              },
+              "tailSeconds": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 60,
+                "description": "seconds rendered past the end of the longest source, at the scenario sample rate; default 0"
               },
               "expect": {
                 "type": "string",
