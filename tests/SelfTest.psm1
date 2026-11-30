@@ -13,7 +13,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Src = Join-Path $PSScriptRoot '../src'
-foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Scenarios', 'Learn', 'Extensions', 'States', 'Suite') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
 
@@ -43,6 +43,16 @@ function Invoke-WithGuardStub([string]$Inner, [scriptblock]$Stub, [scriptblock]$
     $original = & $guard { param($n) (Get-Item "function:$n").ScriptBlock } $Inner
     & $guard { param($n, $s) Set-Item "function:script:$n" $s } $Inner $Stub
     try { & $Action } finally { & $guard { param($n, $s) Set-Item "function:script:$n" $s } $Inner $original }
+}
+
+# The same for the module that holds Command: one function as that module calls it (its own or one it imported) is
+# replaced while Action runs. This reaches failures a real file cannot be made to show on demand (a file a scanner holds
+# right after it was moved).
+function Invoke-WithModuleStub([string]$Command, [string]$Inner, [scriptblock]$Stub, [scriptblock]$Action) {
+    $module = (Get-Command $Command).Module
+    $original = & $module { param($n) (Get-Item "function:$n").ScriptBlock } $Inner
+    & $module { param($n, $s) Set-Item "function:script:$n" $s } $Inner $Stub
+    try { & $Action } finally { & $module { param($n, $s) Set-Item "function:script:$n" $s } $Inner $original }
 }
 
 # Runs Action while a directory of this self-test cannot be listed (a deny entry for everyone, taken away again whatever
@@ -929,6 +939,93 @@ function Get-WavCases([string]$Tmp) {
     $s1 = Join-Path $Tmp 'sig1.wav'; $s2 = Join-Path $Tmp 'sig2.wav'; $s3 = Join-Path $Tmp 'sig3.wav'
     New-HarnessSignalFile -Path $s1 -Seconds 0.2 -Seed 7; New-HarnessSignalFile -Path $s2 -Seconds 0.2 -Seed 7; New-HarnessSignalFile -Path $s3 -Seconds 0.2 -Seed 8
     & $add 'signal: the same seed gives the same file, another seed another one' $false ((Get-FileHash $s1).Hash -ceq (Get-FileHash $s2).Hash -and (Get-FileHash $s1).Hash -cne (Get-FileHash $s3).Hash)
+    # A residual that is only reported (maxDiffDb "report"): measured and written down, never judged
+    $rep = { param([hashtable]$Set, [hashtable]$Criteria = @{}) Get-HarnessCompareVerdict -Facts (New-Facts $Set) -ReportResidual @Criteria }
+    $v1 = & $rep @{}
+    & $add 'report verdict: bit-identical renders are PASS: the fixed facts, then "reported: bit-identical"' $false ($v1.Status -ceq 'PASS' -and $v1.Detail -cmatch '^identical=yes lag=0 maxdiff=-inf head=-inf frames=96000/96000 .*; reported: bit-identical$')
+    $drifted = @{ Identical = $false; MaxDiff = [Math]::Pow(2, -10); HeadDiff = [Math]::Pow(2, -10); FirstDiff = 100; MaxDiffFrame = 100; PairCount = 192000; ResidualSumSq = 1e-6; SignalSumSq = 1.0 }
+    $v2 = & $rep $drifted
+    & $add "report verdict: renders that differ are PASS; the residual, its RMS against the reference, the lags, where it is largest and where it starts are reported ($($v2.Detail))" $false (
+        $v2.Status -ceq 'PASS' -and $v2.Detail -cmatch '^identical=no lag=0 maxdiff=-60\.21 head=-60\.21 ' -and
+        $v2.Detail.EndsWith('; reported: not bit-identical, residual -60.21 dBFS (rms -60.00 dB against the reference) measured at lag 0 (expected), best lag 0, largest at 0.002083 s, first difference at frame 100'))
+    $v3 = & $rep @{ Identical = $false; BestLag = 5; MaxDiff = 0.01 }
+    $r3 = Get-HarnessResidualFacts -Facts (New-Facts @{ Identical = $false; BestLag = 5; MaxDiff = 0.01 }) -Reported
+    & $add 'report verdict: a best lag other than the expected one is reported, not judged; lag= of the line is the best lag, the lag of the residual facts the one it was measured at' $false (
+        $v3.Status -ceq 'PASS' -and $v3.Detail -cmatch '^identical=no lag=5 ' -and $v3.Detail -clike '*measured at lag 0 (expected), best lag 5*' -and $v3.Detail -cnotlike '*lag is 5*' -and $r3['lag'] -eq 0 -and $r3['bestLag'] -eq 5)
+    $v4 = & $rep @{ Identical = $false; MaxDiff = 0.01; NanB = 1; NonFiniteB = 1 }
+    & $add 'report verdict: NaN or Inf is FAIL' $true ($v4.Status -ceq 'FAIL' -and $v4.Detail -clike '*; reported: not bit-identical, *; failed: NaN or Inf samples present')
+    $v5 = & $rep @{ Identical = $false; Comparable = $false; RateB = 44100; MaxDiff = [double]::NaN; HeadDiff = [double]::NaN }
+    & $add 'report verdict: renders that cannot be compared are FAIL' $true ($v5.Status -ceq 'FAIL' -and $v5.Detail -clike '*; failed: sample rate or channel count differ, the renders cannot be compared')
+    $v6 = & $rep @{ Identical = $false; FramesB = 95999 }
+    & $add "report verdict: frame counts that differ are FAIL (one of the two renders is broken) ($($v6.Detail))" $true (
+        $v6.Status -ceq 'FAIL' -and $v6.Detail.EndsWith('; reported: not bit-identical, residual -inf dBFS measured at lag 0 (expected), best lag 0; failed: frame counts differ'))
+    $v7 = & $rep @{ FramesA = 0; FramesB = 0 }
+    & $add 'report verdict: a render without frames is INCOMPLETE first, with the text of a judged comparison' $true ($v7.Status -ceq 'INCOMPLETE' -and $v7.Detail -ceq (Get-HarnessCompareVerdict -Facts (New-Facts @{ FramesA = 0; FramesB = 0 })).Detail)
+    $v8 = & $rep @{ Identical = $false; MaxDiff = [double]::NaN; HeadDiff = [double]::NaN }
+    $v8n = & $rep @{ Identical = $false; MaxDiff = [double]::NaN; HeadDiff = [double]::NaN; NanB = 4; NonFiniteB = 4 }
+    & $add "report verdict: no residual measured (no overlapping finite samples) is INCOMPLETE; with NaN as well FAIL wins ($($v8.Detail))" $true (
+        $v8.Status -ceq 'INCOMPLETE' -and $v8.Detail.EndsWith('; reported: not bit-identical, best lag 0; incomplete: no residual was measured (no overlapping finite samples)') -and $v8n.Status -ceq 'FAIL')
+    & $add 'report verdict: a peak above peakMaxDb and a level change outside rmsChangeDb are still FAIL' $true (
+        (& $rep @{ PeakB = 1.5 } @{ PeakMaxDb = 0 }).Status -ceq 'FAIL' -and (Get-HarnessCompareVerdict -Facts $lv -ReportResidual -RmsChangeDb (& $cc 'R' -6.1 -5.9)).Detail -clike '*; reported: *; failed: rms change R 0.00 dB outside*')
+    & $add 'report verdict: to report and to judge a limit at once is a programming error: it throws' $true ($(try { $null = Get-HarnessCompareVerdict -Facts (New-Facts) -ReportResidual -MaxDiffDb -120; $false } catch { $_.Exception.Message -clike '*exclude each other*' }))
+    $rf = Get-HarnessResidualFacts -Facts (New-Facts) -Reported
+    & $add "residual facts: identical renders: maxDiff 0 and every value that cannot be given an explicit null, in the documented order ($(@($rf.get_Keys()) -join ','))" $true (
+        (@($rf.get_Keys()) -join ',') -ceq 'reported,identical,lag,bestLag,maxDiff,residualDb,residualRmsDb,maxDiffFrame,maxDiffSeconds,firstDiffFrame,frames,referenceFrames' -and
+        $rf['reported'] -eq $true -and $rf['identical'] -eq $true -and $rf['lag'] -eq 0 -and $rf['bestLag'] -eq 0 -and $rf['maxDiff'] -eq 0 -and $null -eq $rf['residualDb'] -and $null -eq $rf['residualRmsDb'] -and
+        $null -eq $rf['maxDiffFrame'] -and $null -eq $rf['maxDiffSeconds'] -and $null -eq $rf['firstDiffFrame'] -and $rf['frames'] -eq 96000 -and $rf['referenceFrames'] -eq 96000)
+    $rd = Get-HarnessResidualFacts -Facts (New-Facts $drifted)
+    & $add 'residual facts: renders that differ: the residual in dBFS and against the reference to 6 decimals, where it is largest (frame and seconds), where it starts' $false (
+        $rd['reported'] -eq $false -and $rd['maxDiff'] -eq [Math]::Pow(2, -10) -and $rd['residualDb'] -eq -60.205999 -and $rd['residualRmsDb'] -eq -60.0 -and $rd['maxDiffFrame'] -eq 100 -and
+        $rd['maxDiffSeconds'] -eq 0.002083 -and $rd['firstDiffFrame'] -eq 100)
+    $rn = Get-HarnessResidualFacts -Facts (New-Facts @{ Identical = $false; MaxDiff = [double]::NaN })
+    $rc = Get-HarnessResidualFacts -Facts (New-Facts @{ Identical = $false; Comparable = $false; RateB = 44100; MaxDiff = [double]::NaN })
+    $nanFree = @(@($rf, $rd, $rn, $rc) | Where-Object { (ConvertTo-HarnessJsonText -Value $_) -clike '*NaN*' }).Count -eq 0
+    & $add 'residual facts: nothing measured gives maxDiff null, renders that cannot be compared bestLag null; their JSON has null, never "NaN"' $true (
+        $rn.Contains('maxDiff') -and $null -eq $rn['maxDiff'] -and $null -eq $rn['residualDb'] -and $rc.Contains('bestLag') -and $null -eq $rc['bestLag'] -and $null -eq $rc['maxDiff'] -and $nanFree -and
+        (ConvertTo-HarnessJsonText -Value $rn) -clike '*"maxDiff":null*' -and (ConvertTo-HarnessJsonText -Value $rc) -clike '*"bestLag":null*')
+    # The C# comparer on samples in memory: the first and the largest difference are frames of the reference
+    $mem = { param([double[]]$SampleList) $w = [HarnessWavData]::new(); $w.Rate = 48000; $w.Channels = 1; $w.Frames = $SampleList.Length; $w.Format = 'float32'; $w.Samples = $SampleList; $w }
+    $va = [double[]](1..20 | ForEach-Object { $_ / 32.0 })
+    $vb = [double[]]$va.Clone(); $vb[7] += 0.5
+    $vl = [double[]]::new(20); [Array]::Copy($va, 0, $vl, 1, 19); $vl[8] += 0.5
+    $f0 = [HarnessWav]::Compare((& $mem $va), (& $mem $vb), 0, 2, 0)
+    $f1 = [HarnessWav]::Compare((& $mem $va), (& $mem $vl), 1, 2, 0)
+    $fi = [HarnessWav]::Compare((& $mem $va), (& $mem $va), 0, 2, 0)
+    $sumSq = 0.0; foreach ($x in $va) { $sumSq += $x * $x }
+    & $add "comparer: the first and the largest difference are frames of the reference at the expected lag, over the finite pairs; identical renders have none ($($f0.FirstDiff), $($f1.FirstDiff), $($fi.FirstDiff))" $true (
+        $f0.FirstDiff -eq 7 -and $f0.MaxDiffFrame -eq 7 -and $f0.PairCount -eq 20 -and $f0.ResidualSumSq -eq 0.25 -and $f0.SignalSumSq -eq $sumSq -and
+        $f1.FirstDiff -eq 7 -and $f1.MaxDiffFrame -eq 7 -and $f1.PairCount -eq 19 -and $f1.ResidualSumSq -eq 0.25 -and
+        $fi.FirstDiff -eq -1 -and $fi.MaxDiffFrame -eq -1 -and $fi.ResidualSumSq -eq 0 -and $fi.PairCount -eq 20)
+    # The level at the end of a render: only the last frames are read
+    $endSamples = [double[]]::new(9600); $endSamples[10] = 0.75; $endSamples[9000] = -0.25; $endSamples[9599] = 0.125
+    $endFile = & $file 'end-peak.wav' $endSamples 'float32' 48000 1
+    $quietEnd = [double[]]::new(9600); $quietEnd[10] = 0.5
+    & $add 'end level: the peak of the last 100 ms in dBFS, 6 decimals; the whole file when it is shorter; null when that end is silent or the file cannot be read' $true (
+        (Get-HarnessEndPeakDb $endFile) -eq [Math]::Round(20 * [Math]::Log10(0.25), 6) -and (Get-HarnessEndPeakDb $endFile 1) -eq [Math]::Round(20 * [Math]::Log10(0.75), 6) -and
+        $null -eq (Get-HarnessEndPeakDb (& $file 'quiet-end.wav' $quietEnd 'float32' 48000 1)) -and $null -eq (Get-HarnessEndPeakDb (Join-Path $Tmp 'none.wav')) -and $null -eq (Get-HarnessEndPeakDb $badWav))
+    # The residual a comparison returns, and the comparison facts of a row built from it
+    $missingB = Compare-HarnessWavFiles -A $a -B (Join-Path $Tmp 'none.wav') -ReportResidual
+    $onItsOwn = Test-HarnessWavFile -Path $a
+    $judgedSame = & $cmp $same
+    $earlyFacts = New-HarnessComparisonFacts 'repeat' $missingB @()
+    & $add 'comparison: a file that is missing gives Residual null and the comparison facts master null; a render judged on its own has Residual null; a judged comparison has its residual, not reported' $true (
+        $missingB.Status -ceq 'INCOMPLETE' -and $missingB.PSObject.Properties['Residual'] -and $null -eq $missingB.Residual -and $earlyFacts.Contains('master') -and $null -eq $earlyFacts['master'] -and
+        @($earlyFacts['stems']).Count -eq 0 -and $onItsOwn.PSObject.Properties['Residual'] -and $null -eq $onItsOwn.Residual -and $judgedSame.Residual['reported'] -eq $false -and $judgedSame.Residual['identical'] -eq $true)
+    $stemList = @([pscustomobject]@{ Track = 'A'; Compare = 'none'; Result = $onItsOwn }, [pscustomobject]@{ Track = 'B'; Compare = 'reference'; Result = $judgedSame }, [pscustomobject]@{ Track = 'C'; Compare = 'reference'; Result = $missingB })
+    $withStems = New-HarnessComparisonFacts 'dry' $judgedSame $stemList
+    & $add 'comparison: only stems compared with the reference are listed, each with its track first; a stem whose comparison returned early has its track only' $true (
+        $withStems['against'] -ceq 'dry' -and $withStems['master']['identical'] -eq $true -and (@($withStems['stems'] | ForEach-Object { $_['track'] }) -join ',') -ceq 'B,C' -and
+        (@(@($withStems['stems'][0].get_Keys())[0..1]) -join ',') -ceq 'track,reported' -and @($withStems['stems'][1].get_Keys()).Count -eq 1)
+    # Only the exact word: criteria built by hand (an extension's Judge) are not validated
+    $wordCtx = [pscustomobject]@{ Limits = [pscustomobject]@{ lagSearch = 64; headSeconds = 2 } }
+    $later = & $file 'later.wav' $shift
+    $judgeWord = {
+        param($MaxDiffWord)
+        $wordCriteria = [pscustomobject]@{ maxDiffDb = $MaxDiffWord; lag = 0; peakMaxDb = $null; notSilent = $false; rmsDb = $null; energyRatioDb = $null; rmsChangeDb = $null }
+        try { (Invoke-HarnessCompare $wordCtx $wordCriteria $a $later).Status } catch { 'INCOMPLETE' } # a scenario that throws is INCOMPLETE
+    }
+    $words = @(@('report', 'Report', 'reported', '12') | ForEach-Object { & $judgeWord $_ })
+    & $add "comparison: only the exact word report means a residual that is only reported: Report, reported and 12 on renders a sample apart are never PASS ($($words -join ', '))" $true (($words -join ',') -ceq 'PASS,INCOMPLETE,INCOMPLETE,FAIL')
     $cases
 }
 
@@ -1038,6 +1135,14 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @((Test-HarnessConfigData -Raw $raw -Kinds $extensions.Kinds).Problems)
     }
     $scenario = { param($raw, $id) @($raw['scenarios'] | Where-Object { $_['id'] -eq $id })[0] }
+    $vary = { param($raw, [object[]]$VariantList) (& $scenario $raw 'chain-repeat')['variants'] = $VariantList }
+    $gainVariant = { param([string]$VariantId, $GainFx) [ordered]@{ id = $VariantId; fx = [ordered]@{ gain = $GainFx } } }
+    # Probe variables on the VST3 plugin bus (used once in the layouts chain and bus); Value replaces one of them
+    $probeOn = { param($c) $c['plugins']['bus']['probe'] = [ordered]@{ EXAMPLE_PROBE_SCRIPT = [ordered]@{ file = 'probe/take1.json' }; EXAMPLE_PROBE_OUT = [ordered]@{ dir = $true } } }
+    $probeVar = { param($c, [string]$VarName, $Value) & $probeOn $c; $c['plugins']['bus']['probe'][$VarName] = $Value }
+    $probeFile = [ordered]@{ file = 'probe/take1.json' }
+    $deniedProbe = { param([string]$VarName, [string]$Reason) "config.plugins.bus.probe.${VarName}: '$VarName' $Reason; a probe variable may not set it" }
+    $byPrefix = 'which REAPER, what it loads, WebView2, a runtime or the harness reads'
     $mutations = @(
         @{ L = 'an unknown key at the top'; E = { param($c) $c['surprise'] = 1 }; M = "unknown key 'surprise'" }
         @{ L = 'an unknown key in a scenario'; E = { param($c) (& $scenario $c 'bus')['speed'] = 2 }; M = "unknown key 'speed'" }
@@ -1069,6 +1174,33 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a plugin with both a bundle and a JSFX'; E = { param($c) $c['plugins']['delay']['bundle'] = 'Other.vst3' }; M = 'needs exactly one of bundle' }
         @{ L = 'a plugin with neither a bundle nor a JSFX'; E = { param($c) $c['plugins']['bus'].Remove('bundle') }; M = 'needs exactly one of bundle' }
         @{ L = 'an unknown JSFX'; E = { param($c) $c['plugins']['delay']['jsfx'] = 'other-delay' }; M = 'plugins.delay.jsfx' }
+        @{ L = 'a class without its cid'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio' } }; M = "config.plugins.bus.class: missing 'cid'" }
+        @{ L = 'a class without its name'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = "config.plugins.bus.class: missing 'name'" }
+        @{ L = 'a class without its vendor'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = "config.plugins.bus.class: missing 'vendor'" }
+        @{ L = 'a class ID of 31 hex digits'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDE' } }; M = 'config.plugins.bus.class.cid:' }
+        @{ L = 'a class ID with a character that is not hex'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEG' } }; M = 'config.plugins.bus.class.cid:' }
+        @{ L = 'a class name with a control character'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = "Fixture`tBus"; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class vendor with a C1 control character'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = "Fixture$([char]0x85)Audio"; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.vendor:' }
+        @{ L = 'an empty class name'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = ''; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class name of 121 characters'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = ('n' * 121); vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class on a JSFX'; E = { param($c) $c['plugins']['delay']['class'] = [ordered]@{ name = 'Delay'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.delay: class and resources are only for VST3 plugins' }
+        @{ L = 'resources on a JSFX'; E = { param($c) $c['plugins']['delay']['resources'] = @('skin') }; M = 'config.plugins.delay: class and resources are only for VST3 plugins' }
+        @{ L = 'a resource name with a backslash'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin\dark') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name with a slash'; E = { param($c) $c['plugins']['bus']['resources'] = @('ok', 'skin/dark') }; M = 'config.plugins.bus.resources[1]:' }
+        @{ L = 'the resource name ..'; E = { param($c) $c['plugins']['bus']['resources'] = @('..') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'the resource name .'; E = { param($c) $c['plugins']['bus']['resources'] = @('.') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'an empty resource name'; E = { param($c) $c['plugins']['bus']['resources'] = @('') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name of 121 characters'; E = { param($c) $c['plugins']['bus']['resources'] = @('r' * 121) }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name ending in a dot (Windows reads Helper.dll. as Helper.dll)'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin', 'Helper.dll.') }; M = 'config.plugins.bus.resources[1]:' }
+        @{ L = 'a resource name ending in a space'; E = { param($c) $c['plugins']['bus']['resources'] = @('Helper.dll ') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name of dots only (Windows reads ... as the directory itself)'; E = { param($c) $c['plugins']['bus']['resources'] = @('...') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name of a dot and a space'; E = { param($c) $c['plugins']['bus']['resources'] = @('. ') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource that is the bundle of a plugin (case aside)'; E = { param($c) $c['plugins']['bus']['resources'] = @('fixture gain.VST3') }; M = "config.plugins.bus.resources: 'fixture gain.VST3' is the bundle of a plugin" }
+        @{ L = 'a resource that is its own bundle'; E = { param($c) $c['plugins']['bus']['resources'] = @('Fixture Bus.vst3') }; M = "config.plugins.bus.resources: 'Fixture Bus.vst3' is the bundle of a plugin" }
+        @{ L = 'a resource given twice'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin', 'skin') }; M = 'config.plugins.bus.resources: items must be unique' }
+        @{ L = 'a resource given twice in another case'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin', 'Skin') }; M = "config.plugins.bus.resources: 'Skin' is given twice (names are compared without regard to case)" }
+        @{ L = 'nine resources'; E = { param($c) $c['plugins']['bus']['resources'] = @(1..9 | ForEach-Object { "r$_" }) }; M = 'config.plugins.bus.resources: has more than 8 items' }
+        @{ L = 'an empty list of resources'; E = { param($c) $c['plugins']['bus']['resources'] = @() }; M = 'config.plugins.bus.resources: needs at least 1 item' }
         @{ L = 'a send to a track that is not in the layout'; E = { param($c) $c['layouts']['routing']['tracks'][0]['sends'][0]['to'] = 'Nowhere' }; M = "sends to 'Nowhere'" }
         @{ L = 'a track sending to itself'; E = { param($c) $c['layouts']['routing']['tracks'][0]['sends'][0]['to'] = 'Drums' }; M = 'sends to itself' }
         @{ L = 'a loop of sends'; E = { param($c) $c['layouts']['routing']['tracks'][2]['sends'] = @([ordered]@{ to = 'Drums' }) }; M = 'the routing has a loop: Drums -> Verb -> Drums' }
@@ -1120,11 +1252,127 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a tested track that is not in the layout'; E = { param($c) (& $scenario $c 'monitor-states')['track'] = 'Ghost' }; M = "track: 'Ghost' is not a track of layout 'chain'" }
         @{ L = 'a layout of several tracks without naming the tested one'; E = { param($c) (& $scenario $c 'monitor-states')['layout'] = 'bus' }; M = "layout 'bus' has 3 tracks: name the tested one in 'track'" }
         @{ L = 'a negative id that clashes with the built-in transport one'; E = { param($c) $c['negative'][0]['id'] = 'neg-transport-probe' }; M = 'neg-transport-probe' }
+        @{ L = 'a file on a track that carries no signal'; E = { param($c) $c['layouts']['bus']['tracks'][0]['file'] = 'a.wav' }; M = 'tracks[0]: file is given but the track carries no signal' }
+        @{ L = 'a file and a signal on one track'; E = { param($c) $c['layouts']['routing']['tracks'][0]['file'] = 'a.wav' }; M = 'tracks[0]: file and signal are both given' }
+        @{ L = 'a file that is not a string'; E = { param($c) $c['layouts']['chain']['tracks'][0]['file'] = 5 }; M = 'tracks[0].file' }
+        @{ L = 'keep on a device scenario (only renders are kept)'; E = { param($c) (& $scenario $c 'bus-device')['keep'] = $true }; M = "unknown key 'keep'" }
+        @{ L = 'keep in a negative case'; E = { param($c) $c['negative'][0]['keep'] = $true }; M = "unknown key 'keep'" }
+        @{ L = 'keep that is not a boolean'; E = { param($c) (& $scenario $c 'bus')['keep'] = 'yes' }; M = 'keep' }
+        @{ L = 'two variants with one id'; E = { param($c) & $vary $c @([ordered]@{ id = 'a' }, [ordered]@{ id = 'a'; bypass = $true }) }; M = "variants[1]: variant id 'a' is used twice" }
+        @{ L = 'a variant of a plugin that is not defined'; E = { param($c) & $vary $c @([ordered]@{ id = 'a'; fx = [ordered]@{ nope = [ordered]@{ params = [ordered]@{ Gain = 0.5 } } } }) }; M = "fx.nope: plugin 'nope' is not defined in plugins" }
+        @{ L = 'a variant of a plugin its layout does not use'; E = { param($c) & $vary $c @([ordered]@{ id = 'a'; fx = [ordered]@{ delay = [ordered]@{ params = [ordered]@{ 'Delay (samples)' = 0.5 } } } }) }; M = "fx.delay: plugin 'delay' is not used in layout 'chain'" }
+        @{ L = 'a variant state the plugin does not have'; E = { param($c) & $vary $c @((& $gainVariant 'a' ([ordered]@{ state = 'nowhere' }))) }; M = "fx.gain: plugin 'gain' has no state 'nowhere'" }
+        @{ L = 'the FX of a variant with empty parameters and no state'; E = { param($c) & $vary $c @((& $gainVariant 'a' ([ordered]@{ params = [ordered]@{} }))) }; M = 'fx.gain: needs state or params' }
+        @{ L = 'the FX of a variant with nothing in it'; E = { param($c) & $vary $c @((& $gainVariant 'a' ([ordered]@{}))) }; M = 'fx.gain: needs state or params' }
+        @{ L = 'a variant that bypasses a plugin its layout does not use'; E = { param($c) & $vary $c @([ordered]@{ id = 'a'; bypass = @('delay') }) }; M = "variants[0].bypass: plugin 'delay' is not used in that layout" }
+        @{ L = 'variants without compare (a render of a variant compares with something or says "none")'; E = { param($c) (& $scenario $c 'chain-bypass')['variants'] = @([ordered]@{ id = 'a' }) }; M = 'a scenario with variants needs compare' }
+        @{ L = 'a variant id that makes the scenario id longer than 80 characters'; E = { param($c) $s = & $scenario $c 'chain-repeat'; $s['id'] = 'chain-repeat-' + ('x' * 30); $s['variants'] = @([ordered]@{ id = 'v' + ('w' * 39) }) }; M = 'is longer than 80 characters after matrix and variant expansion' }
+        @{ L = 'a variant whose scenario id is that of another scenario'; E = { param($c) $s = & $scenario $c 'bus'; $s['compare'] = [ordered]@{ block = 256 }; $s['variants'] = @([ordered]@{ id = 'device' }) }; M = "scenario id 'bus-device' is used twice" }
+        @{ L = 'a scenario with the id of the learn row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'learn' }; M = "scenario id 'learn' is the id of a row the tool writes" }
+        @{ L = 'a scenario with the id of the round-error row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'round-error' }; M = "scenario id 'round-error' is the id of a row the tool writes" }
+        @{ L = 'two display texts for one learned setting'; E = { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = '0.3' } }; M = "plugin 'gain' parameter 'Gain' at 0.25 is asked to show both '0.3' and '0.25'" }
+        @{ L = 'variants on a device scenario (only renders have variants)'; E = { param($c) (& $scenario $c 'bus-device')['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
+        @{ L = 'variants in a negative case'; E = { param($c) $c['negative'][0]['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
+        @{ L = 'a variant without an id'; E = { param($c) & $vary $c @([ordered]@{ bypass = $true }) }; M = "variants[0]: missing 'id'" }
+        @{ L = 'a variant id that breaks the pattern'; E = { param($c) & $vary $c @([ordered]@{ id = 'Dry Run' }) }; M = "'Dry Run' does not match" }
+        @{ L = 'an empty list of variants'; E = { param($c) & $vary $c @() }; M = 'variants: needs at least 1 item' }
+        @{ L = 'more than 1000 variants'; E = { param($c) & $vary $c @(1..1001 | ForEach-Object { [ordered]@{ id = "v$_" } }) }; M = 'variants: has more than 1000 items' }
+        @{ L = 'an unknown key in a variant'; E = { param($c) & $vary $c @([ordered]@{ id = 'a'; params = [ordered]@{ Gain = 0.5 } }) }; M = "variants[0]: unknown key 'params'" }
+        @{ L = 'an unknown key in the FX of a variant'; E = { param($c) & $vary $c @((& $gainVariant 'a' ([ordered]@{ bypass = $true }))) }; M = "fx.gain: unknown key 'bypass'" }
+        @{ L = 'a variant with an empty fx'; E = { param($c) & $vary $c @([ordered]@{ id = 'a'; fx = [ordered]@{} }) }; M = 'fx: needs at least 1 entry' }
+        @{ L = 'an expectPdc word other than report'; E = { param($c) $c['plugins']['delay']['expectPdc'] = 'reported' }; M = 'plugins.delay.expectPdc' }
+        @{ L = 'a learn batch size of 0'; E = { param($c) $c['limits']['learnBatchSize'] = 0 }; M = 'learnBatchSize: must be between 1 and 256' }
+        @{ L = 'a learn batch size of 257'; E = { param($c) $c['limits']['learnBatchSize'] = 257 }; M = 'learnBatchSize: must be between 1 and 256' }
+        @{ L = 'a maxDiffDb word other than report (Report: the word is case sensitive)'; E = { param($c) (& $scenario $c 'chain-repeat')['maxDiffDb'] = 'Report' }; M = 'maxDiffDb: must be one of report' }
+        @{ L = 'a maxDiffDb word other than report (reported)'; E = { param($c) (& $scenario $c 'chain-repeat')['maxDiffDb'] = 'reported' }; M = 'maxDiffDb: must be one of report' }
+        @{ L = 'a maxDiffDb of true'; E = { param($c) (& $scenario $c 'chain-repeat')['maxDiffDb'] = $true }; M = 'maxDiffDb: must be a number -400..24, or "report"' }
+        @{ L = 'a maxDiffDb of 25'; E = { param($c) (& $scenario $c 'chain-repeat')['maxDiffDb'] = 25 }; M = 'maxDiffDb: must be at least -400 and at most 24' }
+        @{ L = 'a reported residual without a reference'; E = { param($c) (& $scenario $c 'routing-alone')['maxDiffDb'] = 'report' }; M = 'maxDiffDb needs a reference, but this render is compared with none' }
+        @{ L = 'a reported residual on a stem judged on its own'; E = { param($c) (& $scenario $c 'routing')['stems'] = @([ordered]@{ track = 'Keys'; compare = 'none'; maxDiffDb = 'report' }) }; M = 'stems[0]: maxDiffDb needs a reference' }
+        @{ L = 'a tail of -1 s'; E = { param($c) (& $scenario $c 'chain-repeat')['tailSeconds'] = -1 }; M = 'tailSeconds: must be at least 0 and at most 60' }
+        @{ L = 'a tail of 60.5 s'; E = { param($c) (& $scenario $c 'chain-repeat')['tailSeconds'] = 60.5 }; M = 'tailSeconds: must be at least 0 and at most 60' }
+        @{ L = 'a tail given as a string'; E = { param($c) (& $scenario $c 'chain-repeat')['tailSeconds'] = '1' }; M = 'tailSeconds: must be a number' }
+        @{ L = 'a tail shorter than one frame'; E = { param($c) (& $scenario $c 'chain-repeat')['tailSeconds'] = 0.00001 }; M = 'tailSeconds: 1E-05 s is less than one frame at 48000 Hz' }
+        @{ L = 'a tail on a savereopen scenario (only renders have one)'; E = { param($c) (& $scenario $c 'bus-reopen')['tailSeconds'] = 1 }; M = "unknown key 'tailSeconds'" }
+        @{ L = 'a tail on a device scenario'; E = { param($c) (& $scenario $c 'bus-device')['tailSeconds'] = 1 }; M = "unknown key 'tailSeconds'" }
+        @{ L = 'a tail on a transport scenario'; E = { param($c) (& $scenario $c 'monitor-states')['tailSeconds'] = 1 }; M = "unknown key 'tailSeconds'" }
+        @{ L = 'a tail on a layout without a source track (no layout may lack one)'; E = { param($c) $c['layouts']['chain']['tracks'][0]['source'] = $false; (& $scenario $c 'chain-repeat')['tailSeconds'] = 0.5 }; M = 'layouts.chain: no track has source: true' }
+        @{ L = 'keepFirst without keep'; E = { param($c) $s = & $scenario $c 'chain-repeat'; $s['maxDiffDb'] = 'report'; $s['keepFirst'] = $true }; M = 'keepFirst: needs keep true, compare "repeat" and maxDiffDb "report"' }
+        @{ L = 'keepFirst on a render compared with dry'; E = { param($c) $s = & $scenario $c 'bus'; $s['maxDiffDb'] = 'report'; $s['keep'] = $true; $s['keepFirst'] = $true }; M = 'keepFirst: needs keep true, compare "repeat"' }
+        @{ L = 'keepFirst on a repeat that judges its residual'; E = { param($c) $s = & $scenario $c 'chain-repeat'; $s['keep'] = $true; $s['keepFirst'] = $true }; M = 'keepFirst: needs keep true' }
+        @{ L = 'keepFirst false where it cannot act (the key itself needs a kept repeat that reports)'; E = { param($c) (& $scenario $c 'bus')['keepFirst'] = $false }; M = 'keepFirst: needs keep true' }
+        @{ L = 'keepFirst that is not a boolean'; E = { param($c) (& $scenario $c 'chain-repeat')['keepFirst'] = 'yes' }; M = 'keepFirst: must be true or false' }
+        @{ L = 'keepFirst in a negative case'; E = { param($c) $c['negative'][0]['keepFirst'] = $true }; M = "unknown key 'keepFirst'" }
+        @{ L = 'keepFirst on a device scenario'; E = { param($c) (& $scenario $c 'bus-device')['keepFirst'] = $true }; M = "unknown key 'keepFirst'" }
+        @{ L = 'a probe variable named APPDATA'; E = { param($c) & $probeVar $c 'APPDATA' $probeFile }; M = (& $deniedProbe 'APPDATA' 'is a variable Windows or a runtime reads') }
+        @{ L = 'a probe variable named PATH'; E = { param($c) & $probeVar $c 'PATH' $probeFile }; M = (& $deniedProbe 'PATH' 'is a variable Windows or a runtime reads') }
+        @{ L = 'a probe variable named REAPER_X'; E = { param($c) & $probeVar $c 'REAPER_X' $probeFile }; M = (& $deniedProbe 'REAPER_X' "starts with REAPER_, $byPrefix") }
+        @{ L = 'a probe variable named PYTHONPATH'; E = { param($c) & $probeVar $c 'PYTHONPATH' $probeFile }; M = (& $deniedProbe 'PYTHONPATH' "starts with PYTHON, $byPrefix") }
+        @{ L = 'a probe variable named WEBVIEW2_X'; E = { param($c) & $probeVar $c 'WEBVIEW2_X' $probeFile }; M = (& $deniedProbe 'WEBVIEW2_X' "starts with WEBVIEW2_, $byPrefix") }
+        @{ L = 'a probe variable named NODE_OPTIONS (the runtime families)'; E = { param($c) & $probeVar $c 'NODE_OPTIONS' $probeFile }; M = (& $deniedProbe 'NODE_OPTIONS' "starts with NODE_, $byPrefix") }
+        @{ L = 'a probe variable named SSLKEYLOGFILE'; E = { param($c) & $probeVar $c 'SSLKEYLOGFILE' $probeFile }; M = (& $deniedProbe 'SSLKEYLOGFILE' 'is a variable Windows or a runtime reads') }
+        @{ L = 'a probe variable whose name ends in _PROXY'; E = { param($c) & $probeVar $c 'MY_PROXY' $probeFile }; M = (& $deniedProbe 'MY_PROXY' 'ends with _PROXY, which network libraries read') }
+        @{ L = 'a probe variable named NODE_REPORT (a name a report variable may have)'; E = { param($c) & $probeVar $c 'NODE_REPORT' $probeFile }; M = (& $deniedProbe 'NODE_REPORT' "starts with NODE_, $byPrefix") }
+        @{ L = 'a probe variable named HTTP_REPORT_PATH (a name a report variable may have)'; E = { param($c) & $probeVar $c 'HTTP_REPORT_PATH' $probeFile }; M = (& $deniedProbe 'HTTP_REPORT_PATH' "starts with HTTP, $byPrefix") }
+        @{ L = 'a probe variable name in lower case'; E = { param($c) & $probeVar $c 'probe_x' $probeFile }; M = "probe: key 'probe_x' does not match" }
+        @{ L = 'a probe variable name of two characters'; E = { param($c) & $probeVar $c 'AB' $probeFile }; M = "probe: key 'AB' does not match" }
+        @{ L = 'a probe variable named as the report variable of its own plugin'; E = { param($c) & $probeOn $c; $c['plugins']['bus']['report'] = [ordered]@{ env = 'EXAMPLE_PROBE_OUT'; fields = @('x') } }; M = "config.plugins.bus.probe.EXAMPLE_PROBE_OUT: 'EXAMPLE_PROBE_OUT' is the report variable of bus too" }
+        @{ L = 'a probe variable named as a probe variable of another plugin'; E = { param($c) & $probeOn $c; $c['plugins']['gain']['probe'] = [ordered]@{ EXAMPLE_PROBE_SCRIPT = $probeFile } }; M = "config.plugins.bus.probe.EXAMPLE_PROBE_SCRIPT: 'EXAMPLE_PROBE_SCRIPT' is a probe variable of gain too" }
+        @{ L = 'a report variable named as a probe variable of another plugin'; E = { param($c) $c['plugins']['gain']['probe'] = [ordered]@{ EXAMPLE_PROBE_JSON = $probeFile }; $c['plugins']['bus']['report'] = [ordered]@{ env = 'EXAMPLE_PROBE_JSON'; fields = @('x') } }; M = "config.plugins.bus.report.env: 'EXAMPLE_PROBE_JSON' is a probe variable of gain too" }
+        @{ L = 'a probe value that is a path (a string)'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' 'C:\x' }; M = 'probe.EXAMPLE_PROBE_OUT: must be { file } or { dir, min }' }
+        @{ L = 'an empty probe value'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{}) }; M = 'probe.EXAMPLE_PROBE_OUT: must be { file } or { dir, min }' }
+        @{ L = 'a probe value with both file and dir'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{ file = 'a.json'; dir = $true }) }; M = 'probe.EXAMPLE_PROBE_OUT: must be { file } or { dir, min }' }
+        @{ L = 'a probe dir that is not a boolean'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{ dir = 'yes' }) }; M = 'probe.EXAMPLE_PROBE_OUT.dir: must be true or false' }
+        @{ L = 'a probe min without dir'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{ min = 1 }) }; M = "probe.EXAMPLE_PROBE_OUT: missing 'dir'" }
+        @{ L = 'a probe dir of false (a rule of the validator, not of the schema)'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{ dir = $false }) }; M = 'config.plugins.bus.probe.EXAMPLE_PROBE_OUT.dir: only true (a new empty directory for each render)' }
+        @{ L = 'a probe min of 33'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_OUT' ([ordered]@{ dir = $true; min = 33 }) }; M = 'probe.EXAMPLE_PROBE_OUT.min: must be between 0 and 32' }
+        @{ L = 'a probe file with a min'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_SCRIPT' ([ordered]@{ file = 'a.json'; min = 1 }) }; M = 'probe.EXAMPLE_PROBE_SCRIPT: must be { file } or { dir, min }' }
+        @{ L = 'two probe dir variables on one plugin'; E = { param($c) & $probeVar $c 'EXAMPLE_PROBE_TWO' ([ordered]@{ dir = $true }) }; M = 'config.plugins.bus.probe: at most one dir variable' }
+        @{ L = 'probe variables on a JSFX'; E = { param($c) $c['plugins']['delay']['probe'] = [ordered]@{ EXAMPLE_PROBE_OUT = [ordered]@{ dir = $true } } }; M = 'config.plugins.delay.probe: probe variables are for VST3 plugins (a JSFX reads no environment)' }
+        @{ L = 'probe on a render whose layout has no plugin with probe variables'; E = { param($c) & $probeOn $c; (& $scenario $c 'states')['probe'] = $true }; M = "probe: layout 'states' uses no plugin that declares probe variables" }
+        @{ L = 'probe on a render whose layout uses the probe plugin twice'; E = { param($c) $c['plugins']['gain']['probe'] = [ordered]@{ EXAMPLE_PROBE_OUT = [ordered]@{ dir = $true } }; (& $scenario $c 'states')['probe'] = $true }; M = "probe: the layout uses 'gain' 2 times; a plugin told its paths needs exactly one instance" }
+        @{ L = 'probe on a render whose layout has two plugins with a dir variable each'; E = { param($c) & $probeOn $c; $c['plugins']['gain']['probe'] = [ordered]@{ EXAMPLE_GAIN_OUT = [ordered]@{ dir = $true } }; (& $scenario $c 'chain')['probe'] = $true }; M = 'probe: the plugins of the layout declare 2 dir variables; a render collects one directory' }
+        @{ L = 'probe on a render compared with a repeat'; E = { param($c) & $probeOn $c; (& $scenario $c 'chain-repeat')['probe'] = $true }; M = 'probe: a render that sets probe variables compares with "dry" or "none": a repeat or a compare variant would load the plugin again without them' }
+        @{ L = 'probe on a render compared with a variant'; E = { param($c) & $probeOn $c; (& $scenario $c 'chain-block')['probe'] = $true }; M = 'probe: a render that sets probe variables compares with "dry" or "none"' }
+        @{ L = 'probe on a device scenario'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus-device')['probe'] = $true }; M = "unknown key 'probe'" }
+        @{ L = 'probe on a savereopen scenario'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus-reopen')['probe'] = $true }; M = "unknown key 'probe'" }
+        @{ L = 'probe on a transport scenario'; E = { param($c) & $probeOn $c; (& $scenario $c 'monitor-states')['probe'] = $true }; M = "unknown key 'probe'" }
+        @{ L = 'probe in a negative render case'; E = { param($c) & $probeOn $c; $c['negative'][0]['probe'] = $true }; M = "unknown key 'probe'" }
+        @{ L = 'a probe override naming no probe variable of the layout'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus')['probe'] = [ordered]@{ EXAMPLE_NOPE = $probeFile } }; M = "probe.EXAMPLE_NOPE: not a probe variable of a plugin in layout 'bus'" }
+        @{ L = 'a probe override giving a file for a dir variable'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus')['probe'] = [ordered]@{ EXAMPLE_PROBE_OUT = $probeFile } }; M = 'probe.EXAMPLE_PROBE_OUT: EXAMPLE_PROBE_OUT is a dir variable' }
+        @{ L = 'a probe override giving a dir for a file variable'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus')['probe'] = [ordered]@{ EXAMPLE_PROBE_SCRIPT = [ordered]@{ dir = $true } } }; M = 'probe.EXAMPLE_PROBE_SCRIPT: EXAMPLE_PROBE_SCRIPT is a file variable' }
+        @{ L = 'a probe override with dir false'; E = { param($c) & $probeOn $c; (& $scenario $c 'bus')['probe'] = [ordered]@{ EXAMPLE_PROBE_OUT = [ordered]@{ dir = $false } } }; M = 'probe.EXAMPLE_PROBE_OUT.dir: only true (a new empty directory for each render)' }
+        @{ L = 'a variant probe on a scenario without probe'; E = { param($c) & $probeOn $c; & $vary $c @([ordered]@{ id = 'a'; probe = [ordered]@{ EXAMPLE_PROBE_SCRIPT = $probeFile } }) }; M = 'variants[0].probe: needs probe on the scenario' }
+        @{ L = 'a variant probe on a scenario with probe false'; E = { param($c) & $probeOn $c; $s = & $scenario $c 'bus'; $s['probe'] = $false; $s['variants'] = @([ordered]@{ id = 'a'; probe = [ordered]@{ EXAMPLE_PROBE_SCRIPT = $probeFile } }) }; M = 'variants[0].probe: needs probe on the scenario' }
+        @{ L = 'a variant probe override naming no probe variable'; E = { param($c) & $probeOn $c; $s = & $scenario $c 'bus'; $s['probe'] = $true; $s['variants'] = @([ordered]@{ id = 'a'; probe = [ordered]@{ EXAMPLE_NOPE = $probeFile } }) }; M = "variants[0].probe.EXAMPLE_NOPE: not a probe variable of a plugin in layout 'bus'" }
     )
     foreach ($mu in $mutations) {
         $found = & $problems $mu.E
         & $add "configuration: $($mu.L) is a problem ($($found -join ' | '))" $true (@($found | Where-Object { $_ -match [regex]::Escape($mu.M) }).Count -gt 0)
     }
+    # A class and resources: accepted on a VST3 plugin, the class ID kept upper-case; a vendor of 120 characters and eight
+    # resources (one of 120 characters) are fine
+    $rawCls = ConvertFrom-HarnessJson $text
+    $rawCls['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus (Stereo)'; vendor = ('v' * 120); cid = '0123456789abcdef0123456789ABCDEF' }
+    $rawCls['plugins']['bus']['resources'] = @('skin', 'presets.txt', 'r3', 'r4', 'r5', 'r6', 'r7', ('r' * 120))
+    $okCls = Test-HarnessConfigData -Raw $rawCls -Kinds $extensions.Kinds
+    # (a configuration refused has no Config: the case is red then, never an error of the whole group)
+    & $add "configuration: a class and resources on a VST3 plugin are accepted (a vendor and a resource name of 120 characters too); the class ID is kept upper-case; a plugin without them has none ($($okCls.Problems -join ' | '))" $false $(try {
+            $busCls = $okCls.Config.Plugins['bus']
+            $okCls.Problems.Count -eq 0 -and $busCls.Class.Cid -ceq '0123456789ABCDEF0123456789ABCDEF' -and $busCls.Class.Name -ceq 'Fixture Bus (Stereo)' -and $busCls.Class.Vendor -ceq ('v' * 120) -and
+            @($busCls.Resources).Count -eq 8 -and $busCls.Resources[1] -ceq 'presets.txt' -and $null -eq $okCls.Config.Plugins['gain'].Class -and @($okCls.Config.Plugins['gain'].Resources).Count -eq 0
+        } catch { $false })
+    # A report variable keeps the deny list of the released version: a name of the families a probe variable may not use
+    # is accepted there, so a configuration valid before stays valid; -OnlyReports lists the report name alone
+    $familyOk = @(foreach ($familyEnv in 'NODE_REPORT', 'HTTP_REPORT_PATH', 'MY_PROXY', 'SSLKEYLOGFILE') {
+            $familyRaw = ConvertFrom-HarnessJson $text
+            & $probeOn $familyRaw
+            $familyRaw['plugins']['bus']['report'] = [ordered]@{ env = $familyEnv; fields = @('x') }
+            $familyConf = Test-HarnessConfigData -Raw $familyRaw -Kinds $extensions.Kinds
+            if (@($familyConf.Problems).Count -or -not $familyConf.Config -or (@(Get-HarnessPluginEnvNames $familyConf.Config -OnlyReports) -join ',') -cne $familyEnv -or
+                @(Get-HarnessPluginEnvNames $familyConf.Config).Count -ne 3) { "${familyEnv}: $(@($familyConf.Problems) -join ' | ')" }
+        })
+    & $add "configuration: a report variable named NODE_REPORT, HTTP_REPORT_PATH, MY_PROXY or SSLKEYLOGFILE (families a probe variable may not use) is accepted, as before, next to probe variables; -OnlyReports lists it alone ($($familyOk -join '; '))" $false ($familyOk.Count -eq 0)
     & $add 'configuration: a device scenario still takes a matrix of rates and block sizes' $false (@(& $problems { param($c) $d = & $scenario $c 'bus-device'; $d.Remove('block'); $d['matrix'] = [ordered]@{ sr = @(44100, 48000); block = @(64, 1024) } }).Count -eq 0)
     & $add 'configuration: every problem is listed at once, not just the first' $true (@(& $problems { param($c) $c['surprise'] = 1; $c['signal']['seconds'] = 'long' }).Count -ge 2)
     $badFile = Join-Path $Tmp 'config-bad.json'
@@ -1133,6 +1381,14 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     [IO.File]::WriteAllText($badFile, '{ "schema": 1, ')
     & $add 'configuration: a file that is not JSON is a usage error' $true (Test-Usage { Read-HarnessConfig -Path $badFile })
     & $add 'configuration: a missing file is a usage error' $true (Test-Usage { Read-HarnessConfig -Path (Join-Path $Tmp 'none.json') } '*not found*')
+    # The hash a manifest names the configuration by is the hash of the bytes that were parsed (one read; a byte order
+    # mark is read past as before, and is part of the hash)
+    $bomFile = Join-Path $Tmp 'config-bom.json'
+    [IO.File]::WriteAllText($bomFile, $text.Replace('"ext/', '"../fixtures/ext/'), [Text.UTF8Encoding]::new($true))
+    $bomConf = try { Read-HarnessConfig -Path $bomFile -Kinds $extensions.Kinds } catch { $null }
+    & $add 'configuration: Read-HarnessConfig gives the SHA-256 of the bytes it parsed, a byte order mark included' $false (
+        $conf.FileSha256 -ceq (Get-FileHash -LiteralPath $configFile -Algorithm SHA256).Hash.ToLowerInvariant() -and $null -ne $bomConf -and $bomConf.Name -ceq 'fixture' -and
+        $bomConf.FileSha256 -ceq (Get-FileHash -LiteralPath $bomFile -Algorithm SHA256).Hash.ToLowerInvariant() -and [IO.File]::ReadAllBytes($bomFile)[0] -eq 0xEF)
     # Ids and names that are also member names of a dictionary (Keys, Values, Count) are entries like any other
     $named = ConvertFrom-HarnessJson $text
     $named['plugins']['values'] = $named['plugins']['gain']; $named['plugins']['keys'] = $named['plugins']['bus']
@@ -1193,18 +1449,117 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'schema: schema/config.schema.json is what run.ps1 -WriteSchema generates now (regenerate it after changing Config.psm1)' $false ($schemaText -ceq (ConvertTo-HarnessJsonSchema))
     $agree = { param([string]$Json, [bool]$Accepted) $schemaOk = try { Test-Json -Json $Json -Schema $schemaText -ErrorAction Stop } catch { $false }; $schemaOk -eq $Accepted }
     & $add 'schema: Test-Json accepts the fixture configuration, like the validator' $false (& $agree $text $true)
+    & $add 'schema: Test-Json accepts a class and resources on a VST3 plugin, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $rawCls) $true)
+    # Every character Windows does not allow in a file name is refused in a resource name, by the validator and the schema
+    $forbidden = @(foreach ($badChar in ':', '*', '?', '"', '<', '>', '|') {
+            $rawBad = ConvertFrom-HarnessJson $text
+            $rawBad['plugins']['bus']['resources'] = @("skin${badChar}dark")
+            $badFound = @((Test-HarnessConfigData -Raw $rawBad -Kinds $extensions.Kinds).Problems)
+            if (-not @($badFound -match '^config\.plugins\.bus\.resources\[0\]:').Count -or -not (& $agree (ConvertTo-HarnessJsonText -Value $rawBad) $false)) { $badChar }
+        })
+    & $add "configuration: a resource name with any of : * ? `" < > | is refused, by the schema too ($($forbidden -join ' '))" $true ($forbidden.Count -eq 0)
+    $withFile = ConvertFrom-HarnessJson $text
+    $withFile['layouts']['chain']['tracks'][0]['file'] = 'sources/voice.wav'
+    (& $scenario $withFile 'chain')['keep'] = $true
+    $fileConf = Test-HarnessConfigData -Raw $withFile -Kinds $extensions.Kinds
+    $kept = @($fileConf.Config ? @($fileConf.Config.Scenarios | Where-Object { $_.id -cmatch '^chain-(offline|1x)-' }) : @())
+    & $add "configuration: a source track may play a file; keep on a render holds for every scenario of its matrix, each knowing the id it was written with ($(@($fileConf.Problems) -join ' | '))" $false (
+        @($fileConf.Problems).Count -eq 0 -and $fileConf.Config.Layouts['chain'].Tracks[0].File -ceq 'sources/voice.wav' -and $kept.Count -eq 4 -and @($kept | Where-Object { $_.keep -ne $true -or $_.baseId -cne 'chain' }).Count -eq 0 -and
+        @($fileConf.Config.Scenarios | Where-Object { $_.id -ceq 'chain-repeat' })[0].keep -eq $false -and (Get-HarnessDryLayout).Tracks[0].File -ceq '' -and @(Get-HarnessBuiltinNegatives | Where-Object { $_.kind -ceq 'render' -and $_.keep -ne $false }).Count -eq 0)
+    & $add 'schema: Test-Json accepts a source file on a track and keep on a render, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $withFile) $true)
+    $withVariants = ConvertFrom-HarnessJson $text
+    & $vary $withVariants @([ordered]@{ id = 'dry'; bypass = $true }, (& $gainVariant 'loud-up' ([ordered]@{ state = 'loud'; params = [ordered]@{ Trim = [ordered]@{ normalized = 0.75; display = '0.75' } } })), [ordered]@{ id = 'no-bus'; fx = [ordered]@{ gain = [ordered]@{ params = [ordered]@{ Gain = 0.125 } } }; bypass = @('bus') })
+    $withVariants['plugins']['delay']['expectPdc'] = 'report'
+    $withVariants['limits']['learnBatchSize'] = 8
+    $variantConf = Test-HarnessConfigData -Raw $withVariants -Kinds $extensions.Kinds
+    & $add "schema: Test-Json accepts variants, expectPdc `"report`" and learnBatchSize, like the validator ($(@($variantConf.Problems) -join ' | '))" $false (
+        @($variantConf.Problems).Count -eq 0 -and $variantConf.Config.Limits.learnBatchSize -eq 8 -and @($variantConf.Config.Scenarios | Where-Object { $_.baseId -ceq 'chain-repeat' }).Count -eq 3 -and (& $agree (ConvertTo-HarnessJsonText -Value $withVariants) $true))
+    & $add 'configuration: learnBatchSize is 32 unless given' $false ($conf.Limits.learnBatchSize -eq 32)
+    # maxDiffDb "report", a tail, keepFirst: accepted where they belong, normalised per leg of a matrix
+    $withReport = ConvertFrom-HarnessJson $text
+    $rs = & $scenario $withReport 'chain-repeat'; $rs['maxDiffDb'] = 'report'; $rs['keep'] = $true; $rs['keepFirst'] = $true; $rs['tailSeconds'] = 0.5
+    $rr = & $scenario $withReport 'routing'; $rr['maxDiffDb'] = 'report'; $rr['stems'][1]['maxDiffDb'] = -90
+    (& $scenario $withReport 'chain')['tailSeconds'] = 0.5
+    $withReport['negative'][0]['tailSeconds'] = 0.1; $withReport['negative'][0]['maxDiffDb'] = 'report'
+    $reportConf = Test-HarnessConfigData -Raw $withReport -Kinds $extensions.Kinds
+    $scOf = { param([string]$ScId) @($reportConf.Config ? @($reportConf.Config.Scenarios | Where-Object { $_.id -ceq $ScId }) : @())[0] }
+    $repeatSc = & $scOf 'chain-repeat'
+    $routingSc = & $scOf 'routing'
+    & $add "configuration: maxDiffDb `"report`" is kept as the word; a stem without its own takes it, a stem with its own number keeps that ($(@($reportConf.Problems) -join ' | '))" $false (
+        @($reportConf.Problems).Count -eq 0 -and $repeatSc.maxDiffDb -is [string] -and $repeatSc.maxDiffDb -ceq 'report' -and $routingSc.stems[0].Criteria.maxDiffDb -ceq 'report' -and
+        $routingSc.stems[1].Criteria.maxDiffDb -eq -90 -and $routingSc.stems[1].Criteria.maxDiffDb -isnot [string] -and $repeatSc.keepFirst -eq $true -and (Test-HarnessScenarioReports $routingSc) -and
+        -not (Test-HarnessScenarioReports (& $scOf 'bus')))
+    & $add 'configuration: the frames of a tail are counted at the rate of each leg of a matrix (0.5 s: 22050 at 44100 Hz, 24000 at 48000 Hz)' $true (
+        (& $scOf 'chain-offline-44100').tailFrames -eq 22050 -and (& $scOf 'chain-offline-48000').tailFrames -eq 24000 -and (& $scOf 'chain-1x-44100').tailSeconds -eq 0.5 -and $repeatSc.tailFrames -eq 24000)
+    $negTail = @($reportConf.Config ? @($reportConf.Config.Negative) : @())[0]
+    $builtinRenders = @(Get-HarnessBuiltinNegatives | Where-Object { $_.kind -ceq 'render' })
+    & $add 'configuration: a negative render case may report its residual and have a tail; the built-in negatives have no tail and keep nothing first' $true (
+        $negTail.maxDiffDb -ceq 'report' -and $negTail.tailFrames -eq 4800 -and $builtinRenders.Count -ge 2 -and
+        @($builtinRenders | Where-Object { -not $_.PSObject.Properties['tailSeconds'] -or -not $_.PSObject.Properties['tailFrames'] -or -not $_.PSObject.Properties['keepFirst'] -or
+                $_.tailSeconds -ne 0 -or $_.tailFrames -ne 0 -or $_.keepFirst -ne $false }).Count -eq 0)
+    & $add 'configuration: a render without a tail has tailSeconds 0 and tailFrames 0, without keepFirst false' $false ((& $scOf 'bus').tailSeconds -eq 0 -and (& $scOf 'bus').tailFrames -eq 0 -and (& $scOf 'bus').keepFirst -eq $false)
+    $withReportVariants = ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $withReport)
+    & $vary $withReportVariants @([ordered]@{ id = 'dry'; bypass = $true }, [ordered]@{ id = 'as-is' })
+    $reportVariants = Test-HarnessConfigData -Raw $withReportVariants -Kinds $extensions.Kinds
+    $rv = @($reportVariants.Config ? @($reportVariants.Config.Scenarios | Where-Object { $_.baseId -ceq 'chain-repeat' }) : @())
+    & $add "configuration: each variant takes the tail and the reported residual of its scenario ($(@($reportVariants.Problems) -join ' | '))" $false (
+        $rv.Count -eq 2 -and @($rv | Where-Object { $_.tailFrames -ne 24000 -or $_.tailSeconds -ne 0.5 -or $_.maxDiffDb -cne 'report' -or $_.keepFirst -ne $true }).Count -eq 0)
+    & $add 'schema: Test-Json accepts maxDiffDb "report", a tail and keepFirst where the validator does' $false (& $agree (ConvertTo-HarnessJsonText -Value $withReport) $true)
+    # Probe variables: the plugin's, a scenario's overrides, a variant's on top of those (a new map: the other variant and
+    # every leg of the matrix keep the scenario's)
+    $withProbe = ConvertFrom-HarnessJson $text
+    & $probeOn $withProbe
+    $withProbe['plugins']['bus']['probe']['EXAMPLE_PROBE_OUT']['min'] = 0
+    $pChain = & $scenario $withProbe 'chain'
+    $pChain['compare'] = 'none'; $pChain['probe'] = $true
+    $pChain['variants'] = @([ordered]@{ id = 'shifted'; probe = [ordered]@{ EXAMPLE_PROBE_SCRIPT = [ordered]@{ file = 'probe/take1-shifted.json' }; EXAMPLE_PROBE_OUT = [ordered]@{ dir = $true; min = 2 } } }, [ordered]@{ id = 'plain' })
+    (& $scenario $withProbe 'bus')['probe'] = [ordered]@{ EXAMPLE_PROBE_SCRIPT = [ordered]@{ file = 'probe/bus.json' }; EXAMPLE_PROBE_OUT = [ordered]@{ dir = $true } }
+    (& $scenario $withProbe 'routing-alone')['probe'] = $false
+    $probeConf = Test-HarnessConfigData -Raw $withProbe -Kinds $extensions.Kinds
+    $pScOf = { param([string]$ScId) @($probeConf.Config ? @($probeConf.Config.Scenarios | Where-Object { $_.id -ceq $ScId }) : @())[0] }
+    $probeText = { param($sc) ($sc -and $sc.probe) ? (@($sc.probe.get_Values() | ForEach-Object { '{0}={1}:{2}:{3}' -f $_.Name, $_.Kind, $_.File, $_.Min }) -join ',') : '' }
+    $pb = $probeConf.Config ? $probeConf.Config.Plugins['bus'].Probe : $null
+    & $add "configuration: a plugin declares a file and a dir probe variable; the dir's min is 1 unless given ($(@($probeConf.Problems) -join ' | '))" $false (
+        @($probeConf.Problems).Count -eq 0 -and $pb.get_Count() -eq 2 -and $pb['EXAMPLE_PROBE_SCRIPT'].Kind -ceq 'file' -and $pb['EXAMPLE_PROBE_SCRIPT'].File -ceq 'probe/take1.json' -and
+        $pb['EXAMPLE_PROBE_OUT'].Kind -ceq 'dir' -and $pb['EXAMPLE_PROBE_OUT'].Min -eq 0 -and @(Get-HarnessPluginEnvNames $probeConf.Config) -join ',' -ceq 'EXAMPLE_PROBE_OUT,EXAMPLE_PROBE_SCRIPT' -and
+        (@($conf.Plugins['bus'].Probe.get_Keys()).Count -eq 0) -and @(Get-HarnessPluginEnvNames $conf).Count -eq 0 -and @(Get-HarnessPluginEnvNames ([pscustomobject]@{ Name = 'hand' })).Count -eq 0)
+    $minOne = ConvertFrom-HarnessJson $text
+    & $probeOn $minOne
+    $minOneConf = Test-HarnessConfigData -Raw $minOne -Kinds $extensions.Kinds
+    & $add 'configuration: a dir probe variable without min has min 1' $false ($minOneConf.Config -and $minOneConf.Config.Plugins['bus'].Probe['EXAMPLE_PROBE_OUT'].Min -eq 1)
+    $legs = @('chain-offline-44100', 'chain-offline-48000', 'chain-1x-44100', 'chain-1x-48000')
+    & $add 'configuration: a variant''s probe override applies to that variant only, the other variant and every leg of the matrix keep the scenario''s (the shared map is not changed)' $false (
+        @($legs | Where-Object { (& $probeText (& $pScOf "$_-shifted")) -cne 'EXAMPLE_PROBE_SCRIPT=file:probe/take1-shifted.json:0,EXAMPLE_PROBE_OUT=dir::2' }).Count -eq 0 -and
+        @($legs | Where-Object { (& $probeText (& $pScOf "$_-plain")) -cne 'EXAMPLE_PROBE_SCRIPT=file:probe/take1.json:0,EXAMPLE_PROBE_OUT=dir::0' }).Count -eq 0)
+    & $add 'configuration: a scenario''s probe overrides replace the file and keep the plugin''s min when they give none (plugin min 0, { "dir": true }: 0)' $false (
+        (& $probeText (& $pScOf 'bus')) -ceq 'EXAMPLE_PROBE_SCRIPT=file:probe/bus.json:0,EXAMPLE_PROBE_OUT=dir::0' -and $pb['EXAMPLE_PROBE_SCRIPT'].File -ceq 'probe/take1.json')
+    & $add 'configuration: probe false is no probe; renders without probe of a layout with the probe plugin are accepted with every compare (dry, repeat, a variant); built-in negatives have probe null' $false (
+        $null -eq (& $pScOf 'routing-alone').probe -and $null -eq (& $pScOf 'chain-repeat').probe -and $null -eq (& $pScOf 'chain-block').probe -and $null -eq (& $pScOf 'chain-bypass').probe -and
+        $null -ne (& $pScOf 'bus').probe -and @(Get-HarnessBuiltinNegatives | Where-Object { $_.kind -ceq 'render' -and (-not $_.PSObject.Properties['probe'] -or $null -ne $_.probe) }).Count -eq 0 -and
+        @($probeConf.Config.Negative | Where-Object { $_.kind -ceq 'render' -and $null -ne $_.probe }).Count -eq 0)
+    & $add 'schema: Test-Json accepts probe on a plugin, probe true and an object on a render, and probe on a variant, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $withProbe) $true)
     $structural = @($mutations | Where-Object { $_.L -in 'an unknown key at the top', 'an unknown key in a scenario', 'schema 2', 'a string where a number belongs', 'a sample rate out of range', 'a scenario id that breaks the pattern', 'an unknown expected outcome', 'a negative case without expectDetail',
             'a state with both a template and a state file', 'a template state without the FX number', 'an unknown JSFX', 'an unknown send mode', 'a pan out of range', 'a range of one number', 'a range of three numbers', 'savereopen with 0 cycles', 'an unknown host setting', 'a render mode axis in the matrix of a device scenario (the device step renders nothing)',
             'a transport state with an unknown transport (recording is no state the harness can be asked for)', 'a transport state with an unknown monitoring mode', 'a transport state without arm', 'a transport state whose arm is not a boolean',
             'an unknown key in a transport state', 'an unknown key in the expectation of a state', 'an unknown input expectation', 'an unknown channel layout of a feed', 'a state window shorter than 64 samples', 'a negative settle time',
             'a transport scenario without states', 'a transport scenario of 65 states', 'a render mode axis in the matrix of a transport scenario (nothing is rendered)', 'Run FX when stopped that is not a boolean', 'a state name that breaks the pattern',
-            'a tool JSFX of the transport kind configured as a plugin' })
+            'a tool JSFX of the transport kind configured as a plugin', 'a file that is not a string', 'keep on a device scenario (only renders are kept)', 'keep in a negative case', 'keep that is not a boolean',
+            'variants on a device scenario (only renders have variants)', 'variants in a negative case', 'a variant without an id', 'a variant id that breaks the pattern', 'an empty list of variants', 'more than 1000 variants',
+            'an unknown key in a variant', 'an unknown key in the FX of a variant', 'the FX of a variant with nothing in it', 'a variant with an empty fx', 'an expectPdc word other than report', 'a learn batch size of 0', 'a learn batch size of 257',
+            'a maxDiffDb word other than report (Report: the word is case sensitive)', 'a maxDiffDb word other than report (reported)', 'a maxDiffDb of true', 'a maxDiffDb of 25', 'a tail of -1 s', 'a tail of 60.5 s', 'a tail given as a string',
+            'a tail on a savereopen scenario (only renders have one)', 'a tail on a device scenario', 'a tail on a transport scenario', 'keepFirst that is not a boolean', 'keepFirst in a negative case', 'keepFirst on a device scenario',
+            'a probe variable name in lower case', 'a probe variable name of two characters', 'a probe value that is a path (a string)', 'an empty probe value', 'a probe value with both file and dir', 'a probe dir that is not a boolean',
+            'a probe min without dir', 'a probe min of 33', 'a probe file with a min', 'probe on a device scenario', 'probe on a savereopen scenario', 'probe on a transport scenario', 'probe in a negative render case',
+            'a class without its cid', 'a class without its name', 'a class without its vendor', 'a class ID of 31 hex digits', 'a class ID with a character that is not hex', 'a class name with a control character',
+            'a class vendor with a C1 control character', 'an empty class name', 'a class name of 121 characters', 'a resource name with a backslash', 'a resource name with a slash', 'the resource name ..',
+            'the resource name .', 'an empty resource name', 'a resource name of 121 characters', 'a resource given twice', 'nine resources', 'an empty list of resources',
+            'a resource name ending in a dot (Windows reads Helper.dll. as Helper.dll)', 'a resource name ending in a space', 'a resource name of dots only (Windows reads ... as the directory itself)', 'a resource name of a dot and a space' })
     $disagree = @(foreach ($mu in $structural) {
             $raw = ConvertFrom-HarnessJson $text
             & $mu.E $raw
             if (-not (& $agree (ConvertTo-HarnessJsonText -Value $raw) $false)) { $mu.L }
         })
-    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 34 -and $disagree.Count -eq 0)
+    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 99 -and $disagree.Count -eq 0)
     $cases
 }
 
@@ -1240,6 +1595,29 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
             [pscustomobject]@{ Name = 'B'; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
     & $add 'project: a pre-FX send is mode 1' $false ((New-HarnessProjectText -Layout $pfx -SourceWav 'S' -RenderDir 'D' -RenderName 'N') -match 'AUXRECV 0 1 0.25 0 ')
     & $add 'project: a track with a signal of its own gets that file; the other source tracks the shared one' $false ((& $part 'Drums') -match 'FILE "D.wav"' -and (& $part 'Keys') -match 'FILE "S.wav"' -and (& $part 'Verb') -notmatch 'FILE')
+    $lt = New-HarnessProjectText -Layout $rl -Blocks $rb -SourceWav 'S.wav' -Sources @{ Drums = 'F.wav' } -Lengths @{ Drums = 0.29478458049886624 } -RenderDir 'D' -RenderName 'N' -Seconds 0.5
+    $lpart = { param($name) [regex]::Match($lt, "(?s)  <TRACK
+    NAME `"$name`"
+.*?
+  >
+").Value }
+    & $add 'project: the item of a track that plays a file is as long as the file (every digit of the length written); the other items as long as the test signal; all at position 0' $false (
+        (& $lpart 'Drums') -match '(?m)^      POSITION 0
+      LENGTH 0\.29478458049886624
+' -and (& $lpart 'Keys') -match '(?m)^      LENGTH 0\.5
+' -and [regex]::Matches($lt, 'LENGTH ').Count -eq 2)
+    $ltHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes($lt))).ToLowerInvariant()
+    $looped = New-HarnessProjectText -Layout $rl -Blocks $rb -SourceWav 'S.wav' -Sources @{ Drums = 'F.wav' } -Lengths @{ Drums = 0.29478458049886624 } -RenderDir 'D' -RenderName 'N' -Seconds 0.5 -NoLoop
+    & $add "project: without -NoLoop the text is the one of before, byte for byte; with it every item plays its source once (LOOP 0 right after its LENGTH), nothing else changes ($ltHash)" $true (
+        $ltHash -ceq 'ab00bbf3588784f5a57a1846324f66ec7832554f95b50d7606330509127c769b' -and $lt -cnotmatch 'LOOP' -and [regex]::Matches($looped, '(?m)^      LOOP 0$').Count -eq 2 -and
+        $looped -ceq ($lt -replace '(?m)^(      LENGTH [^\n]*\n)', "`${1}      LOOP 0`n"))
+    # The stand-in plays an item longer than its file as REAPER does with "loop source" on, unless the item has LOOP 0
+    $loopSrc = Join-Path $Tmp 'loop-src.wav'
+    [HarnessWav]::Write($loopSrc, 48000, 1, 'float32', $false, [double[]](0.5, 0.25, 0.125, 0.0625))
+    $loopLayout = [pscustomobject]@{ Tracks = @([pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
+    $fakeOf = { param([switch]$NoLoop) @((Get-FakeMix (New-HarnessProjectText -Layout $loopLayout -SourceWav $loopSrc -Lengths @{ A = (Get-HarnessItemLength 10 48000) } -RenderDir 'D' -RenderName 'N' -Channels 1 -NoLoop:$NoLoop)).Master) -join ',' }
+    & $add "stand-in: an item longer than its file plays the file again, unless it has LOOP 0: then the rest is silent ($(& $fakeOf) / $(& $fakeOf -NoLoop))" $true (
+        (& $fakeOf) -ceq '0.5,0.25,0.125,0.0625,0.5,0.25,0.125,0.0625,0.5,0.25' -and (& $fakeOf -NoLoop) -ceq '0.5,0.25,0.125,0.0625,0,0,0,0,0,0')
     & $add 'project: with stems each file is named <name>-stem-<track>, REAPER renders master and stems, only the stem tracks are selected' $false (
         $rt -match 'RENDER_PATTERN "N-stem-\$track"' -and $rt -match 'RENDER_STEMS 1' -and (@([regex]::Matches($rt, 'SEL (\d)') | ForEach-Object { $_.Groups[1].Value }) -join '') -ceq '1001')
     # The files a render expects are the ones its render pattern makes REAPER write ($track is Master for the master)
@@ -1266,6 +1644,9 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
         $dryName -ceq '_dry-l-48000-512-offline-2' -and (Get-HarnessReferenceName 'l' 48000 512 'offline' 2 @('A') $false) -clike '_dry-l-48000-512-offline-2-noaf-stems-*' -and
         (Split-Path -Leaf $sig) -ceq '_signal-48000-2-0.wav' -and (Test-Path -LiteralPath $sig) -and
         (Get-HarnessRunFiles $Tmp 'dry-l-48000-512-offline-2').Wav -notin @((Get-HarnessRunFiles $Tmp $dryName).Wav, $sig) -and (Get-HarnessRunFiles $Tmp 'signal-48000-2-0').Wav -notin @($sig))
+    & $add 'work files: a dry reference with a tail is another render, its name ends in -tail<frames>; without a tail the name is as before' $true (
+        (Get-HarnessReferenceName 'l' 48000 512 'offline' 2 @() $true $true 480) -ceq '_dry-l-48000-512-offline-2-tail480' -and (Get-HarnessReferenceName 'l' 48000 512 'offline' 2 @() $true $true 0) -ceq $dryName -and
+        (Get-HarnessReferenceName 'l' 48000 512 'offline' 2 @('A') $false $true 480) -clike '_dry-l-48000-512-offline-2-noaf-stems-*-tail480')
     & $add 'project: without stems one file named as asked, no stem render, no track selected' $false ($text -match 'RENDER_PATTERN "N"' -and $text -notmatch 'RENDER_STEMS' -and $text -notmatch 'SEL 1')
     $lp = New-HarnessLearnProjectText -Variants @([pscustomobject]@{ Key = 'gain|'; State = '' }, [pscustomobject]@{ Key = 'gain@quiet|'; State = 'quiet' }) -States @{ 'gain@quiet|' = @('<VST "q"', 'Q', '>') }
     & $add 'learn project: an empty track per variant, the state block already on the track of a named state' $false ($lp -match '(?s)NAME "learn-1"\n    NCHAN 2\n  >\n  <TRACK\n    NAME "learn-2"\n    NCHAN 2\n    <FXCHAIN\n      BYPASS 0 0 0\n      <VST "q"\n      Q\n      >\n    >')
@@ -1308,7 +1689,8 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
     $fixtures = Join-Path $RepoRoot 'tests/fixtures/plugins'
-    $gain = Read-HarnessModuleInfo (Join-Path $fixtures 'Fixture Gain.vst3')
+    $gainClasses = Read-HarnessModuleInfo (Join-Path $fixtures 'Fixture Gain.vst3')
+    $gain = $gainClasses[0]
     $js = Get-HarnessJsfxInfo 'harness-pdc-delay'
     & $add 'JSFX: the shipped PDC delay is shown as JS: <desc>, added as JS:reaper-harness/<file>, hashed' $false (
         $js.Name -ceq 'JS: reaper-harness PDC delay' -and $js.AddName -ceq 'JS:reaper-harness/harness-pdc-delay.jsfx' -and $js.Ident -ceq 'reaper-harness/harness-pdc-delay.jsfx' -and $js.Sha256 -cmatch '^[0-9a-f]{64}$')
@@ -1317,14 +1699,15 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'JSFX: the delay reports itself as PDC on both channels only while "Report delay as PDC" is on' $false (
         $jsText -match '(?m)^slider1:0<0,8192,1>Delay \(samples\)$' -and $jsText -match '(?m)^slider2:1<0,1,1\{Off,On\}>Report delay as PDC$' -and $jsText -match 'pdc_delay = slider2 >= 0\.5 \? delay : 0;' -and
         $jsText -match 'pdc_bot_ch = 0;' -and $jsText -match 'pdc_top_ch = 2;')
-    & $add 'moduleinfo: the Audio Module Class gives name, vendor and class ID (JSON with trailing commas, as the SDK writes it)' $false ($gain.Name -ceq 'Fixture Gain' -and $gain.Vendor -ceq 'Fixture Audio' -and $gain.Cid -ceq '5A1B2C3D4E5F60718293A4B5C6D7E8F9')
+    & $add 'moduleinfo: the Audio Module Class gives name, vendor and class ID (JSON with trailing commas, as the SDK writes it)' $false ($gainClasses.Count -eq 1 -and $gain.Name -ceq 'Fixture Gain' -and $gain.Vendor -ceq 'Fixture Audio' -and $gain.Cid -ceq '5A1B2C3D4E5F60718293A4B5C6D7E8F9')
     & $add 'REAPER name: "VST3: <Name> (<Vendor>)"' $false ((Get-HarnessReaperName $gain) -ceq 'VST3: Fixture Gain (Fixture Audio)')
     $plugins = Join-Path $Tmp 'pre-plugins'
     Copy-Item -LiteralPath $fixtures -Destination $plugins -Recurse
     $mi = Join-Path $plugins 'Fixture Bus.vst3\Contents\Resources\moduleinfo.json'
     $miText = [IO.File]::ReadAllText($mi)
     [IO.File]::WriteAllText($mi, $miText.Replace('"Category": "Audio Module Class"', '"Category": "Something Else"'))
-    & $add 'moduleinfo: without exactly one Audio Module Class it is an error' $true ($(try { $null = Read-HarnessModuleInfo (Split-Path (Split-Path (Split-Path $mi))); $false } catch { $_.Exception.Message -like 'PLUGIN:*exactly one Audio Module Class*' }))
+    $noAudio = Read-HarnessModuleInfo (Split-Path (Split-Path (Split-Path $mi)))
+    & $add 'moduleinfo: a file without an Audio Module Class reads as no class (an empty list, not $null: it is there)' $true ($null -ne $noAudio -and $noAudio.Count -eq 0)
     [IO.File]::WriteAllText($mi, $miText)
     # Preflight
     $configFile = Join-Path $RepoRoot 'tests/fixtures/config.json'
@@ -1347,6 +1730,11 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     Move-Item -LiteralPath "$bin.away" -Destination $bin
     Rename-Item -LiteralPath (Join-Path $plugins 'Fixture Bus.vst3') -NewName 'Other.vst3'
     & $add 'preflight: a configured bundle missing from the plugin directory is a reason' $true ((& $pre).Reasons -match 'bundle Fixture Bus.vst3 not found')
+    # A listing checks only the plugins it lists (-PluginIds): a bundle it was not asked about does not skip it
+    $preFor = { param([string[]]$Ids) Get-HarnessPreflight -ReaperExe $pwshExe -PluginDir $plugins -Config $conf -PluginIds $Ids }
+    $gainOnly = & $preFor @('gain', 'delay')
+    & $add "preflight: -PluginIds checks those plugins only: another plugin's missing bundle is no reason then, and is one when that plugin is asked for ($((& $mine $gainOnly) -join '; '))" $true (
+        @(& $mine $gainOnly).Count -eq 0 -and (@($gainOnly.Plugins.get_Keys()) -join ',') -ceq 'gain' -and @((& $preFor @('bus')).Reasons -match '^plugin bus: bundle Fixture Bus\.vst3 not found').Count -eq 1)
     Rename-Item -LiteralPath (Join-Path $plugins 'Other.vst3') -NewName 'Fixture Bus.vst3'
     $marker = Join-Path $Tmp 'MARKER'
     Set-Content -LiteralPath $marker -Value x
@@ -1356,6 +1744,194 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $extPre = @([pscustomobject]@{ Extension = 'demo'; Run = { param($c) 'not today' } }, [pscustomobject]@{ Extension = 'boom'; Run = { throw 'kaput' } })
     $r = (& $pre $pwshExe $plugins @() $extPre).Reasons
     & $add 'preflight: extension checks add reasons with their name; one that throws is a reason too' $true (@($r -match '^extension demo: not today$').Count -eq 1 -and @($r -match '^extension boom: the preflight check threw: kaput$').Count -eq 1)
+    # ---- classes: moduleinfo.json with one class, several or none, or no moduleinfo.json; a single .vst3 file ----
+    $clsDir = Join-Path $Tmp 'class-plugins'
+    $null = New-Item -ItemType Directory -Path $clsDir
+    $cidOne = '0123456789ABCDEF0123456789ABCDEF'; $cidTwo = 'FEDCBA9876543210FEDCBA9876543210'
+    $mkClassBundle = {
+        param([string]$BundleName, [System.Collections.Specialized.OrderedDictionary]$ClassList = $null)
+        $binDir = Join-Path $clsDir "$BundleName\Contents\x86_64-win"
+        $null = New-Item -ItemType Directory -Force -Path $binDir
+        [IO.File]::WriteAllText((Join-Path $binDir $BundleName), "binary of $BundleName")
+        if ($null -ne $ClassList) {
+            $resDir = Join-Path $clsDir "$BundleName\Contents\Resources"
+            $null = New-Item -ItemType Directory -Force -Path $resDir
+            $classEntries = @([ordered]@{ CID = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; Category = 'Component Controller Class'; Name = 'Editor' }) +
+                @(foreach ($kv in $ClassList.GetEnumerator()) { [ordered]@{ CID = $kv.Value; Category = 'Audio Module Class'; Name = $kv.Key; Vendor = 'Fixture Audio' } })
+            [IO.File]::WriteAllText((Join-Path $resDir 'moduleinfo.json'), (ConvertTo-HarnessJsonText -Value ([ordered]@{ Name = $BundleName; Version = '2.0.1'; 'Factory Info' = [ordered]@{ Vendor = 'Fixture Audio' }; Classes = $classEntries }) -Indent 2))
+        }
+    }
+    & $mkClassBundle 'One.vst3' ([ordered]@{ One = $cidOne })
+    & $mkClassBundle 'Two.vst3' ([ordered]@{ 'Two A' = $cidOne; 'Two B' = $cidTwo })
+    & $mkClassBundle 'None.vst3' ([ordered]@{})
+    & $mkClassBundle 'Bare.vst3'
+    $singleFile = Join-Path $clsDir 'Single (x64).vst3'
+    [IO.File]::WriteAllText($singleFile, 'binary of a single file')
+    $classOf = { param([string]$ClassName, [string]$ClassVendor = 'Fixture Audio', [string]$ClassId = $cidOne) [pscustomobject]@{ Name = $ClassName; Vendor = $ClassVendor; Cid = $ClassId } }
+    $pluginOf = { param([string]$Bundle, $ClassGiven = $null, [string[]]$ResourceNames = @()) [pscustomobject]@{ Id = 'p'; Kind = 'vst3'; Bundle = $Bundle; Class = $ClassGiven; Resources = $ResourceNames } }
+    $entryOf = { param([string]$Bundle, $ClassGiven = $null) Get-HarnessPluginEntry $clsDir (& $pluginOf $Bundle $ClassGiven) }
+    $preOf = {
+        param($PluginRow, [switch]$AnyClass)
+        $got = try { Get-HarnessPreflight -ReaperExe $pwshExe -PluginDir $clsDir -Config ([pscustomobject]@{ Plugins = [ordered]@{ p = $PluginRow } }) -AnyClass:$AnyClass }
+        catch { [pscustomobject]@{ Reasons = @("the preflight threw: $($_.Exception.Message)"); Plugins = [ordered]@{} } }
+        [pscustomobject]@{ Why = @($got.Reasons | Where-Object { $_ -notmatch 'a reaper.exe not started by this tool' }); Plugins = $got.Plugins }
+    }
+    $twoRead = Read-HarnessModuleInfo (Join-Path $clsDir 'Two.vst3')
+    $noneRead = Read-HarnessModuleInfo (Join-Path $clsDir 'None.vst3')
+    & $add 'moduleinfo: every Audio Module Class is read in order, other categories left out; without moduleinfo.json there is no list at all ($null)' $false (
+        $twoRead.Count -eq 2 -and $twoRead[0].Name -ceq 'Two A' -and $twoRead[1].Cid -ceq $cidTwo -and $twoRead[1].Version -ceq '2.0.1' -and $twoRead[0].From -ceq 'moduleinfo' -and
+        $null -ne $noneRead -and $noneRead.Count -eq 0 -and $null -eq (Read-HarnessModuleInfo (Join-Path $clsDir 'Bare.vst3')))
+    $single = & $entryOf 'Single (x64).vst3' (& $classOf 'Single')
+    $singlePre = & $preOf (& $pluginOf 'Single (x64).vst3' (& $classOf 'Single'))
+    & $add "class: a single .vst3 file with a configured class is accepted: layout file, the file is its binary, the class from the configuration, no version ($($singlePre.Why -join '; '))" $false (
+        $single.Why -eq '' -and $single.Layout -ceq 'file' -and $single.Binary -ceq $singleFile -and $single.Info.From -ceq 'config' -and $null -eq $single.Info.Version -and $single.Info.Cid -ceq $cidOne -and
+        $single.Info.Name -ceq 'Single' -and $singlePre.Why.Count -eq 0 -and $singlePre.Plugins['p'].Sha256 -ceq (Get-HarnessSha256 $singleFile) -and $singlePre.Plugins['p'].Info.From -ceq 'config')
+    & $add 'class: a single .vst3 file without a configured class is a reason before REAPER starts, pointing at run.ps1 -List classes' $true (
+        ((& $preOf (& $pluginOf 'Single (x64).vst3')).Why -join '|') -ceq 'plugin p: Single (x64).vst3 has no Contents\Resources\moduleinfo.json, so its class must be configured (run.ps1 -List classes lists the classes REAPER shows)')
+    $bare = & $entryOf 'Bare.vst3' (& $classOf 'Bare')
+    & $add 'class: a bundle without moduleinfo.json is accepted with a configured class: layout bundle, its binary inside it' $false (
+        $bare.Why -eq '' -and $bare.Layout -ceq 'bundle' -and $bare.Binary -ceq (Join-Path $clsDir 'Bare.vst3\Contents\x86_64-win\Bare.vst3') -and $bare.Info.From -ceq 'config' -and (& $preOf (& $pluginOf 'Bare.vst3' (& $classOf 'Bare'))).Why.Count -eq 0)
+    $bareNo = & $entryOf 'Bare.vst3'
+    & $add 'class: a bundle without moduleinfo.json and without a configured class is refused, pointing at run.ps1 -List classes' $true (
+        $bareNo.NoClass -and $bareNo.Why -clike 'Bare.vst3 has no Contents\Resources\moduleinfo.json, so its class must be configured (run.ps1 -List classes*' -and @((& $preOf (& $pluginOf 'Bare.vst3')).Why -clike 'plugin p: Bare.vst3 has no*').Count -eq 1)
+    $anyBare = & $preOf (& $pluginOf 'Bare.vst3') -AnyClass
+    & $add "class: for run.ps1 -List classes (AnyClass) a plugin refused only for want of a class is checked with no class; any other reason stays one ($($anyBare.Why -join '; '))" $true (
+        $anyBare.Why.Count -eq 0 -and $anyBare.Plugins.Contains('p') -and $null -eq $anyBare.Plugins['p'].Info -and $anyBare.Plugins['p'].Sha256 -cmatch '^[0-9a-f]{64}$' -and
+        @((& $preOf (& $pluginOf 'Gone.vst3') -AnyClass).Why -clike '*bundle Gone.vst3 not found*').Count -eq 1 -and @((& $preOf (& $pluginOf 'One.vst3' (& $classOf 'Other')) -AnyClass).Why -clike '*differs*').Count -eq 1 -and
+        $(try { $null -eq (& $preOf (& $pluginOf 'Two.vst3') -AnyClass).Plugins['p'].Info -and (& $preOf (& $pluginOf 'Two.vst3') -AnyClass).Plugins.Contains('p') } catch { $false }))
+    $oneOnly = & $entryOf 'One.vst3'
+    $oneSame = & $entryOf 'One.vst3' (& $classOf 'One')
+    & $add 'class: moduleinfo.json with one class needs no configured class; a configured class equal to it is accepted; either way the class is from moduleinfo.json' $false (
+        $oneOnly.Why -eq '' -and $oneOnly.Info.Name -ceq 'One' -and $oneOnly.Info.From -ceq 'moduleinfo' -and $oneOnly.Info.Version -ceq '2.0.1' -and $oneSame.Why -eq '' -and $oneSame.Info.From -ceq 'moduleinfo' -and $oneSame.Info.Cid -ceq $cidOne)
+    & $add 'class: a configured class.name that differs from moduleinfo.json (case too) is refused, naming the field' $true ((& $entryOf 'One.vst3' (& $classOf 'one')).Why -ceq "One.vst3 class.name 'one' differs from moduleinfo.json's 'One' (it lists $cidOne)")
+    & $add 'class: a configured class.vendor that differs from moduleinfo.json (case too) is refused, naming the field' $true (
+        (& $entryOf 'One.vst3' (& $classOf 'One' 'Other Audio')).Why -ceq "One.vst3 class.vendor 'Other Audio' differs from moduleinfo.json's 'Fixture Audio' (it lists $cidOne)" -and
+        (& $entryOf 'One.vst3' (& $classOf 'One' 'fixture audio')).Why -ceq "One.vst3 class.vendor 'fixture audio' differs from moduleinfo.json's 'Fixture Audio' (it lists $cidOne)")
+    & $add 'class: a configured class.cid that moduleinfo.json does not have is refused, naming the field and the cids it has' $true ((& $entryOf 'One.vst3' (& $classOf 'One' 'Fixture Audio' $cidTwo)).Why -ceq "One.vst3 class.cid $cidTwo is not an Audio Module Class of moduleinfo.json (it lists $cidOne)")
+    $twoB = & $entryOf 'Two.vst3' (& $classOf 'Two B' 'Fixture Audio' $cidTwo)
+    & $add 'class: with several Audio Module Classes the configured cid selects one' $false ($twoB.Why -eq '' -and $twoB.Info.Name -ceq 'Two B' -and $twoB.Info.Cid -ceq $cidTwo -and $twoB.Info.From -ceq 'moduleinfo')
+    $twoNo = & $entryOf 'Two.vst3'
+    & $add 'class: with several Audio Module Classes and no configured class it is refused, listing the cids' $true ($twoNo.NoClass -and $twoNo.Why -ceq "Two.vst3 moduleinfo.json lists 2 Audio Module Classes ($cidOne, $cidTwo): configure the class to test")
+    & $add 'class: with several Audio Module Classes an unknown cid is refused, listing the cids' $true ((& $entryOf 'Two.vst3' (& $classOf 'Two C' 'Fixture Audio' 'ABABABABABABABABABABABABABABABAB')).Why -ceq "Two.vst3 class.cid ABABABABABABABABABABABABABABABAB is not an Audio Module Class of moduleinfo.json (it lists $cidOne, $cidTwo)")
+    # An Audio Module Class of moduleinfo.json without a valid CID, or with no name or vendor (its own or the file's)
+    foreach ($badInfo in @(@{ B = 'BadCid.vst3'; J = '{"Name":"BadCid","Classes":[{"CID":"0123456789ABCDEF0123456789ABCDEZ","Category":"Audio Module Class","Name":"BadCid","Vendor":"Fixture Audio"}]}' },
+            @{ B = 'NoVendor.vst3'; J = '{"Name":"NoVendor","Classes":[{"CID":"0123456789ABCDEF0123456789ABCDEF","Category":"Audio Module Class","Name":"NoVendor"}]}' })) {
+        & $mkClassBundle $badInfo.B
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir "$($badInfo.B)\Contents\Resources")
+        [IO.File]::WriteAllText((Join-Path $clsDir "$($badInfo.B)\Contents\Resources\moduleinfo.json"), $badInfo.J)
+    }
+    & $add 'moduleinfo: an Audio Module Class without a valid CID, or with no name or vendor, is a reason before REAPER starts, naming the bundle' $true (
+        (& $entryOf 'BadCid.vst3').Why -ceq 'BadCid.vst3 moduleinfo.json has no valid CID for an Audio Module Class' -and (& $entryOf 'NoVendor.vst3' (& $classOf 'NoVendor')).Why -ceq 'NoVendor.vst3 moduleinfo.json has no Name or Vendor for an Audio Module Class' -and
+        ((& $preOf (& $pluginOf 'BadCid.vst3')).Why -join '|') -ceq 'plugin p: BadCid.vst3 moduleinfo.json has no valid CID for an Audio Module Class')
+    & $add 'class: a moduleinfo.json without an Audio Module Class needs a configured class, and has none to match' $true (
+        (& $entryOf 'None.vst3').Why -ceq 'None.vst3 moduleinfo.json lists 0 Audio Module Classes (none): configure the class to test' -and (& $entryOf 'None.vst3' (& $classOf 'None')).Why -clike '*is not an Audio Module Class of moduleinfo.json (it lists none)')
+    # Links: the entry itself, anything in it, and a resource
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Linked.vst3') -Target (Join-Path $clsDir 'One.vst3')
+    & $mkClassBundle 'Holds.vst3'
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Holds.vst3\Contents\Resources') -Target (Join-Path $clsDir 'One.vst3\Contents\Resources')
+    & $add 'link: a bundle that is a junction is refused, as any input' $true ((& $entryOf 'Linked.vst3').Why -ceq 'Linked.vst3 is or holds a link or junction (Linked.vst3); copy the files themselves')
+    & $add 'link: a bundle that holds a junction is refused, naming it' $true ((& $entryOf 'Holds.vst3' (& $classOf 'Holds')).Why -ceq 'Holds.vst3 is or holds a link or junction (Holds.vst3/Contents/Resources); copy the files themselves')
+    $symMade = try { $null = New-Item -ItemType SymbolicLink -Path (Join-Path $clsDir 'Sym.vst3') -Target $singleFile -ErrorAction Stop; $true } catch { $false }
+    $noSym = $symMade ? '' : ' (symbolic links cannot be made in this session; not run for real)'
+    & $add "link: a single .vst3 file that is a symbolic link is refused$noSym" $true ((-not $symMade) -or (& $entryOf 'Sym.vst3' (& $classOf 'Sym')).Why -ceq 'Sym.vst3 is or holds a link or junction (Sym.vst3); copy the files themselves')
+    # Resources: what may go beside the private copies
+    $skin = Join-Path $clsDir 'skin'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $skin 'a')
+    [IO.File]::WriteAllText((Join-Path $skin 'B.txt'), 'b'); [IO.File]::WriteAllText((Join-Path $skin 'a\c.txt'), 'c')
+    [IO.File]::WriteAllText((Join-Path $clsDir 'presets.txt'), 'presets')
+    $resCheck = { param([string]$ResName) (Get-HarnessResourceCheck (Join-Path $clsDir $ResName)).Why }
+    & $add 'resource: a directory or a file that is there and holds no plugin is fine' $false ((& $resCheck 'skin') -eq '' -and (& $resCheck 'presets.txt') -eq '')
+    & $add 'resource: one that is not in the plugin directory is refused' $true ((& $resCheck 'nope') -ceq 'resource nope not found in the plugin directory')
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-link') -Target $skin
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-inner')
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-inner\to') -Target $skin
+    & $add 'resource: one that is or holds a junction is refused, naming it' $true ((& $resCheck 'skin-link') -ceq 'resource skin-link is or holds a link or junction (skin-link)' -and (& $resCheck 'skin-inner') -ceq 'resource skin-inner is or holds a link or junction (skin-inner/to)')
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-dll\lib'), (Join-Path $clsDir 'skin-vst3\Inner.VST3'), (Join-Path $clsDir 'skin-clap')
+    [IO.File]::WriteAllText((Join-Path $clsDir 'skin-dll\lib\Helper.DLL'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'skin-clap\tool.clap'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'tool.clap'), 'x')
+    & $add 'resource: one that holds a *.dll, *.vst3 or *.clap (any case), or is one, is refused: REAPER would load it from the private plugins directory' $true (
+        (& $resCheck 'skin-dll') -ceq 'resource skin-dll holds skin-dll/lib/Helper.DLL, which REAPER would load as a plugin from the private plugins directory' -and
+        (& $resCheck 'skin-vst3') -clike 'resource skin-vst3 holds skin-vst3/Inner.VST3, which REAPER would load*' -and (& $resCheck 'skin-clap') -clike '*holds skin-clap/tool.clap, which*' -and (& $resCheck 'tool.clap') -clike '*holds tool.clap, which*')
+    # Names Windows reads as other names: Helper.dll. and 'Helper.dll ' as Helper.dll, a file name with a dot after it as
+    # that file, ... as the plugin directory itself. The exact entry must be there, whatever the name leads to.
+    [IO.File]::WriteAllText((Join-Path $clsDir 'Helper.dll'), 'x')
+    & $add 'resource: a name Windows reads as another entry (a dot or a space after it, dots only) is refused, saying so; Helper.dll itself is refused for what it is' $true $(try {
+            (& $resCheck 'Helper.dll.') -ceq "resource 'Helper.dll.' is no entry of that exact name in the plugin directory (Windows reads the name as another)" -and (& $resCheck 'Helper.dll ') -clike "resource 'Helper.dll ' is no entry of that exact name*" -and
+            (& $resCheck 'Single (x64).vst3.') -clike "resource 'Single (x64).vst3.' is no entry of that exact name*" -and (& $resCheck '...') -clike "resource '...' is no entry of that exact name*" -and
+            (& $resCheck 'presets.txt.') -clike "resource 'presets.txt.' is no entry*" -and (& $resCheck 'PRESETS.TXT') -eq '' -and (& $resCheck 'Helper.dll') -clike 'resource Helper.dll holds Helper.dll, which REAPER would load*'
+        } catch { $false })
+    $many = Join-Path $clsDir 'many'
+    $null = New-Item -ItemType Directory -Force -Path $many
+    for ($i = 1; $i -le 2000; $i++) { [IO.File]::WriteAllBytes((Join-Path $many "f$i.txt"), [byte[]]@()) }
+    $manyOk = & $resCheck 'many'
+    [IO.File]::WriteAllBytes((Join-Path $many 'f2001.txt'), [byte[]]@())
+    & $add "resource: 2000 files are fine, 2001 are refused ($manyOk)" $true ($manyOk -eq '' -and (& $resCheck 'many') -ceq 'resource many holds more than 2000 files')
+    # Directories are counted too (empty or nested ones; the resource itself is not one of them)
+    $dirs = Join-Path $clsDir 'dirs'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $dirs 'd1\inner')
+    for ($i = 2; $i -le 1999; $i++) { $null = [IO.Directory]::CreateDirectory((Join-Path $dirs "d$i")) }
+    $dirsOk = & $resCheck 'dirs'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $dirs 'd1\inner\deeper'))
+    & $add "resource: 2000 directories are fine, nested ones counted too, 2001 are refused ($dirsOk)" $true ($dirsOk -eq '' -and (& $resCheck 'dirs') -ceq 'resource dirs holds more than 2000 directories')
+    $dirsCut = Get-HarnessTreeScan $dirs -MaxDirs 100
+    $manyCut = Get-HarnessTreeScan $many -MaxFiles 100
+    $dirsAll = Get-HarnessTreeScan $dirs -LinkOnly
+    & $add "tree scan: the walk stops at the first directory or file past its limit, in the middle of a listing, not at the end of the tree; a plugin entry's walk has no limit (directories $($dirsCut.DirCount) of $($dirsAll.DirCount), files $($manyCut.FileCount) with $($manyCut.Files.Count) kept)" $false (
+        $dirsCut.DirCount -eq 101 -and $manyCut.FileCount -eq 101 -and $manyCut.Files.Count -eq 0 -and $dirsAll.DirCount -eq 2001)
+    $bigDir = Join-Path $clsDir 'big'
+    $null = New-Item -ItemType Directory -Force -Path $bigDir
+    $sized = { param([string]$SizedLeaf, [long]$Length) $fs = [IO.File]::Create((Join-Path $bigDir $SizedLeaf)); try { $fs.SetLength($Length) } finally { $fs.Dispose() } }
+    & $sized 'a.bin' (128MB); & $sized 'b.bin' (128MB)
+    $bigOk = & $resCheck 'big'
+    & $sized 'c.bin' 1
+    & $add "resource: 256 MiB in all are fine, one byte more is refused ($bigOk)" $true ($bigOk -eq '' -and (& $resCheck 'big') -ceq 'resource big holds more than 256 MiB')
+    Remove-Item -LiteralPath $bigDir -Recurse -Force
+    # A directory that cannot be listed, in a bundle or a resource, is a reason of the preflight naming it, not an error
+    & $mkClassBundle 'Locked.vst3'
+    $lockDirs = @((Join-Path $clsDir 'Locked.vst3\Contents\Resources\private'), (Join-Path $clsDir 'skin-locked\inner'))
+    $null = New-Item -ItemType Directory -Force -Path $lockDirs
+    $denyRule = [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, [Security.AccessControl.FileSystemRights]::ListDirectory, [Security.AccessControl.AccessControlType]::Deny)
+    $setDeny = {
+        param([bool]$DenyOn)
+        foreach ($lockDir in $lockDirs) {
+            $lockInfo = [IO.DirectoryInfo]::new($lockDir); $lockAcl = [IO.FileSystemAclExtensions]::GetAccessControl($lockInfo)
+            if ($DenyOn) { $lockAcl.AddAccessRule($denyRule) } else { $null = $lockAcl.RemoveAccessRule($denyRule) }
+            [IO.FileSystemAclExtensions]::SetAccessControl($lockInfo, $lockAcl)
+        }
+    }
+    try {
+        & $setDeny $true
+        $lockedEntry = (& $entryOf 'Locked.vst3' (& $classOf 'Locked')).Why
+        $lockedRes = & $resCheck 'skin-locked'
+        $lockedPre = & $preOf (& $pluginOf 'Bare.vst3' (& $classOf 'Bare') @('skin-locked'))
+    } catch { $lockedEntry = "threw: $($_.Exception.Message)"; $lockedRes = ''; $lockedPre = [pscustomobject]@{ Why = @() } } finally { & $setDeny $false }
+    & $add "unreadable: a bundle or a resource holding a directory that cannot be listed is a reason of the preflight naming it ($lockedEntry | $($lockedPre.Why -join '; '))" $true (
+        $lockedEntry -ceq 'Locked.vst3 holds Locked.vst3/Contents/Resources/private, which cannot be listed' -and $lockedRes -ceq 'resource skin-locked holds skin-locked/inner, which cannot be listed' -and
+        ($lockedPre.Why -join '|') -ceq 'plugin p: resource skin-locked holds skin-locked/inner, which cannot be listed')
+    & $add 'resource: in the preflight a resource that cannot go beside the plugin is a reason naming the plugin, each one' $true (
+        ((& $preOf (& $pluginOf 'One.vst3' $null @('nope', 'skin', 'skin-dll'))).Why -join '|') -ceq 'plugin p: resource nope not found in the plugin directory|plugin p: resource skin-dll holds skin-dll/lib/Helper.DLL, which REAPER would load as a plugin from the private plugins directory')
+    # The evidence of a resource: its files in ordinal order with '/', each with its own sha256
+    $skinScan = Get-HarnessTreeScan $skin
+    $hexOf = { param([byte[]]$Data) [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant() }
+    $utf = [Text.UTF8Encoding]::new($false)
+    $wantSkin = & $hexOf $utf.GetBytes("B.txt`t$(& $hexOf $utf.GetBytes('b'))`na/c.txt`t$(& $hexOf $utf.GetBytes('c'))`n")
+    $wantFile = & $hexOf $utf.GetBytes("presets.txt`t$(& $hexOf $utf.GetBytes('presets'))`n")
+    & $add "resource hash: SHA-256 of the lines <path>\t<sha256> in ordinal order, '/' between directories; a single file is one line with its name ($(@($skinScan.Files.get_Keys()) -join ','))" $false (
+        (@($skinScan.Files.get_Keys()) -join ',') -ceq 'B.txt,a/c.txt' -and $skinScan.Bytes -eq 2 -and (Get-HarnessResourceHash $skinScan) -ceq $wantSkin -and
+        (Get-HarnessResourceHash (Get-HarnessTreeScan (Join-Path $clsDir 'presets.txt'))) -ceq $wantFile)
+    $linkWalk = Get-HarnessTreeScan (Join-Path $clsDir 'skin-inner') -LinkOnly
+    & $add 'tree scan: a plugin entry is walked for links only (-LinkOnly keeps no file), and finds the link all the same' $false ($linkWalk.Link -ceq 'skin-inner/to' -and $linkWalk.Files.Count -eq 0 -and (Get-HarnessTreeScan $skin -LinkOnly).Files.Count -eq 0)
+    # The private plugins directory: an entry is replaced only by a name Windows reads as an entry of it
+    $guardInto = Join-Path $Tmp 'guard-plugins'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $guardInto 'Keep.vst3')
+    [IO.File]::WriteAllText((Join-Path $guardInto 'Helper.dll'), 'x')
+    $pluginsMod = (Get-Command Install-HarnessPlugins).Module
+    $removeRefused = @(foreach ($guardName in '...', '.', '..', '. ', 'Helper.dll.', 'Helper.dll ', '', 'Keep.vst3\..\..', 'Keep.vst3/..') {
+            try { $null = & $pluginsMod { param($IntoDir, $EntryLeaf) Remove-HarnessPrivateEntry $IntoDir $EntryLeaf } $guardInto $guardName; "'$guardName' was not refused" }
+            catch { if ($_.Exception.Message -cnotlike 'refusing to replace*') { "'$guardName': $($_.Exception.Message)" } }
+        })
+    $removedOk = try { $null = & $pluginsMod { param($IntoDir, $EntryLeaf) Remove-HarnessPrivateEntry $IntoDir $EntryLeaf } $guardInto 'Keep.vst3'; -not (Test-Path -LiteralPath (Join-Path $guardInto 'Keep.vst3')) } catch { $false }
+    & $add "private copy: a name Windows reads as the private plugins directory itself, above it or as another entry is refused and nothing is removed; an entry's own name is removed ($($removeRefused -join '; '))" $true (
+        $removeRefused.Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $guardInto 'Helper.dll')) -and (Test-Path -LiteralPath $guardInto) -and $removedOk)
     # Scan shield, pure part
     & $add 'shield: the cache key keeps letters, digits and dots, everything else becomes _; non-ASCII has no known key' $false ((Get-HarnessCacheKey 'My Plug-in (x64).vst3') -ceq 'My_Plug_in__x64_.vst3' -and $null -eq (Get-HarnessCacheKey 'Plüg.vst3'))
     & $add 'shield: the stamp is the FILETIME as 16 hex digits, little-endian' $false ((ConvertTo-HarnessCacheStamp ([DateTime]::FromFileTimeUtc(0x0102030405060708))) -ceq '0807060504030201')
@@ -1431,15 +2007,68 @@ function Get-LearnCases([string]$Tmp, [string]$RepoRoot) {
     $ok = & $check (& $report) (& $savedOf)
     & $add 'learn report: everything as asked: no failure, nothing foreign, one block per variant' $false ($ok.Fail.Count -eq 0 -and $ok.Foreign.Count -eq 0 -and $ok.Blocks.Count -eq 2 -and $ok.Blocks['gain|g'][0] -like '<VST "VST3: Fixture Gain*')
     $mut = { param([scriptblock]$Edit) $rep = & $report; & $Edit $rep; & $check $rep (& $savedOf) }
+    $read = (& $mut { param($r) $r.fx1_pdc = '32'; $r.fx2_pdc = '0' }).Reads
+    $gr = $read['gain|g']
+    & $add 'learn report: what REAPER read back is kept per variant: its name, latency, each parameter as read and as shown, and the rate and block it was read at' $false (
+        $read.Count -eq 2 -and $gr.Name -ceq 'VST3: Fixture Gain (Fixture Audio)' -and $gr.Pdc -ceq '32' -and $gr.Params['Gain'].Read -ceq '0.500000000' -and $gr.Params['Gain'].Display -ceq '0.50' -and
+        $gr.Sr -eq 48000 -and $gr.Block -eq 512 -and $read['bus|'].Pdc -ceq '0' -and $read['bus|'].Params.Count -eq 0)
+    # The driver reads the latency of each learned plugin once its parameters are set and it had time to settle
+    $learnStep = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua')), '(?s)
+function steps\.learn\(\).*?
+end
+').Value
+    $settle = $learnStep.LastIndexOf('wait(1.0)')
+    & $add 'driver: the learn step reads each latency after every parameter is set and the plugins had time to settle' $false (
+        $settle -gt $learnStep.IndexOf('"_display"') -and $learnStep.IndexOf('"_pdc"') -gt $settle -and $learnStep.IndexOf('"_pdc"') -lt $learnStep.IndexOf('Main_SaveProjectEx') -and -not $learnStep.Contains('key .. "pdc"'))
+    # A parameter listing reads after the save (the saved blocks stay those of a plain learn), an error in it is that
+    # entry's and not the step's, and a sweep works on a fresh instance of its own that it removes again
+    $driverAll = [IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua'))
+    $saveAt = $learnStep.IndexOf('Main_SaveProjectEx')
+    & $add 'driver: the learn step lists and sweeps only after the save, each call through pcall, an error reported as the entry''s lerror (listing) or serror (sweep)' $true (
+        $saveAt -gt 0 -and $learnStep.IndexOf('pcall(listParams, ') -gt $saveAt -and $learnStep.IndexOf('pcall(sweepParams, ') -gt $saveAt -and
+        @([regex]::Matches($driverAll, '(?<!function )\b(listParams|sweepParams)\(')).Count -eq 0 -and @([regex]::Matches($learnStep, 'pcall\(listParams, [^\n]*\n\s*if not ok then put\("fx" \.\. n \.\. "_lerror", err\) end')).Count -eq 1 -and
+        @([regex]::Matches($learnStep, 'pcall\(sweepParams, [^\n]*\n\s*if not ok then put\("fx" \.\. n \.\. "_serror", err\) end')).Count -eq 1)
+    $listBody = [regex]::Match($driverAll, '(?s)\nlocal function listParams\(key, track, idx\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: a listing only reads (it sets nothing), and reads the count once more after the last parameter' $true (
+        $listBody -and $listBody -cnotmatch 'Set\w*\(' -and $listBody -cmatch '(?s)for p = 0, count - 1 do.*\n    end\r?\n    put\(key \.\. "lcount_end", reaper\.TrackFX_GetNumParams\(track, idx\)\)')
+    $sweepBody = [regex]::Match($driverAll, '(?s)\nlocal function sweepParams\(key, e, shown\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: a sweep adds a fresh instance per name (TrackFX_AddByName with -1), reports its name and fx_ident, and deletes its track again' $true (
+        $sweepBody -cmatch '(?s)for s, name in ipairs\(e\.sweep\.names\) do.*?InsertTrackAtIndex.*?TrackFX_AddByName\(track, e\.name, false, -1\).*?put\(q \.\. "name", fxName\).*?put\(q \.\. "ident", named\(track, idx, "fx_ident"\)\).*reaper\.DeleteTrack\(track\)\r?\n    end\r?\nend')
     & $add 'learn report: a plugin that could not be added (index -1) is a failure naming it' $true (@((& $mut { param($r) $r.fx2_idx = '-1' }).Fail -match '^bus could not be added').Count -eq 1)
     & $add 'learn report: another plugin matched the name (TrackFX_AddByName is loose) is a failure' $true (@((& $mut { param($r) $r.fx1_name = 'VST3: Fixture Gain Pro (Fixture Audio)' }).Fail -match 'another plugin matched').Count -eq 1)
     & $add 'learn report: an offline FX is a failure' $true (@((& $mut { param($r) $r.fx2_offline = 'true' }).Fail -match 'offline').Count -eq 1)
+    $offlineOne = & $mut { param($r) $r.fx2_offline = 'true' }
+    $outsideOne = & $mut { param($r) $r.fx1_ident = 'S:\VST3\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3<1{5A1B2C3D4E5F60718293A4B5C6D7E8F9' }
+    & $add 'learn report: only an entry that failed nothing is taken: not an offline one, nor one loaded from outside the private copy; the clean one next to it is' $true (
+        $offlineOne.Blocks.ContainsKey('gain|g') -and -not $offlineOne.Blocks.ContainsKey('bus|') -and -not $offlineOne.Reads.ContainsKey('bus|') -and
+        -not $outsideOne.Blocks.ContainsKey('gain|g') -and $outsideOne.Blocks.ContainsKey('bus|'))
     & $add 'learn report: fx_ident naming a binary outside the private directory is foreign (the private copy is not what was tested)' $true (@((& $mut { param($r) $r.fx1_ident = 'S:\VST3\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3<1{5A1B2C3D4E5F60718293A4B5C6D7E8F9' }).Foreign).Count -eq 1)
     & $add 'learn report: a class ID in fx_ident other than the one in moduleinfo.json is a failure' $true (@((& $mut { param($r) $r.fx2_ident = "$($installed.bus.Binary)<1{FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" }).Fail -match 'class ID in fx_ident').Count -eq 1)
+    # The class from the configuration (a plugin without moduleinfo.json): the messages say where the class came from
+    $cfgInstalled = @{ bus = $installed.bus; gain = [pscustomobject]@{ Binary = $installed.gain.Binary; Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Version = $null; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; From = 'config' } } }
+    $cfgCheck = { param($rep, $saved) (Test-HarnessLearnReport -Variants $vs -Installed $cfgInstalled -Report $rep -Saved $saved -SameFile $same).Fail }
+    $cfgRep = & $report; $cfgRep.fx1_ident = "$($installed.gain.Binary)<1{FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    $miRep = & $report; $miRep.fx1_ident = $cfgRep.fx1_ident
+    & $add 'learn report: with a configured class the class ID checks say "the configured class says", with moduleinfo.json "moduleinfo.json says"' $true (
+        @(& $cfgCheck $cfgRep (& $savedOf)) -join '|' -cmatch '^gain \(variant 1\) class ID in fx_ident is F{32}, the configured class says 5A1B2C3D4E5F60718293A4B5C6D7E8F9$' -and
+        @(& $cfgCheck (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')) -join '|' -cmatch 'saved block has class ID A{32}, the configured class says 5A1B' -and
+        @((& $check $miRep (& $savedOf)).Fail) -join '|' -cmatch 'class ID in fx_ident is F{32}, moduleinfo\.json says 5A1B' -and @((& $check (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).Fail) -join '|' -cmatch 'moduleinfo\.json says 5A1B')
+    & $add 'learn report: a configured class is learned like any: no failure when REAPER shows it as configured' $false (@(& $cfgCheck (& $report) (& $savedOf)).Count -eq 0)
     & $add 'learn report: a parameter that reads back differently is a failure' $true (@((& $mut { param($r) $r.fx1_p1 = '0.25' }).Fail -match "parameter 'Gain'").Count -eq 1)
     & $add 'learn report: a saved block with another class ID is a failure' $true (@((& $check (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).Fail -match 'saved block has class ID').Count -eq 1)
     & $add 'learn report: two blocks on a learn track is a failure (which one would be the plugin?)' $true (@((& $check (& $report) (& $savedOf '5A1B2C3D4E5F60718293A4B5C6D7E8F9' 2)).Fail -match 'has 2 plugin blocks').Count -eq 1)
     & $add 'learn report: no saved project at all is a failure for every variant' $true ((& $check (& $report) $null).Fail.Count -eq 2)
+    # An entry the driver did not add because REAPER shows its name for another installed effect too (fx<n>_shared)
+    $sharedLearnWhy = "gain (variant 1) : REAPER shows the name 'VST3: Fixture Gain (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    $sharedOnly = & $mut { param($r) foreach ($k in @($r.get_Keys() | Where-Object { $_ -like 'fx1_*' })) { $r.Remove($k) }; $r.fx1_shared = '1'; $r.fx1_idx = '-1' }
+    $sharedWithKeys = & $mut { param($r) $r.fx1_shared = '1' }
+    $sharedNextToFail = & $mut { param($r) $r.fx1_shared = '1'; $r.fx2_offline = 'true' }
+    & $add "learn report: an entry the driver did not add because REAPER shows its name for another installed effect too (shared) is INCOMPLETE with the reason, not a failure, also when the report has other keys of it; nothing of it is taken ($(@($sharedOnly.Incomplete) -join ' | '))" $true (
+        (@($sharedOnly.Incomplete) -join '|') -ceq $sharedLearnWhy -and $sharedOnly.Fail.Count -eq 0 -and -not $sharedOnly.Blocks.ContainsKey('gain|g') -and -not $sharedOnly.Reads.ContainsKey('gain|g') -and
+        (@($sharedWithKeys.Incomplete) -join '|') -ceq $sharedLearnWhy -and $sharedWithKeys.Fail.Count -eq 0 -and -not $sharedWithKeys.Blocks.ContainsKey('gain|g') -and -not $sharedWithKeys.Reads.ContainsKey('gain|g'))
+    & $add "learn report: next to an entry not added for its name the other entries are judged as before: taken when clean, a failure when offline ($(@($sharedNextToFail.Fail) -join ' | '))" $true (
+        $sharedWithKeys.Blocks.ContainsKey('bus|') -and $sharedWithKeys.Foreign.Count -eq 0 -and (@($sharedNextToFail.Fail) -join '|') -clike 'bus is offline*' -and @($sharedNextToFail.Incomplete).Count -eq 1 -and
+        -not $sharedNextToFail.Blocks.ContainsKey('bus|') -and $ok.Incomplete.Count -eq 0)
     # A named state: REAPER loads it from the block on its track; with nothing set on top it must come back as given
     $stBlock = @('<VST "VST3: Fixture Gain (Fixture Audio)" "Fixture Gain.vst3" 0 "" 1234567890{5A1B2C3D4E5F60718293A4B5C6D7E8F9} ""', 'FAKESTATE QUlFRA==', '>')
     $stTable = [ordered]@{ 'gain@quiet' = [pscustomobject]@{ Plugin = 'gain'; State = 'quiet'; Lines = $stBlock; Sha = '0123456789ab' } }
@@ -1516,6 +2145,1202 @@ function Get-LearnCases([string]$Tmp, [string]$RepoRoot) {
     $cases
 }
 
+# ---------------------------------------------------------------- parameter variants and learning in batches
+function Get-VariantCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $configFile = Join-Path $RepoRoot 'tests/fixtures/config.json'
+    $kinds = (Import-HarnessExtensions (Read-HarnessConfigExtensions $configFile)).Kinds
+    $text = [IO.File]::ReadAllText($configFile)
+    $scenario = { param($raw, $id) @($raw['scenarios'] | Where-Object { $_['id'] -eq $id })[0] }
+    # The fixture with a change: the result of Test-HarnessConfigData (Problems, Config)
+    $with = { param([scriptblock]$Edit) $raw = ConvertFrom-HarnessJson $text; & $Edit $raw; Test-HarnessConfigData -Raw $raw -Kinds $kinds }
+    $v = { param([string]$VariantId, $FxSet = $null, $Bypass = $null) $o = [ordered]@{ id = $VariantId }; if ($null -ne $FxSet) { $o['fx'] = $FxSet }; if ($null -ne $Bypass) { $o['bypass'] = $Bypass }; $o }
+    $gainP = { param($p) [ordered]@{ gain = [ordered]@{ params = $p } } }
+    $renderOnly = { param($s) foreach ($k in 'maxDiffDb', 'notSilent', 'peakMaxDb') { $s.Remove($k) }; $s['compare'] = 'none' }
+    $byId = { param($r, [string]$ScenarioId) $r.Config ? ($r.Config.Scenarios | Where-Object { $_.id -ceq $ScenarioId } | Select-Object -First 1) : $null }
+    # The keys a scenario needs, joined (the function returns its list as one object)
+    $needs = { param($OfConfig, $OfScenario) $k = Get-HarnessScenarioLearnKeys -Config $OfConfig -Scenario $OfScenario; @($k | ForEach-Object { $_.Key }) -join ',' }
+    $keysOf = { param($l) @($l.Tracks | ForEach-Object { $_.Fx } | ForEach-Object { $_.Variant }) -join ' ; ' }
+    # The learn entries of scenarios; a throw is an entry naming it, so the cases below fail by name, not the whole group
+    $learnOf = {
+        param($OfConfig, [object[]]$ScenarioList)
+        try { Get-HarnessLearnVariants -Config $OfConfig -Scenarios $ScenarioList }
+        catch { , @([pscustomobject]@{ Key = "threw: $($_.Exception.Message)"; Plugin = ''; State = ''; Params = [ordered]@{}; For = '' }) }
+    }
+    # [For] of each entry with that key ('' when there is none)
+    $forOf = { param([object[]]$Entries, [string]$WantKey) @($Entries | Where-Object { $_.Key -ceq $WantKey } | ForEach-Object { "[$($_.For)]" }) -join ',' }
+
+    # Expansion: <id>[-<matrix suffix>]-<variant id>, legs of the matrix outside, the variants inside, in the order written
+    $m = & $with { param($c) $s = & $scenario $c 'chain'; $s['compare'] = 'none'; $s['variants'] = @((& $v 'dry' $null $true), (& $v 'as-written'), (& $v 't025' (& $gainP ([ordered]@{ Trim = 0.25 })))) }
+    $chainIds = @($m.Config ? @($m.Config.Scenarios | Where-Object { $_.baseId -ceq 'chain' } | ForEach-Object { $_.id }) : @())
+    & $add "variants: a matrix of four legs and three variants give twelve scenarios, the legs outside, the variants inside, each knowing its variant and the id as written ($($chainIds -join ', '))" $false (
+        @($m.Problems).Count -eq 0 -and $chainIds.Count -eq 12 -and ($chainIds[0..3] -join ',') -ceq 'chain-offline-44100-dry,chain-offline-44100-as-written,chain-offline-44100-t025,chain-offline-48000-dry' -and
+        $chainIds[11] -ceq 'chain-1x-48000-t025' -and @($m.Config.Scenarios | Where-Object { $_.baseId -ceq 'chain' -and ($_.layout -cne 'chain' -or -not $_.variant) }).Count -eq 0 -and
+        (& $byId $m 'chain-1x-44100-t025').variant -ceq 't025' -and (& $byId $m 'chain-1x-44100-t025').mode -ceq '1x' -and (& $byId $m 'chain-1x-44100-t025').sr -eq 44100)
+    $one = & $with { param($c) $s = & $scenario $c 'bus'; & $renderOnly $s; $s['variants'] = @((& $v 'a'), (& $v 'b' $null @('bus'))) }
+    & $add 'variants: without a matrix the ids are <id>-<variant id>; a scenario without variants has none and keeps its id' $false (
+        @($one.Problems).Count -eq 0 -and (& $byId $one 'bus-a').baseId -ceq 'bus' -and (& $byId $one 'bus-b').variant -ceq 'b' -and $null -eq (& $byId $one 'bus') -and
+        $null -eq (& $byId $one 'routing').variant -and $null -eq (& $byId $one 'routing').variantLayout -and $null -ne (& $byId $one 'bus-a').variantLayout)
+    # The overlay: plugin < layout FX < variant, a state replaces the FX's, every instance of the plugin, nothing else
+    $o = & $with {
+        param($c)
+        $s = & $scenario $c 'bus'; & $renderOnly $s
+        $s['variants'] = @((& $v 'trim' (& $gainP ([ordered]@{ Trim = 0.75 }))), (& $v 'gain' (& $gainP ([ordered]@{ Gain = 0.125 }))), (& $v 'loud' ([ordered]@{ gain = [ordered]@{ state = 'loud' } })), (& $v 'trim-again' (& $gainP ([ordered]@{ Trim = 0.75 }))))
+        $c['scenarios'] += [ordered]@{ id = 'pdc-vary'; kind = 'render'; layout = 'pdc'; compare = 'none'; variants = @((& $v 'report-off' ([ordered]@{ delay = [ordered]@{ params = [ordered]@{ 'Report delay as PDC' = 0 } } })), (& $v 'longer' ([ordered]@{ delay = [ordered]@{ params = [ordered]@{ 'Delay (samples)' = 0.015625 } } }))) }
+    }
+    $busLayout = $o.Config ? $o.Config.Layouts['bus'] : $null
+    $trim = (& $byId $o 'bus-trim').variantLayout
+    & $add "variants: a variant's parameters go on top of the FX's own, on every FX of that plugin; the other plugins and the layout itself are left as they were ($(& $keysOf $trim))" $false (
+        @($o.Problems).Count -eq 0 -and (& $keysOf $trim) -ceq 'bus| ; gain|Trim=0.75 ; gain|Gain=0.25;Trim=0.75' -and $trim.Tracks[1].Fx[0].Params['Trim'].Normalized -eq 0.75 -and
+        $trim.Tracks[2].Fx[0].Params['Gain'].Display -ceq '0.25' -and [object]::ReferenceEquals($trim.Tracks[0].Fx[0], $busLayout.Tracks[0].Fx[0]) -and
+        (& $keysOf $busLayout) -ceq 'bus| ; gain| ; gain|Gain=0.25' -and -not $busLayout.Tracks[1].Fx[0].Params.Contains('Trim'))
+    & $add 'variants: a parameter the FX has is replaced by the variant, its state by the variant state; the key is that of the new setting' $false (
+        (& $keysOf (& $byId $o 'bus-gain').variantLayout) -ceq 'bus| ; gain|Gain=0.125 ; gain|Gain=0.125' -and (& $keysOf (& $byId $o 'bus-loud').variantLayout) -ceq 'bus| ; gain@loud| ; gain@loud|Gain=0.25' -and
+        (& $byId $o 'bus-loud').variantLayout.Tracks[1].Fx[0].State -ceq 'loud')
+    $pdcVary = & $byId $o 'pdc-vary-longer'
+    $offVary = & $byId $o 'pdc-vary-report-off'
+    & $add 'variants: the plugin''s own parameters stay under the FX''s and the variant''s (a JSFX with a parameter set by its plugin)' $false (
+        $pdcVary.variantLayout.Tracks[0].Fx[0].Params['Delay (samples)'].Normalized -eq 0.015625 -and $offVary.variantLayout.Tracks[0].Fx[0].Params['Delay (samples)'].Normalized -eq 0.0078125 -and
+        $offVary.variantLayout.Tracks[0].Fx[0].Params['Report delay as PDC'].Normalized -eq 0 -and $offVary.variantLayout.Tracks[0].Fx[1].Variant -ceq 'gain|')
+    $differ = @(for ($t = 0; $t -lt $busLayout.Tracks.Count; $t++) {
+            foreach ($pn in @($busLayout.Tracks[$t].PSObject.Properties.Name | Where-Object { $_ -cne 'Fx' })) { if (-not [object]::Equals($busLayout.Tracks[$t].$pn, $trim.Tracks[$t].$pn)) { "$t.$pn" } }
+        })
+    & $add "variants: every property of a track but its FX is that of the layout ($($differ -join ', '))" $false ($differ.Count -eq 0 -and $trim.Tracks.Count -eq 3 -and $trim.Id -ceq 'bus')
+    $learned = & $learnOf $o.Config @($o.Config.Scenarios | Where-Object { $_.baseId -ceq 'bus' })
+    & $add 'variants: two variants asking the same setting share one learned entry, first used by the first' $false (
+        (& $forOf $learned 'gain|Trim=0.75') -ceq '[bus-trim]' -and (& $forOf $learned 'gain@loud|') -ceq '[bus-loud]' -and (& $forOf $learned 'gain|') -ceq '[]')
+    # A file source and an FX of its own bypass flag stay as they are under a variant
+    $fb = & $with {
+        param($c)
+        $c['layouts']['chain']['tracks'][0]['file'] = 'sources/voice.wav'; $c['layouts']['chain']['tracks'][0]['fx'][1]['bypass'] = $true
+        $s = & $scenario $c 'chain-repeat'; $s['compare'] = 'none'; $s['bypass'] = @('gain'); $s['variants'] = @((& $v 'b' ([ordered]@{ bus = [ordered]@{ params = [ordered]@{ Trim = 0.5 } } }) @('bus', 'gain')), (& $v 'all' $null $true))
+    }
+    $fbV = (& $byId $fb 'chain-repeat-b')
+    & $add 'variants: a file source keeps its file and an FX bypassed in the layout stays bypassed when a variant sets it' $false (
+        @($fb.Problems).Count -eq 0 -and $fbV.variantLayout.Tracks[0].File -ceq 'sources/voice.wav' -and $fbV.variantLayout.Tracks[0].Fx[1].Bypass -eq $true -and $fbV.variantLayout.Tracks[0].Fx[1].Variant -ceq 'bus|Trim=0.5')
+    & $add "variants: the bypass of a variant adds to the scenario's, each plugin once (also one in both lists); true (every FX) wins ($($fbV.bypass -join ','))" $false (
+        ($fbV.bypass -join ',') -ceq 'gain,bus' -and ((& $byId $fb 'chain-repeat-all').bypass -join ',') -ceq '*')
+    $blocks = @{ 'gain|Gain=0.5' = @('<VST "g"', 'G', '>'); 'bus|Trim=0.5' = @('<VST "b"', 'B', '>'); 'bus|' = @('<VST "b0"', 'B0', '>') }
+    $rppB = New-HarnessProjectText -Layout $fbV.variantLayout -Blocks $blocks -SourceWav 'S.wav' -Sources @{ Voice = 'V.wav' } -RenderDir 'D' -RenderName 'N' -Bypass @()
+    $fbFacts = @((Get-HarnessFxFacts @{ Installed = @{}; Jsfx = @{}; LearnReads = @{}; States = @{}; Blocks = @{} } $fbV.variantLayout @()) | Where-Object { $_.track -ceq $fbV.variantLayout.Tracks[0].Name } | ForEach-Object { "$($_.plugin)=$($_.bypass)" }) -join ','
+    & $add "variants: an FX bypassed in the layout and set by a variant is written BYPASS 1 with the block of the variant, and its manifest line says bypass true ($fbFacts)" $false (
+        $rppB -cmatch '(?s)BYPASS 0 0 0\n      <VST "g".*BYPASS 1 0 0\n      <VST "b"\n' -and $fbFacts -ceq 'gain=False,bus=True')
+    # A compare variant without a layout of its own renders the same variant layout and, without its own bypass, the
+    # scenario's after expansion; with its own of either it keeps that
+    $cv = & $with {
+        param($c)
+        $s = & $scenario $c 'chain-block'; $s['variants'] = @((& $v 'dry' $null $true), (& $v 't' (& $gainP ([ordered]@{ Trim = 0.25 }))))
+        $c['scenarios'] += [ordered]@{ id = 'cmp-own'; kind = 'render'; layout = 'chain'; compare = [ordered]@{ block = 256; bypass = @('bus') }; variants = @((& $v 'dry' $null $true)) }
+        $c['scenarios'] += [ordered]@{ id = 'cmp-other'; kind = 'render'; layout = 'chain'; compare = [ordered]@{ layout = 'bus' }; variants = @((& $v 't' (& $gainP ([ordered]@{ Trim = 0.25 }))), (& $v 'dry' $null $true)) }
+    }
+    $cDry = & $byId $cv 'chain-block-dry'; $cT = & $byId $cv 'chain-block-t'
+    & $add 'variants: a compare variant without layout and bypass of its own compares the variant layout with the bypass of the variant' $false (
+        @($cv.Problems).Count -eq 0 -and $cDry.compare.SameLayout -and ($cDry.compare.Bypass -join ',') -ceq '*' -and $cDry.compare.Block -eq 1024 -and ($cT.compare.Bypass -join ',') -ceq '' -and
+        (& $needs $cv.Config $cT) -ceq 'gain|Gain=0.5;Trim=0.25,bus|')
+    & $add 'variants: a compare variant with a bypass or a layout of its own keeps it, and its layout is learned as written' $false (
+        ((& $byId $cv 'cmp-own-dry').compare.Bypass -join ',') -ceq 'bus' -and (& $byId $cv 'cmp-own-dry').compare.OwnBypass -and -not (& $byId $cv 'cmp-other-t').compare.SameLayout -and
+        (& $needs $cv.Config (& $byId $cv 'cmp-other-t')) -ceq 'gain|Gain=0.5;Trim=0.25,bus|,gain|,gain|Gain=0.25')
+    $otherDry = & $byId $cv 'cmp-other-dry'
+    & $add "variants: a compare variant with a layout of its own keeps the scenario's bypass as written, also under a variant that bypasses every FX ($($otherDry ? ($otherDry.compare.Bypass -join ',') : 'none'))" $true (
+        $null -ne $otherDry -and ($otherDry.bypass -join ',') -ceq '*' -and ($otherDry.compare.Bypass -join ',') -ceq '' -and -not $otherDry.compare.SameLayout)
+    # Checked once per item, before the matrix: one problem, not one per leg; a layout that is not there is its own problem only
+    $twice = & $with { param($c) $s = & $scenario $c 'chain'; $s['compare'] = 'none'; $s['variants'] = @((& $v 'a'), (& $v 'a')) }
+    & $add "variants: a variant id used twice in a scenario of four legs is one problem in all, the second is not expanded ($(@($twice.Problems) -join ' | '))" $true (
+        @($twice.Problems).Count -eq 1 -and @($twice.Problems)[0] -like "*variant id 'a' is used twice*")
+    $noLayout = try { & $with { param($c) $s = & $scenario $c 'bus'; $s['layout'] = 'nowhere'; & $renderOnly $s; $s['variants'] = @((& $v 'a' (& $gainP ([ordered]@{ Trim = 0.25 })))) } } catch { "threw: $($_.Exception.Message)" }
+    & $add "variants: of a scenario whose layout is not defined only that is said, nothing throws ($(($noLayout -is [string]) ? $noLayout : (@($noLayout.Problems) -join ' | ')))" $true (
+        $noLayout -isnot [string] -and @($noLayout.Problems).Count -eq 1 -and @($noLayout.Problems)[0] -like "*layout 'nowhere' is not defined in layouts*")
+    # The tool's own dry layout is no layout of the configuration: a scenario with variants cannot name it, so its
+    # variants are never dropped without a word
+    $dryLayout = try { & $with { param($c) $s = & $scenario $c 'bus'; $s['layout'] = '@dry'; & $renderOnly $s; $s['variants'] = @((& $v 'a')) } } catch { "threw: $($_.Exception.Message)" }
+    & $add "variants: a scenario with variants that names the tool's own dry layout is a usage error, nothing throws ($(($dryLayout -is [string]) ? $dryLayout : (@($dryLayout.Problems) -join ' | ')))" $true (
+        $dryLayout -isnot [string] -and @($dryLayout.Problems).Count -ge 1 -and @($dryLayout.Problems | Where-Object { $_ -clike '*@dry*' }).Count -eq @($dryLayout.Problems).Count)
+    # The displays of one learned setting: merged when one side gives none, refused when two differ (in any order, over
+    # the layouts and the variant layouts)
+    $dWithout = & $with { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = 0.25 } # chain (no display) is used before bus (0.25)
+    $dWith = & $with { param($c) $c['layouts']['routing']['tracks'][2]['fx'][0]['params'] = [ordered]@{ Gain = 0.25 } } # bus (0.25) before routing (none)
+    $entryOf = { param($r, $WantKey) @((Get-HarnessLearnVariants -Config $r.Config -Scenarios @($r.Config.Scenarios)) | Where-Object { $_.Key -ceq $WantKey })[0] }
+    & $add 'displays: a display text one use of a setting gives and another leaves out is learned and checked, whichever comes first; the layouts are not changed' $false (
+        @($dWithout.Problems).Count -eq 0 -and @($dWith.Problems).Count -eq 0 -and (& $entryOf $dWithout 'gain|Gain=0.25').Params['Gain'].Display -ceq '0.25' -and
+        (& $entryOf $dWithout 'gain|Gain=0.25').For -ceq 'chain-offline-44100' -and (& $entryOf $dWith 'gain|Gain=0.25').Params['Gain'].Display -ceq '0.25' -and
+        $null -eq $dWithout.Config.Layouts['chain'].Tracks[0].Fx[0].Params['Gain'].Display)
+    # The same over the variants of scenarios, in either order
+    $dvMerge = & $with {
+        param($c)
+        $s = & $scenario $c 'bus'; & $renderOnly $s
+        $s['variants'] = @((& $v 'plain' (& $gainP ([ordered]@{ Gain = 0.4 }))), (& $v 'shown' (& $gainP ([ordered]@{ Gain = [ordered]@{ normalized = 0.4; display = '0.40' } }))))
+        $c['scenarios'] += [ordered]@{ id = 'bus-again'; kind = 'render'; layout = 'bus'; compare = 'none'; variants = @((& $v 'shown' (& $gainP ([ordered]@{ Gain = [ordered]@{ normalized = 0.6; display = '0.60' } }))), (& $v 'plain' (& $gainP ([ordered]@{ Gain = 0.6 })))) }
+    }
+    $mergedOf = { param([string]$WantKey) @((& $learnOf $dvMerge.Config @($dvMerge.Config.Scenarios)) | Where-Object { $_.Key -ceq $WantKey } | ForEach-Object { "$($_.For)=$($_.Params['Gain'].Display)" }) -join ',' }
+    & $add "displays: the same over the variants of scenarios, the variant without a display first or second; the variant layouts are not changed ($(& $mergedOf 'gain|Gain=0.4'); $(& $mergedOf 'gain|Gain=0.6'))" $false (
+        @($dvMerge.Problems).Count -eq 0 -and (& $mergedOf 'gain|Gain=0.4') -ceq 'bus-plain=0.40' -and (& $mergedOf 'gain|Gain=0.6') -ceq 'bus-again-shown=0.60' -and
+        $null -eq (& $byId $dvMerge 'bus-plain').variantLayout.Tracks[1].Fx[0].Params['Gain'].Display -and $null -eq (& $byId $dvMerge 'bus-again-plain').variantLayout.Tracks[1].Fx[0].Params['Gain'].Display)
+    $dTwoLayouts = & $with { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = '0.3' } }
+    $dTwoLater = & $with { param($c) $c['layouts']['routing']['tracks'][2]['fx'][0]['params'] = [ordered]@{ Gain = [ordered]@{ normalized = 0.25; display = '0.3' } } }
+    $dVariants = & $with { param($c) $c['scenarios'] += [ordered]@{ id = 'dv'; kind = 'render'; layout = 'states'; compare = 'none' }; $c['scenarios'][-1]['variants'] = @((& $v 'x' (& $gainP ([ordered]@{ Gain = [ordered]@{ normalized = 0.4; display = 'x' } }))), (& $v 'y' (& $gainP ([ordered]@{ Gain = [ordered]@{ normalized = 0.4; display = 'y' } })))) }
+    $dLayoutVariant = & $with { param($c) $s = & $scenario $c 'bus'; & $renderOnly $s; $s['variants'] = @((& $v 'x' (& $gainP ([ordered]@{ Gain = [ordered]@{ normalized = 0.25; display = '0.3' } })))) }
+    $both = { param($r) @($r.Problems | Where-Object { $_ -like "*parameter 'Gain' at * is asked to show both *" }) }
+    & $add "displays: one setting asked to show two texts is a usage error, over two layouts in either order, over two variants (once per setting: two states), over a layout and a variant ($(@(& $both $dVariants) -join ' | '))" $true (
+        @(& $both $dTwoLayouts).Count -eq 1 -and @(& $both $dTwoLater).Count -eq 1 -and @(& $both $dVariants).Count -eq 2 -and @(& $both $dLayoutVariant).Count -eq 1 -and
+        @(& $both $dTwoLayouts)[0] -clike "plugin 'gain' parameter 'Gain' at 0.25 is asked to show both '0.3' and '0.25'*")
+
+    # Batches of learning
+    $e = { param([string]$EntryKey, [string]$For) [pscustomobject]@{ Key = $EntryKey; Plugin = 'p'; State = ''; Params = [ordered]@{}; For = $For } }
+    $entryList = @((& $e 'a|' ''), (& $e 'b|' ''), (& $e 'c|' ''), (& $e 'x1' 's1'), (& $e 'x2' 's1'), (& $e 'y1' 's2'), (& $e 'y2' 's2'), (& $e 'z1' 's3'), (& $e 'z2' 's3'), (& $e 'z3' 's3'), (& $e 'z4' 's3'), (& $e 'z5' 's3'), (& $e 'w1' 's4'))
+    $plan = { param($Size) $launches = Get-HarnessLearnBatches -Variants $entryList -Size $Size; @($launches | ForEach-Object { "$($_.No):" + (@($_.Entries | ForEach-Object { $_.Key }) -join ',') }) -join ' ' }
+    $p4 = & $plan 4
+    & $add "learn batches: the defaults first and together, then groups of one first use, whole where they fit; a group larger than the size cut in order ($p4)" $false (
+        $p4 -ceq '1:a|,b|,c| 2:x1,x2,y1,y2 3:z1,z2,z3,z4 4:z5,w1')
+    $p2 = & $plan 2
+    $p1 = & $plan 1
+    & $add "learn batches: more defaults than the size stay in the first launch; size 1 gives a launch per entry ($p2 / $p1)" $false (
+        $p2 -ceq '1:a|,b|,c| 2:x1,x2 3:y1,y2 4:z1,z2 5:z3,z4 6:z5,w1' -and $p1 -ceq '1:a|,b|,c| 2:x1 3:x2 4:y1 5:y2 6:z1 7:z2 8:z3 9:z4 10:z5 11:w1')
+    $launches3 = Get-HarnessLearnBatches -Variants $entryList -Size 3
+    $flat = @($launches3 | ForEach-Object { $_.Entries } | ForEach-Object { $_.Key })
+    & $add 'learn batches: no entry lost, none twice, the order kept' $false (($flat -join ',') -ceq (@($entryList | ForEach-Object { $_.Key }) -join ','))
+    & $add 'learn batches: the row of a batch is learn with one batch, learn.<k> with several' $false ((Get-HarnessLearnRowId 1 1) -ceq 'learn' -and (Get-HarnessLearnRowId 2 3) -ceq 'learn.2')
+    # One walk: every variant a scenario needs is in exactly one batch, over the fixture and configurations with variants
+    $leaks = @(foreach ($r in @($m, $o, $fb, $cv, $dWithout)) {
+            $needing = @($r.Config.Scenarios) + @($r.Config.Negative)
+            $planned = Get-HarnessLearnBatches -Variants (& $learnOf $r.Config $needing) -Size 2
+            foreach ($s in $needing) {
+                foreach ($k in @((& $needs $r.Config $s) -split ',' | Where-Object { $_ })) {
+                    $in = @($planned | Where-Object { @($_.Entries | Where-Object { $_.Key -ceq $k }).Count })
+                    if ($in.Count -ne 1) { "$($s.id): $k in $($in.Count)" }
+                }
+            }
+        })
+    & $add "learn batches: every variant each scenario needs is in exactly one batch ($($leaks -join ', '))" $false ($leaks.Count -eq 0)
+    # What each kind needs
+    $fixture = Read-HarnessConfig -Path $configFile -Kinds $kinds
+    $needOf = { param([string]$ScenarioId) & $needs $fixture @(@($fixture.Scenarios) + @($fixture.Negative) + @(Get-HarnessBuiltinNegatives -Transport) | Where-Object { $_.id -ceq $ScenarioId })[0] }
+    & $add "learning needs: a render its layout and the layout it compares with, a device and a transport their layout, instances the defaults of its plugins, an extension its layout, a built-in negative nothing ($(& $needOf 'neg-bus-is-not-chain'))" $false (
+        (& $needOf 'neg-bus-is-not-chain') -ceq 'bus|,gain|,gain|Gain=0.25,gain|Gain=0.5' -and (& $needOf 'bus-device') -ceq 'bus|,gain|,gain|Gain=0.25' -and (& $needOf 'monitor-states') -ceq 'gain|Gain=0.5,bus|' -and
+        (& $needOf 'instances') -ceq ((@($fixture.Scenarios | Where-Object { $_.id -ceq 'instances' })[0].plugins | ForEach-Object { "$_|" }) -join ',') -and (& $needOf 'neg-offset-1-sample') -ceq '' -and
+        (& $needOf 'states-device') -ceq 'gain@quiet|,gain@loud|')
+    # Why a scenario does not run
+    $twoStates = & $with { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['state'] = 'quiet'; $c['layouts']['bus']['tracks'][2]['fx'][0]['state'] = 'quiet' }
+    $gapCtx = { param($r, [string[]]$Have, [hashtable]$BatchOf, [int]$Count) $bl = @{}; foreach ($k in $Have) { $bl[$k] = @('x') }; @{ Config = $r.Config; Blocks = $bl; LearnBatchOf = $BatchOf; LearnBatchCount = $Count } }
+    $sOf = { param($r, $ScenarioId) @(@($r.Config.Scenarios) + @($r.Config.Negative) | Where-Object { $_.id -ceq $ScenarioId })[0] }
+    $planned = @{ 'gain@quiet|' = 2; 'gain@quiet|Gain=0.5' = 2; 'bus|' = 1; 'gain@quiet|Gain=0.25' = 3; 'gain|' = 1 }
+    $noAlone = & $gapCtx $twoStates @('gain@quiet|Gain=0.5', 'bus|', 'gain@quiet|Gain=0.25', 'gain|') $planned 3
+    $gaps = @('chain-repeat', 'bus', 'neg-bus-is-not-chain', 'bus-device' | ForEach-Object { Get-HarnessLearnGap -Context $noAlone -Scenario (& $sOf $twoStates $_) })
+    & $add "learning gaps: a state learned alone that failed keeps every scenario using it with parameters on top from running, in either layout ($($gaps -join ' | '))" $true (
+        @($gaps | Where-Object { $_ -cne 'not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)' }).Count -eq 0)
+    $all = & $gapCtx $twoStates @('gain@quiet|', 'gain@quiet|Gain=0.5', 'bus|', 'gain@quiet|Gain=0.25', 'gain|') $planned 3
+    & $add 'learning gaps: a scenario all of whose variants were learned runs; a built-in negative case needs nothing' $false (
+        (Get-HarnessLearnGap -Context $all -Scenario (& $sOf $twoStates 'bus-device')) -ceq '' -and (Get-HarnessLearnGap -Context $noAlone -Scenario @(Get-HarnessBuiltinNegatives)[0] -Halt 'not run: x') -ceq '')
+    & $add 'learning gaps: a variant no batch was planned for is named; a halt is the reason for every scenario that needs learning' $true (
+        (Get-HarnessLearnGap -Context (& $gapCtx $twoStates @() @{} 1) -Scenario (& $sOf $twoStates 'bus-device')) -ceq 'not run: learning did not cover bus as this scenario uses it' -and
+        (Get-HarnessLearnGap -Context $all -Scenario (& $sOf $twoStates 'bus-device') -Halt 'not run: learning saw x') -ceq 'not run: learning saw x')
+    & $add 'learning gaps: a kind of an extension runs only when every learn row passed (Complete)' $true (
+        (Get-HarnessLearnGap -Context $all -Scenario (& $sOf $twoStates 'ext-count')) -clike 'not run: learning did not pass in every batch*(see the learn rows)' -and
+        (Get-HarnessLearnGap -Context $all -Scenario (& $sOf $twoStates 'ext-count') -Complete $true) -ceq '')
+
+    # The verdict of one batch: Foreign anywhere first, then a failed launch, then a failed entry, then an unseen binary of the batch
+    $binA = 'P:\plugins\A.vst3\Contents\x86_64-win\A.vst3'; $binB = 'P:\plugins\B.vst3\Contents\x86_64-win\B.vst3'
+    $inst = @{ a = [pscustomobject]@{ Binary = $binA; BinaryLeaf = 'A.vst3' }; b = [pscustomobject]@{ Binary = $binB; BinaryLeaf = 'B.vst3' } }
+    $same = { param($x, $y) [string]::Equals($x, $y, [StringComparison]::OrdinalIgnoreCase) }
+    $ent = { param([string]$Plugin, [string]$EntryKey) [pscustomobject]@{ Key = $EntryKey; Plugin = $Plugin; State = ''; Params = [ordered]@{} } }
+    $chk = { param([string[]]$Clean, [string[]]$Fail = @(), [string[]]$FromOutside = @(), [string[]]$NotAdded = @()) $bl = @{}; foreach ($k in $Clean) { $bl[$k] = @('x') }; [pscustomobject]@{ Fail = $Fail; Incomplete = $NotAdded; Foreign = $FromOutside; Blocks = $bl } }
+    $jsTable = @{ js = [pscustomobject]@{ Name = 'JS: js'; AddName = 'JS:js.jsfx'; Ident = 'js.jsfx' } }
+    $verdict = { param($BatchEntries, $CheckResult, [hashtable]$ModuleList, [string]$LaunchFailed = '') Get-HarnessLearnVerdict -Variants $BatchEntries -Check $CheckResult -LaunchWhy $LaunchFailed -Installed $inst -Jsfx $jsTable -Seen $ModuleList -SameFile $same }
+    $aOnly = @((& $ent 'a' 'a|x'), (& $ent 'js' 'js|'))
+    $ok = & $verdict $aOnly (& $chk @('a|x', 'js|')) @{ 'A.vst3' = @($binA) }
+    & $add 'learn verdict: a batch whose plugins loaded from the private copy passes, also when the binary of a plugin of another batch was not seen; its facts are about its own binaries' $false (
+        $ok.Status -ceq 'PASS' -and ($ok.Commit -join ',') -ceq 'a|x,js|' -and $ok.Modules.Verdict -ceq 'Proven' -and (@($ok.Modules.Binaries.get_Keys()) -join ',') -ceq 'A.vst3' -and -not $ok.Foreign)
+    $unseen = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y'), (& $ent 'js' 'js|')) (& $chk @('a|x', 'b|y', 'js|')) @{ 'A.vst3' = @($binA) }
+    & $add 'learn verdict: a binary of a plugin of the batch never seen is INCOMPLETE; what was proven is committed, its entries are not' $true (
+        $unseen.Status -ceq 'INCOMPLETE' -and $unseen.Detail -clike '*never showed B.vst3 loaded*' -and ($unseen.Commit -join ',') -ceq 'a|x,js|' -and -not $unseen.Foreign)
+    $foreignAny = & $verdict $aOnly (& $chk @('a|x', 'js|')) @{ 'A.vst3' = @($binA); 'B.vst3' = @('S:\VST3\B.vst3') }
+    $jsForeign = & $verdict @((& $ent 'js' 'js|')) (& $chk @('js|')) @{ 'B.vst3' = @('S:\VST3\B.vst3') }
+    & $add 'learn verdict: a tested binary from outside the private copy, of any plugin, in a batch of JSFX only too, is INCOMPLETE, commits nothing and stops learning' $true (
+        $foreignAny.Status -ceq 'INCOMPLETE' -and $foreignAny.Foreign -and $foreignAny.Commit.Count -eq 0 -and $foreignAny.Detail -clike 'not the private copy: a module named B.vst3*' -and
+        $jsForeign.Foreign -and $jsForeign.Commit.Count -eq 0 -and $jsForeign.Modules.Verdict -ceq 'NoBinary')
+    $identForeign = & $verdict $aOnly (& $chk @('js|') @() @('a was loaded from S:\x')) @{ 'A.vst3' = @($binA) }
+    & $add 'learn verdict: an fx_ident outside the private copy is Foreign as well' $true ($identForeign.Foreign -and $identForeign.Commit.Count -eq 0)
+    $failed = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @('a|x') @('b (variant 2) is offline')) @{ 'A.vst3' = @($binA) }
+    & $add 'learn verdict: a failed entry is FAIL before an unseen binary, and the clean entries of the batch are committed' $true ($failed.Status -ceq 'FAIL' -and ($failed.Commit -join ',') -ceq 'a|x')
+    $foreignFail = & $verdict $aOnly (& $chk @('js|') @('a (variant 1) is offline') @('a was loaded from S:\x')) @{ 'A.vst3' = @($binA) }
+    $foreignNoLaunch = & $verdict $aOnly $null @{ 'B.vst3' = @('S:\VST3\B.vst3') } 'timed out after 30 s'
+    & $add "learn verdict: Foreign comes first, before a failed entry and before a failed launch ($($foreignFail.Status): $($foreignFail.Detail) / $($foreignNoLaunch.Status): $($foreignNoLaunch.Detail))" $true (
+        $foreignFail.Status -ceq 'INCOMPLETE' -and $foreignFail.Detail -ceq 'not the private copy: a was loaded from S:\x' -and $foreignFail.Foreign -and $foreignFail.Commit.Count -eq 0 -and
+        $foreignNoLaunch.Status -ceq 'INCOMPLETE' -and $foreignNoLaunch.Detail -clike 'not the private copy: a module named B.vst3 *' -and $foreignNoLaunch.Foreign)
+    $stranger = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'zz' 'zz|')) (& $chk @('a|x', 'zz|')) @{ 'A.vst3' = @($binA) }
+    & $add "learn verdict: an entry of a plugin neither installed nor a JSFX is never committed, whatever its check said ($($stranger.Commit -join ','))" $true (($stranger.Commit -join ',') -ceq 'a|x')
+    $noLaunch = & $verdict $aOnly $null @{} 'timed out after 30 s'
+    & $add 'learn verdict: a launch that failed is INCOMPLETE and commits nothing' $true ($noLaunch.Status -ceq 'INCOMPLETE' -and $noLaunch.Detail -ceq 'the learn launch failed: timed out after 30 s' -and $noLaunch.Commit.Count -eq 0 -and -not $noLaunch.Foreign)
+    $jsOnly = & $verdict @((& $ent 'js' 'js|')) (& $chk @('js|')) @{}
+    & $add 'learn verdict: a batch of JSFX only has no binary to prove and passes on fx_ident' $false ($jsOnly.Status -ceq 'PASS' -and $jsOnly.Modules.Verdict -ceq 'NoBinary' -and $jsOnly.Detail -clike '*no plugin binary to check (only JSFX)*')
+    # An entry not added because REAPER shows its name for another installed effect too: nothing of it was tried
+    $sharedWhyA = "a : REAPER shows the name 'VST3: A (V)' for another installed effect too, so it was not added (REAPER could load that one)"
+    $notAddedV = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @('b|y') -NotAdded @($sharedWhyA)) @{ 'B.vst3' = @($binB) }
+    $notAddedSeen = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @('b|y') -NotAdded @($sharedWhyA)) @{ 'A.vst3' = @($binA); 'B.vst3' = @($binB) }
+    & $add "learn verdict: an entry not added for a name REAPER shows for another installed effect too is INCOMPLETE, not FAIL, saying so first (its binary unseen as well), also with every binary seen; the clean entries are committed ($($notAddedV.Detail))" $true (
+        $notAddedV.Status -ceq 'INCOMPLETE' -and $notAddedV.Detail -ceq "$sharedWhyA; the module list never showed A.vst3 loaded, so the private copy is not proven" -and ($notAddedV.Commit -join ',') -ceq 'b|y' -and
+        -not $notAddedV.Foreign -and $notAddedSeen.Status -ceq 'INCOMPLETE' -and $notAddedSeen.Detail -ceq $sharedWhyA -and ($notAddedSeen.Commit -join ',') -ceq 'b|y')
+    $notAddedFail = & $verdict @((& $ent 'a' 'a|x'), (& $ent 'b' 'b|y')) (& $chk @() @('b is offline') -NotAdded @($sharedWhyA)) @{ 'B.vst3' = @($binB) }
+    & $add "learn verdict: a failed entry next to one not added for its name is FAIL, naming both ($($notAddedFail.Detail))" $true (
+        $notAddedFail.Status -ceq 'FAIL' -and $notAddedFail.Detail -ceq "b is offline; $sharedWhyA" -and $notAddedFail.Commit.Count -eq 0)
+    # Which failed launch stops learning: one launch of a batch as its Lua step ends (no REAPER, no ini written)
+    $stopDir = Join-Path $Tmp 'learn-stop'
+    $null = New-Item -ItemType Directory -Force -Path $stopDir
+    $stopOf = {
+        param([string]$RunStatus, [bool]$Stuck = $false)
+        $luaEnd = [pscustomobject]@{ Run = [pscustomobject]@{ Status = $RunStatus; StillRunning = $Stuck; Modules = @{} }; Result = @{}; Why = "the launch ended so: $RunStatus" }
+        $luaStub = { $luaEnd }.GetNewClosure() # made here: a closure takes the variables of the scope it is made in
+        $ctxL = @{ Work = $stopDir; Files = [Collections.Generic.List[string]]::new(); States = @{}; Jsfx = $jsTable; Installed = @{}; Limits = @{ learnTimeoutSec = 30 }; Blocks = @{}; LearnReads = @{}; Names = @{}; AddNames = @{} }
+        $o = try {
+            Invoke-WithModuleStub 'Invoke-HarnessLearn' 'Set-HarnessAudioConfig' { } {
+                Invoke-WithModuleStub 'Invoke-HarnessLearn' 'Invoke-HarnessLuaStep' $luaStub { Invoke-HarnessLearn -Ctx $ctxL -Variants @(& $ent 'js' 'js|') -BatchNo 2 -BatchCount 3 }
+            }
+        } catch { [pscustomobject]@{ Stop = "threw: $($_.Exception.Message)" } }
+        "$RunStatus$($Stuck ? '+StillRunning' : '')=$($o.Stop)"
+    }
+    $stops = @((& $stopOf 'LockBusy'), (& $stopOf 'SkipMarker'), (& $stopOf 'Blocked'), (& $stopOf 'Timeout' $true), (& $stopOf 'Timeout'), (& $stopOf 'Modal'), (& $stopOf 'Error')) -join ', '
+    & $add "learn stop: a launch that was blocked (a busy lock, a skip marker, an earlier process not ended) or could not be ended stops learning; one that timed out, stuck on a dialog or broke does not ($stops)" $true (
+        $stops -ceq 'LockBusy=launch, SkipMarker=launch, Blocked=launch, Timeout+StillRunning=launch, Timeout=, Modal=, Error=')
+
+    # The latency of a plugin that only reports it
+    $plugins = [ordered]@{ d = [pscustomobject]@{ ExpectPdc = 'report' }; n = [pscustomobject]@{ ExpectPdc = 64 }; z = [pscustomobject]@{ ExpectPdc = 0 } }
+    $fxOf = { param([string]$Plugin) [pscustomobject]@{ Plugin = $Plugin; State = ''; Bypass = $false; Params = [ordered]@{}; Variant = "$Plugin|" } }
+    $pl = [pscustomobject]@{ Tracks = @([pscustomobject]@{ Name = 'V'; Fx = @((& $fxOf 'd'), (& $fxOf 'n'), (& $fxOf 'z')) }) }
+    $facts = { param([string]$DelayPdc, [string]$NumPdc = '64', [string]$ZeroPdc = '0') @{ tracks = '1'; t0_fx_count = '3'; t0_fx0_pdc = $DelayPdc; t0_fx1_pdc = $NumPdc; t0_fx2_pdc = $ZeroPdc; t0_fx0_bypassed = 'false'; t0_fx1_bypassed = 'false'; t0_fx2_bypassed = 'false'; t0_fx0_offline = 'false'; t0_fx1_offline = 'false'; t0_fx2_offline = 'false' } }
+    $fr = { param($FactSet) $g = [Collections.Generic.List[string]]::new(); $fxBad = Test-HarnessFxReport -Facts $FactSet -Layout $pl -Plugins $plugins -Gaps $g; [pscustomobject]@{ Bad = @($fxBad); Gaps = @($g) } }
+    $read = & $fr (& $facts '512')
+    $withoutGaps = try { $null = Test-HarnessFxReport -Facts (& $facts '') -Layout $pl -Plugins $plugins; 'no throw' } catch { $_.Exception.Message }
+    $readWithoutGaps = Test-HarnessFxReport -Facts (& $facts '512') -Layout $pl -Plugins $plugins
+    $unreadPdc = & $fr (& $facts '')
+    & $add "latency: a plugin with expectPdc `"report`" is not compared, whatever it reports; a reading that is not there is a gap, and throws without -Gaps ($withoutGaps)" $true (
+        $read.Bad.Count -eq 0 -and $read.Gaps.Count -eq 0 -and $unreadPdc.Bad.Count -eq 0 -and ($unreadPdc.Gaps -join ';') -ceq 't0_fx0_pdc was not read (the latency of d is only reported)' -and
+        (& $fr (& $facts '-1')).Gaps.Count -eq 1 -and $withoutGaps -ceq 't0_fx0_pdc was not read (the latency of d is only reported), and the caller took no -Gaps' -and $readWithoutGaps.Count -eq 0)
+    $numeric = try { (& $fr (& $facts '7' '32')).Bad -join ';' } catch { "threw: $($_.Exception.Message)" }
+    & $add "latency: a numeric expectPdc is still compared, 0 included ($numeric)" $true ($numeric -ceq 't0_fx1_pdc=32, expected 64' -and (& $fr (& $facts '7' '64' '0')).Bad.Count -eq 0 -and (& $fr (& $facts '7' '64' '3')).Bad.Count -eq 1)
+    $pf = Get-HarnessPdcFacts (& $facts '512') '' $pl $plugins
+    & $add 'latency: the facts list each FX whose latency is only reported, with what it reported (null when nothing)' $false (
+        $pf.Count -eq 1 -and $pf[0].track -ceq 'V' -and $pf[0].index -eq 0 -and $pf[0].plugin -ceq 'd' -and $pf[0].pdc -eq 512 -and $null -eq (Get-HarnessPdcFacts (& $facts '') '' $pl $plugins)[0].pdc)
+    $scenarioModule = (Get-Command Get-HarnessPdcFacts).Module
+    $gapOf = { param([string]$Judged) & $scenarioModule { param($st) $g = [Collections.Generic.List[string]]::new(); $g.Add('x was not read'); Get-HarnessGapOutcome $st 'judged' $g @() } $Judged }
+    $gapFail = & $gapOf 'FAIL'
+    $gapPass = & $gapOf 'PASS'
+    & $add "latency: a reading that is not there makes a PASS INCOMPLETE and leaves a FAIL a FAIL, saying so ($($gapFail.Status): $($gapFail.Detail))" $true (
+        $gapFail.Status -ceq 'FAIL' -and $gapFail.Detail -ceq 'judged; no evidence: x was not read' -and $gapPass.Status -ceq 'INCOMPLETE' -and $gapPass.Detail -ceq 'judged; no evidence: x was not read')
+    $reopenPdc = Test-HarnessReopenFacts -Facts @{ before_t0_fx0_pdc = '64'; after1_t0_fx0_pdc = '32' } -Cycles 1
+    & $add 'latency: a latency that changes on reopen is still a problem of savereopen' $true (($reopenPdc -join ';') -ceq "t0_fx0_pdc changed on reopen 1 of 1: '64' -> '32'")
+    $cfgPdc = & $with { param($c) $c['plugins']['delay']['expectPdc'] = 'report' }
+    & $add 'latency: expectPdc "report" is kept as that word, a number as a number' $false (@($cfgPdc.Problems).Count -eq 0 -and $cfgPdc.Config.Plugins['delay'].ExpectPdc -ceq 'report' -and $cfgPdc.Config.Plugins['bus'].ExpectPdc -is [int])
+    # The layout a scenario renders
+    $sl = { param($s) Get-HarnessScenarioLayout -Config $o.Config -Scenario $s }
+    & $add 'scenario layout: the variant layout when there is one, else the layout of the configuration, the dry one for @dry, nothing without a layout' $false (
+        [object]::ReferenceEquals((& $sl (& $byId $o 'bus-trim')), $trim) -and [object]::ReferenceEquals((& $sl (& $byId $o 'routing')), $o.Config.Layouts['routing']) -and
+        (& $sl ([pscustomobject]@{ layout = '@dry' })).Id -ceq '@dry' -and $null -eq (& $sl ([pscustomobject]@{ id = 'i'; kind = 'instances' })))
+    $cases
+}
+
+# ---------------------------------------------------------------- parameter listing
+function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    # What run.ps1 hands over: its bound parameters
+    $req = { param([hashtable]$BoundArgs) Test-HarnessListRequest -Bound $BoundArgs }
+    $sweepOf = { param([hashtable]$More = @{}) $h = @{ List = 'params'; ListPlugin = 'gain'; ListParam = 'Gain' }; foreach ($k in @($More.get_Keys())) { $h[$k] = $More[$k] }; $h }
+    $none = & $req @{ Config = 'c.json'; Only = 'x'; Repeat = 2 }
+    $plain = & $req @{ List = 'params' }
+    $dflt = & $req (& $sweepOf)
+    & $add 'list request: no -List is no listing ($null); -List params alone lists every plugin with no sweep; a sweep has the values 0, 0.25, 0.5, 0.75 and 1 by default' $false (
+        $null -eq $none -and $plain.Kind -ceq 'params' -and $null -eq $plain.Plugins -and $null -eq $plain.Params -and $null -eq $plain['Values'] -and
+        ($dflt.Plugins -join ',') -ceq 'gain' -and ($dflt.Params -join ',') -ceq 'Gain' -and ($dflt['Values'] -join ',') -ceq '0,0.25,0.5,0.75,1')
+    $given = & $req (& $sweepOf @{ ListValues = '1, 0.5,0 0.25'; ListPlugin = ' gain ' })
+    $blanks = & $req @{ List = 'params'; ListPlugin = 'gain bus' }
+    & $add "list request: values are kept in the order given, commas or blanks between them; ids too ($($given['Values'] -join ','); $($blanks.Plugins -join ','))" $false (
+        ($given['Values'] -join ',') -ceq '1,0.5,0,0.25' -and ($given.Plugins -join ',') -ceq 'gain' -and ($blanks.Plugins -join ',') -ceq 'gain,bus')
+    & $add 'list request: the PowerShell bound parameters of a script (a dictionary that has no .Contains) are read as well as a hashtable' $false (
+        & { function Get-Bound { param([string]$List, [string]$ListPlugin, [int]$Repeat = 1) $PSBoundParameters }; $b = Get-Bound -List params -ListPlugin gain; ((& $req $b).Plugins -join ',') -ceq 'gain' })
+    foreach ($o in 'ListPlugin', 'ListParam', 'ListParamFile', 'ListValues') {
+        & $add "list request: -$o without -List is a usage error" $true (Test-Usage { & $req @{ $o = 'x' } } "USAGE: -$o needs -List params*")
+    }
+    & $add 'list request: -List with anything but params or classes (case counts) is a usage error, saying so' $true (
+        (Test-Usage { & $req @{ List = 'foo' } } 'USAGE: -List: only "params" or "classes" can be listed') -and (Test-Usage { & $req @{ List = 'Classes' } } 'USAGE: -List: only "params" or "classes" can be listed'))
+    $clsAll = & $req @{ List = 'classes' }
+    $clsTwo = & $req @{ List = 'classes'; ListPlugin = 'gain,bus' }
+    & $add 'list request: -List classes lists every plugin, or those of -ListPlugin, with no sweep; -ListPlugin without -List says both kinds' $false (
+        $clsAll.Kind -ceq 'classes' -and $null -eq $clsAll.Plugins -and $null -eq $clsAll.Params -and $null -eq $clsAll['Values'] -and ($clsTwo.Plugins -join ',') -ceq 'gain,bus' -and $clsTwo.Kind -ceq 'classes' -and
+        (Test-Usage { & $req @{ ListPlugin = 'gain' } } 'USAGE: -ListPlugin needs -List params or -List classes'))
+    foreach ($o in 'ListParam', 'ListParamFile', 'ListValues') {
+        & $add "list request: -$o does not go with -List classes (a usage error)" $true (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain'; $o = 'x' } } "USAGE: -$o does not go with -List classes: it is for a parameter sweep")
+    }
+    & $add 'list request: -Only, -NoNegative and -Repeat do not go with -List classes either; nor an empty or repeated plugin id' $true (
+        (Test-Usage { & $req @{ List = 'classes'; Only = 'x' } } 'USAGE: -Only does not go with -List*') -and (Test-Usage { & $req @{ List = 'classes'; Repeat = 1 } } 'USAGE: -Repeat does not go with -List*') -and
+        (Test-Usage { & $req @{ List = 'classes'; NoNegative = $true } } 'USAGE: -NoNegative does not go with -List*') -and (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain,,bus' } } '*an empty plugin id*') -and
+        (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain,gain' } } "*plugin 'gain' is given twice*"))
+    foreach ($o in @(@{ Only = 'x' }, @{ NoNegative = $true }, @{ Repeat = 1 })) {
+        $name = @($o.get_Keys())[0]
+        & $add "list request: -List with -$name (given at all, -Repeat 1 too) is a usage error" $true (Test-Usage { & $req (@{ List = 'params' } + $o) } "USAGE: -$name does not go with -List*")
+    }
+    & $add 'list request: a sweep without -ListPlugin, or with two plugins, is a usage error' $true (
+        (Test-Usage { & $req @{ List = 'params'; ListParam = 'Gain' } } '*needs exactly one plugin*') -and (Test-Usage { & $req (& $sweepOf @{ ListPlugin = 'gain,bus' }) } '*needs exactly one plugin*'))
+    & $add 'list request: an empty plugin id, or one given twice, is a usage error' $true (
+        (Test-Usage { & $req @{ List = 'params'; ListPlugin = 'gain,,bus' } } '*an empty plugin id*') -and (Test-Usage { & $req @{ List = 'params'; ListPlugin = 'gain,gain' } } "*plugin 'gain' is given twice*"))
+    & $add 'list request: -ListValues without a sweep is a usage error' $true (Test-Usage { & $req @{ List = 'params'; ListPlugin = 'gain'; ListValues = '0.5' } } '*-ListValues needs -ListParam or -ListParamFile*')
+    foreach ($wrongValue in '1.5', '-0.1', 'NaN', 'Infinity', 'x', '', '0,,1', '0;1', '0,5') {
+        & $add "list request: -ListValues '$wrongValue' is a usage error" $true (Test-Usage { & $req (& $sweepOf @{ ListValues = $wrongValue }) } '*-ListValues:*')
+    }
+    & $add 'list request: a value given twice (0 and -0 too) is a usage error' $true ((Test-Usage { & $req (& $sweepOf @{ ListValues = '0.5,0.25,0.5' }) } '*0.5 is given twice*') -and (Test-Usage { & $req (& $sweepOf @{ ListValues = '0,-0' }) } '*is given twice*'))
+    $values = { param([int]$n) (@(for ($i = 0; $i -lt $n; $i++) { ($i / 1000).ToString([Globalization.CultureInfo]::InvariantCulture) }) -join ',') }
+    & $add 'list request: 101 values are fine, 102 are a usage error' $true (@((& $req (& $sweepOf @{ ListValues = (& $values 101) }))['Values']).Count -eq 101 -and (Test-Usage { & $req (& $sweepOf @{ ListValues = (& $values 102) }) } '*at most 101 values*'))
+    & $add 'list request: a name of 128 characters (as a configuration takes) is fine; 129, an empty one or one with a control character is a usage error' $true (
+        @((& $req (& $sweepOf @{ ListParam = ('n' * 128) })).Params)[0].Length -eq 128 -and (Test-Usage { & $req (& $sweepOf @{ ListParam = ('n' * 129) }) } '*parameter name 1 to sweep is empty, longer than 128*') -and
+        (Test-Usage { & $req (& $sweepOf @{ ListParam = '' }) } '*parameter name 1 to sweep is empty*') -and (Test-Usage { & $req (& $sweepOf @{ ListParam = "a`tb" }) } '*control character*') -and
+        (Test-Usage { & $req (& $sweepOf @{ ListParam = "ab`n" }) } '*control character*'))
+    & $add 'list request: -ListParam and -ListParamFile together are a usage error' $true (Test-Usage { & $req (& $sweepOf @{ ListParamFile = 'x.txt' }) } '*-ListParam and -ListParamFile do not go together*')
+    $nameFile = { param([byte[]]$FileBytes) $f = Join-Path $Tmp ('names-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt'); [IO.File]::WriteAllBytes($f, $FileBytes); @{ List = 'params'; ListPlugin = 'gain'; ListParamFile = $f } }
+    $utf8 = { param([string]$NameText) [Text.UTF8Encoding]::new($false).GetBytes($NameText) }
+    $fromFile = & $req (& $nameFile ([byte[]](0xEF, 0xBB, 0xBF) + (& $utf8 "Band 1 Gain`r`nGain`nEcho $([char]0xE9)`n`n")))
+    & $add 'list request: -ListParamFile reads UTF-8 names one a line, a BOM and empty lines at the end left out' $false (($fromFile.Params -join '|') -ceq "Band 1 Gain|Gain|Echo $([char]0xE9)")
+    & $add 'list request: -ListParamFile with 33 names, a name twice, an empty line inside, no name or bytes that are not UTF-8 is a usage error' $true (
+        (Test-Usage { & $req (& $nameFile (& $utf8 ((@(1..33 | ForEach-Object { "p$_" }) -join "`n") + "`n"))) } '*1 to 32 parameter names*(found 33)') -and
+        (Test-Usage { & $req (& $nameFile (& $utf8 "a`nb`na`n")) } '*name 3 to sweep is given twice*') -and (Test-Usage { & $req (& $nameFile (& $utf8 "a`n`nb`n")) } '*name 2 to sweep is empty*') -and
+        (Test-Usage { & $req (& $nameFile (& $utf8 "`n")) } '*(found 0)') -and (Test-Usage { & $req (& $nameFile ([byte[]](0x61, 0xFF, 0x0A))) } '*cannot be read as UTF-8*') -and
+        @((& $req (& $nameFile (& $utf8 ((@(1..32 | ForEach-Object { "p$_" }) -join "`n") + "`n")))).Params).Count -eq 32)
+    & $add 'list request: -ListParamFile of up to 64 KiB is read; a larger one is a usage error' $true (
+        ((& $req (& $nameFile (& $utf8 ('a' + ("`n" * 65535))))).Params -join '|') -ceq 'a' -and
+        (Test-Usage { & $req (& $nameFile (& $utf8 ('a' + ("`n" * 65536)))) } 'USAGE: -ListParamFile: the file is larger than 64 KiB'))
+    & $add 'list request: -ListParamFile that is not there is a usage error that does not repeat the path' $true (Test-Usage { & $req @{ List = 'params'; ListPlugin = 'gain'; ListParamFile = (Join-Path $Tmp 'no-such-names.txt') } } 'USAGE: -ListParamFile: no such file')
+
+    # What the driver reports of a listing (Read-HarnessParamListing): three parameters, two of them of the same name
+    $bin = 'P:\plugins\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3'
+    $cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'
+    $inst = [pscustomobject]@{ Binary = $bin; Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid } }
+    $same = { param($a, $b) [string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase) }
+    $one = { param([int]$p, [string]$ParamName, [string]$Value = '0.500000000', [string]$Display = '0.50', $Ident = "$p")
+        $h = @{ "fx1_l${p}_name" = $ParamName; "fx1_l${p}_exact" = 'true'; "fx1_l${p}_value" = $Value; "fx1_l${p}_display" = $Display; "fx1_l${p}_dexact" = 'true' }
+        if ($null -ne $Ident) { $h["fx1_l${p}_ident"] = $Ident }
+        $h }
+    $base = { param([object[]]$Rows)
+        $h = @{ fx1_name = 'VST3: Fixture Gain (Fixture Audio)'; fx1_nparams = "$($Rows.Count)"; fx1_lcount = "$($Rows.Count)"; fx1_lcount_end = "$($Rows.Count)" }
+        foreach ($r in $Rows) { foreach ($k in @($r.get_Keys())) { $h[$k] = $r[$k] } }
+        $h }
+    $three = { & $base @((& $one 0 'Gain'), (& $one 1 'Gain' '0.250000000' '0.25'), (& $one 2 'Mode' '1.000000000' 'On')) }
+    $read = { param([hashtable]$Reported, [hashtable]$Sweep = $null) Read-HarnessParamListing -Report $Reported -Key 'fx1_' -Sweep $Sweep -Installed $inst -SameFile $same }
+    $ok = & $read (& $three)
+    $p0 = $ok.Params[0]; $p1 = $ok.Params[1]; $p2 = $ok.Params[2]
+    & $add 'listing: every parameter as REAPER read it: index, name, normalized value, display text, ident; the count and nparams kept' $false (
+        -not $ok.Problem -and $ok.Count -eq 3 -and $ok.Nparams -eq 3 -and $ok.Params.Count -eq 3 -and $ok.Unclean -eq 0 -and
+        $p0.index -eq 0 -and $p0.name -ceq 'Gain' -and $p0.normalized -eq 0.5 -and $p0.display -ceq '0.50' -and $p0.ident -ceq '0' -and $p2.normalized -eq 1 -and $p2.display -ceq 'On' -and $p2.index -eq 2)
+    & $add 'listing: a name used before points at the first parameter of that name (the one learn sets) and is not settable; the first one is' $true (
+        $null -eq $p0.sameNameAs -and $p1.sameNameAs -eq 0 -and $p0.settable -and -not $p1.settable -and $p2.settable -and $null -eq $p2.sameNameAs)
+    $mut = { param([scriptblock]$Edit, [hashtable]$Sweep = $null) $rep = & $three; & $Edit $rep; & $read $rep $Sweep }
+    $whole = { param($res, [string]$Like) [bool]($res.Problem -clike $Like -and $res.Params.Count -eq 0 -and $res.Sweeps.Count -eq 0) }
+    & $add 'listing: a parameter without a name is a problem of the whole listing (nothing of it is kept)' $true (& $whole (& $mut { param($r) $r.Remove('fx1_l1_name') }) 'parameter 1 has no name')
+    & $add 'listing: no count, or one that is not a whole number from 0 to 65536, is a problem of the whole listing' $true (
+        (& $whole (& $mut { param($r) $r.Remove('fx1_lcount') }) "the parameter count '' is not*") -and (& $whole (& $mut { param($r) $r.fx1_lcount = '2.5' }) "the parameter count '2.5'*") -and
+        (& $whole (& $mut { param($r) $r.fx1_lcount = '-1' }) '*not a whole number*') -and (& $whole (& $mut { param($r) $r.fx1_lcount = '65537'; $r.fx1_lcount_end = '65537' }) '*from 0 to 65536'))
+    & $add 'listing: a count at the end other than at the start is a problem of the whole listing' $true (& $whole (& $mut { param($r) $r.fx1_lcount_end = '4' }) "the parameter count changed while it was read (3, then '4')")
+    & $add 'listing: the driver stopping with an error is a problem of the whole listing, with its message' $true (& $whole (& $mut { param($r) $r.fx1_lerror = 'driver.lua:9: boom' }) 'the driver stopped listing: driver.lua:9: boom')
+    & $add 'listing: the driver stopping with an error while sweeping is a problem of the whole listing, next to an error while listing' $true (
+        (& $whole (& $mut { param($r) $r.fx1_serror = 'driver.lua:9: sweep boom' }) 'the driver stopped sweeping: driver.lua:9: sweep boom') -and
+        (& $whole (& $mut { param($r) $r.fx1_lerror = 'driver.lua:8: list boom'; $r.fx1_serror = 'driver.lua:9: sweep boom' }) '*stopped listing: driver.lua:8: list boom*stopped sweeping: driver.lua:9: sweep boom*'))
+    $bad1 = { param([scriptblock]$Edit) $res = & $mut $Edit; [pscustomobject]@{ Res = $res; P = ($res.Params.Count -eq 3 ? $res.Params[1] : $null) } }
+    $noValue = & $bad1 { param($r) $r.Remove('fx1_l1_value') }
+    $high = & $bad1 { param($r) $r.fx1_l1_value = '1.200000000' }
+    $word = & $bad1 { param($r) $r.fx1_l1_value = 'nan' }
+    $below = & $bad1 { param($r) $r.fx1_l1_value = '-0.100000000' }
+    $noDisplay = & $bad1 { param($r) $r.Remove('fx1_l1_display') }
+    $inexact = & $bad1 { param($r) $r.fx1_l1_exact = 'false' }
+    $perParam = { param($x, [string]$Like) [bool]($x.P -and -not $x.Res.Problem -and $x.Res.Unclean -eq 1 -and $x.P.problem -clike $Like -and -not $x.P.settable -and $x.Res.Params[0].settable) }
+    & $add 'listing: a value that is missing, below 0, above 1 or not a number is a problem of that parameter only: written, not settable, counted as unclean' $true (
+        (& $perParam $noValue 'its value is not a number from 0 to 1') -and (& $perParam $high 'its value*') -and (& $perParam $word 'its value*') -and (& $perParam $below 'its value*') -and
+        $null -eq $noValue.P.normalized -and $null -eq $below.P.normalized)
+    & $add 'listing: a display text that is missing is a problem of that parameter only' $true ((& $perParam $noDisplay 'it has no display text') -and $null -eq $noDisplay.P.display -and -not $noDisplay.P.displayUsable)
+    & $add 'listing: a name that is not exact (a control character, or not UTF-8) is a problem of that parameter only' $true ((& $perParam $inexact '*control character or is not UTF-8') -and -not $inexact.P.exact)
+    $long = & $read (& $base @((& $one 0 ('n' * 129)), (& $one 1 ('n' * 128))))
+    & $add 'listing: a name longer than a configuration takes (129 characters) is not settable, and nothing else is said of it' $true (
+        -not $long.Problem -and -not $long.Params[0].settable -and $null -eq $long.Params[0].problem -and -not $long.Params[0].masked -and $long.Params[0].exact -and $long.Params[1].settable)
+    $pathName = & $read (& $base @((& $one 0 'Out D:\mixes\a.wav'), (& $one 1 'Level' '0.5' 'from //server/x'), (& $one 2 'Gain')))
+    & $add 'listing: a name or a display text with a path in it is masked and not settable; a display text with a path is not usable, one next to a name with a path is' $true (
+        $pathName.Params[0].masked -and -not $pathName.Params[0].settable -and $pathName.Params[0].displayUsable -and
+        $pathName.Params[1].masked -and -not $pathName.Params[1].settable -and -not $pathName.Params[1].displayUsable -and
+        -not $pathName.Params[2].masked -and $pathName.Params[2].settable)
+    # REAPER's own by ident: ':bypass', ':wet' or ':delta', with the parameter's own index in front or nothing. REAPER 7.82
+    # gives every parameter '<index>:<word or number>': the plugin's own its VST3 parameter ID, REAPER's three the words
+    $hostAt = { param($res) @($res.Params | Where-Object { $_.host } | ForEach-Object { $_.index }) -join ',' }
+    $asReaper = & $read (& $base @(@(for ($i = 0; $i -lt 611; $i++) { & $one $i "P$i" -Ident "${i}:$(97695900 + $i)" }) + @(
+                (& $one 611 'Bypass' '0.000000000' 'normal' '611:bypass'), (& $one 612 'Wet' '1.000000000' '100' '612:wet'), (& $one 613 'Delta' '0.000000000' 'normal' '613:delta'))))
+    & $add "listing: an ident '<index>:bypass', '<index>:wet' or '<index>:delta' with the parameter's own index is REAPER's own, not settable ('612:wet' of 614 parameters, as REAPER 7.82 gives it; host at $(& $hostAt $asReaper))" $true (
+        -not $asReaper.Problem -and $asReaper.Params.Count -eq 614 -and $asReaper.Params[612].ident -ceq '612:wet' -and $asReaper.Params[611].host -and $asReaper.Params[612].host -and
+        $asReaper.Params[613].host -and -not $asReaper.Params[612].settable -and -not $asReaper.Params[613].settable -and ($asReaper.HostBy -join ',') -ceq 'ident')
+    $hostIdent = & $read (& $base @((& $one 0 'Gain'), (& $one 1 'Wet' '1.000000000' '100.0' ':wet')))
+    & $add "listing: an ident ':wet' with nothing in front is REAPER's own, not settable ($($hostIdent.HostBy -join ','))" $true (
+        $hostIdent.Params[1].host -and -not $hostIdent.Params[1].settable -and -not $hostIdent.Params[0].host -and ($hostIdent.HostBy -join ',') -ceq 'ident')
+    $otherIndex = & $read (& $base @((& $one 0 'Gain' -Ident '0:1000'), (& $one 1 'Bypass' -Ident '11:bypass'), (& $one 2 'Wet' -Ident '5:wet'), (& $one 3 'Delta' -Ident '2:delta')))
+    & $add "listing: an ident of REAPER's words with another index than the parameter's own is not REAPER's own, nor are the last three by their names ('11:bypass' at 1, '5:wet' at 2, '2:delta' at 3; host at $(& $hostAt $otherIndex))" $true (
+        -not $otherIndex.Problem -and (& $hostAt $otherIndex) -ceq '' -and @($otherIndex.HostBy).Count -eq 0 -and @($otherIndex.Params | Where-Object { $_.settable }).Count -eq 4)
+    & $add "listing: a plugin's own ident '<index>:<number>' (its VST3 parameter ID) is not REAPER's own, at its own index too ('15:97695915'; host at $(& $hostAt $asReaper))" $true (
+        -not $asReaper.Problem -and @($asReaper.Params | Where-Object { $_.index -lt 611 -and $_.host }).Count -eq 0 -and $asReaper.Params[15].ident -ceq '15:97695915' -and $asReaper.Params[15].settable)
+    $otherForm = & $read (& $base @((& $one 0 'Gain' -Ident '0:gain'), (& $one 1 'Wet' -Ident '1:Wet'), (& $one 2 'Delta' -Ident ':DELTA'), (& $one 3 'Wet 2' -Ident '3:wetx'), (& $one 4 'Mix' -Ident 'wet'), (& $one 5 'Wet 3' -Ident "5:wet`n")))
+    & $add "listing: an ident with another word, REAPER's word in another case, more after it (a line break too) or no colon is not REAPER's own ('0:gain', '1:Wet', ':DELTA', '3:wetx', 'wet', '5:wet' and a line break; host at $(& $hostAt $otherForm))" $true (
+        -not $otherForm.Problem -and (& $hostAt $otherForm) -ceq '' -and @($otherForm.HostBy).Count -eq 0)
+    $noIdent = & $read (& $base @((& $one 0 'Gain' -Ident $null), (& $one 1 'Bypass' -Ident $null), (& $one 2 'Wet' -Ident $null), (& $one 3 'Delta' -Ident $null)))
+    $notLast = & $read (& $base @((& $one 0 'Bypass' -Ident $null), (& $one 1 'Wet' -Ident $null), (& $one 2 'Delta' -Ident $null), (& $one 3 'Gain' -Ident $null)))
+    & $add "listing: without idents the last three named Bypass, Wet and Delta are REAPER's own; the same names elsewhere are not ($($noIdent.HostBy -join ','))" $true (
+        @($noIdent.Params | Where-Object { $_.host }).Count -eq 3 -and -not $noIdent.Params[0].host -and $noIdent.Params[0].settable -and ($noIdent.HostBy -join ',') -ceq 'names' -and
+        @($notLast.Params | Where-Object { $_.host }).Count -eq 0 -and $null -eq $noIdent.Params[0].ident)
+    $dispLong = & $read (& $base @((& $one 0 'Gain' '0.5' ('d' * 129)), (& $one 1 'Mode' '0.5' ('d' * 128))))
+    $dispInexact = & $mut { param($r) $r.fx1_l2_dexact = 'false' }
+    & $add 'listing: a display text is usable when it is exact and at most 128 characters long' $true (
+        -not $dispLong.Params[0].displayUsable -and $dispLong.Params[1].displayUsable -and -not $dispInexact.Params[2].displayUsable -and $dispInexact.Params[2].settable -and $ok.Params[2].displayUsable)
+    # Sweeps: a fresh instance per name, proven to be the plugin that was learned
+    $sw = @{ Names = @('Gain', 'Volume'); Values = @(0.0, 1.0) }
+    $sweepRep = {
+        $r = & $three
+        foreach ($kv in @{ fx1_s1_idx = '0'; fx1_s1_name = 'VST3: Fixture Gain (Fixture Audio)'; fx1_s1_ident = "$bin<1234567890{$cid"; fx1_s1_index = '0'
+                fx1_s1_v1 = '0.000000000'; fx1_s1_v1_display = '0.00'; fx1_s1_v1_dexact = 'true'; fx1_s1_v2 = '1.000000000'; fx1_s1_v2_display = '1.00'; fx1_s1_v2_dexact = 'true'
+                fx1_s2_idx = '0'; fx1_s2_name = 'VST3: Fixture Gain (Fixture Audio)'; fx1_s2_ident = "$bin<1234567890{$cid"; fx1_s2_index = 'missing' }.GetEnumerator()) { $r[$kv.Key] = $kv.Value }
+        $r
+    }
+    $swOk = & $read (& $sweepRep) $sw
+    & $add "listing: a sweep gives every value asked, read back and shown; a name the plugin does not have is not found ($($swOk.NotFound -join ','))" $false (
+        -not $swOk.Problem -and $swOk.Sweeps.Count -eq 1 -and $swOk.Sweeps[0].name -ceq 'Gain' -and $swOk.Sweeps[0].index -eq 0 -and $swOk.Sweeps[0]['values'].Count -eq 2 -and
+        $swOk.Sweeps[0]['values'][1].normalized -eq 1 -and $swOk.Sweeps[0]['values'][1].readNormalized -eq 1 -and $swOk.Sweeps[0]['values'][1].display -ceq '1.00' -and $swOk.Sweeps[0]['values'][0].displayUsable -and
+        ($swOk.NotFound -join ',') -ceq 'Volume')
+    $swMut = { param([scriptblock]$Edit) $r = & $sweepRep; & $Edit $r; & $read $r $sw }
+    & $add 'listing: an instance to sweep that was not added is a problem of the whole listing' $true (& $whole (& $swMut { param($r) $r.fx1_s1_idx = '-1' }) "the instance to sweep 'Gain' could not be added (index '-1')")
+    $sharedSweepWhy = "the instance to sweep 'Gain': REAPER shows the name 'VST3: Fixture Gain (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    & $add 'listing: an instance to sweep the driver did not add because REAPER shows its name for another installed effect too (shared) is a problem of the whole listing, saying so, whatever else is reported of it' $true (
+        (& $whole (& $swMut { param($r) $r.fx1_s1_shared = '1'; $r.fx1_s1_idx = '-1' }) $sharedSweepWhy) -and (& $whole (& $swMut { param($r) $r.fx1_s1_shared = '1' }) $sharedSweepWhy))
+    & $add 'listing: a swept value that was not read back, or read back outside 0..1, is a problem of the whole listing' $true (
+        (& $whole (& $swMut { param($r) $r.Remove('fx1_s1_v2') }) "*'Gain': value 2 was not read back") -and (& $whole (& $swMut { param($r) $r.Remove('fx1_s1_v1_display') }) '*value 1 was not read back') -and
+        (& $whole (& $swMut { param($r) $r.fx1_s1_v2 = '1.500000000' }) "*'Gain': value 2 was not read back") -and (& $whole (& $swMut { param($r) $r.fx1_s1_v1 = '-0.500000000' }) "*'Gain': value 1 was not read back"))
+    & $add 'listing: an instance to sweep that reports no parameter index for a name is a problem of the whole listing' $true (
+        & $whole (& $swMut { param($r) $r.Remove('fx1_s1_index') }) "the instance to sweep 'Gain' has no parameter index")
+    $swShown = & $swMut { param($r) $r.fx1_s1_v1_display = 'at //server/x'; $r.fx1_s1_v2_dexact = 'false' }
+    $swLong = & $swMut { param($r) $r.fx1_s1_v1_display = ('d' * 129); $r.fx1_s1_v2_display = ('d' * 128) }
+    $usable = { param($res) try { @($res.Sweeps[0]['values'] | ForEach-Object { [string]$_.displayUsable }) -join ',' } catch { 'no sweep' } }
+    & $add "listing: a swept display text is usable only when it is exact, at most 128 characters long and has no path in it ($(& $usable $swShown); $(& $usable $swLong); $(& $usable $swOk))" $true (
+        -not $swShown.Problem -and -not $swLong.Problem -and (& $usable $swShown) -ceq 'False,False' -and (& $usable $swLong) -ceq 'False,True' -and (& $usable $swOk) -ceq 'True,True')
+    & $add 'listing: an instance to sweep with another name is not the plugin that was learned: a problem of the whole listing' $true (& $whole (& $swMut { param($r) $r.fx1_s1_name = 'VST3: Fixture Gain Pro (Fixture Audio)' }) "*'Gain' was added as 'VST3: Fixture Gain Pro*")
+    & $add 'listing: an instance to sweep loaded from another binary, or of another class, is not the plugin that was learned' $true (
+        (& $whole (& $swMut { param($r) $r.fx1_s1_ident = "S:\VST3\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3<1234567890{$cid" }) '*is not the plugin that was learned*') -and
+        (& $whole (& $swMut { param($r) $r.fx1_s1_ident = "$bin<1234567890{FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" }) '*is not the plugin that was learned*') -and
+        (& $whole (& $swMut { param($r) $r.fx1_s2_ident = 'x.dll' }) "the instance to sweep 'Volume' is not the plugin*"))
+    $jsRow = [pscustomobject]@{ Ident = 'reaper-harness/harness-pdc-delay.jsfx' }
+    $jsRep = { param([string]$Ident) $r = & $three; foreach ($kv in @{ fx1_s1_idx = '0'; fx1_s1_name = 'VST3: Fixture Gain (Fixture Audio)'; fx1_s1_ident = $Ident; fx1_s1_index = 'missing' }.GetEnumerator()) { $r[$kv.Key] = $kv.Value }; $r }
+    & $add 'listing: a JSFX instance to sweep is proven by its path under Effects' $true (
+        -not (Read-HarnessParamListing -Report (& $jsRep $jsRow.Ident) -Key 'fx1_' -Sweep @{ Names = @('x'); Values = @(0.5) } -Jsfx $jsRow).Problem -and
+        (Read-HarnessParamListing -Report (& $jsRep 'other/harness-pdc-delay.jsfx') -Key 'fx1_' -Sweep @{ Names = @('x'); Values = @(0.5) } -Jsfx $jsRow).Problem -clike '*not the plugin that was learned*')
+
+    # The row and the listing of the result (Get-HarnessParamListing), from a context as a learn launch leaves it
+    $vstRow = [pscustomobject]@{ Id = 'gain'; Bundle = 'Fixture Gain.vst3'; Binary = $bin; Sha256 = ('ab' * 32); Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid; Version = '1.0.0' } }
+    $jsfxRow = [pscustomobject]@{ Id = 'delay'; Jsfx = 'harness-pdc-delay'; Name = 'JS: reaper-harness PDC delay'; Ident = $jsRow.Ident; Sha256 = ('cd' * 32) }
+    $block = @('<VST "VST3: Fixture Gain (Fixture Audio)" "Fixture Gain.vst3" 0 "" 1234567890{5A1B2C3D4E5F60718293A4B5C6D7E8F9} ""', 'FAKESTATE QUlFRA==', '>')
+    $ctxOf = {
+        param([hashtable]$ListingTable, [hashtable]$BlockTable = @{ 'gain|' = $block })
+        @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ gain = $null; bus = $null; delay = $null } }; Installed = @{ gain = $vstRow }; Jsfx = @{ delay = $jsfxRow }
+            Listing = $ListingTable; Blocks = $BlockTable; LearnReads = @{ 'gain|' = [pscustomobject]@{ Pdc = '32' } } }
+    }
+    $request = @{ Kind = 'params'; Plugins = $null; Params = $null; Values = $null }
+    $jsOk = Read-HarnessParamListing -Report (& $base @((& $one 0 'Delay (samples)'))) -Key 'fx1_' -Jsfx $jsRow
+    $both = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $ok; 'delay|' = $jsOk }) -Request $request
+    $g = $both.Listing['plugins'][0]; $d = $both.Listing['plugins'][1]
+    & $add "listing row: every plugin of the round listed cleanly is PASS; plugins that were not installed are not in it ($($both.Detail))" $false (
+        $both.Status -ceq 'PASS' -and $both.Listing['plugins'].Count -eq 2 -and $g['id'] -ceq 'gain' -and $d['id'] -ceq 'delay' -and $both.Facts.listed -eq 2 -and $both.Facts.params -eq 4 -and
+        $both.Detail -ceq '2 plugins listed, 4 parameters' -and $both.Lines[0] -ceq 'gain: 3 parameters (0 of them REAPER''s own, 2 settable), 1 name used more than once')
+    & $add 'listing row: a plugin is named by its bundle and hash, its class from moduleinfo.json, its learned block by the hash a kept render records, its latency as learn read it' $false (
+        $g['bundle'] -ceq 'Fixture Gain.vst3' -and $g['sha256'] -ceq 'abababababab' -and $g['class']['cid'] -ceq $cid -and $g['classFrom'] -ceq 'moduleinfo' -and $g['version'] -ceq '1.0.0' -and
+        $g['blockSha256'] -ceq (Get-HarnessBlockTextSha $block) -and $g['blockSha256'] -cmatch '^[0-9a-f]{64}$' -and $g['pdc'] -eq 32 -and $g['paramCount'] -eq 3 -and $g['listed'] -and $null -eq $g['why'] -and
+        $null -eq $d['bundle'] -and $d['jsfx'] -ceq 'harness-pdc-delay' -and $null -eq $d['class'] -and $null -eq $d['classFrom'] -and $null -eq $d['blockSha256'])
+    & $add 'listing row: the block hash is the SHA-256 of the block as a project holds it (indented, line feeds), the one a kept render manifest has' $false (
+        (Get-HarnessBlockTextSha $block) -ceq [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes(-join @($block | ForEach-Object { "      $_`n" })))).ToLowerInvariant())
+    $missingOne = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $ok }) -Request $request
+    & $add 'listing row: a plugin its learn entry did not pass for is INCOMPLETE, not listed, pointing at the learn row' $true (
+        $missingOne.Status -ceq 'INCOMPLETE' -and -not $missingOne.Listing['plugins'][1]['listed'] -and $missingOne.Listing['plugins'][1]['why'] -ceq 'not listed: its learn entry did not pass (see the learn row)' -and
+        $missingOne.Listing['plugins'][1]['params'].Count -eq 0 -and $missingOne.Listing['plugins'][0]['listed'])
+    $probRow = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = (& $mut { param($r) $r.fx1_lcount_end = '9' }); 'delay|' = $jsOk }) -Request $request
+    & $add 'listing row: a listing with a problem is INCOMPLETE, not listed, its why says the problem; no block hash or latency for it' $true (
+        $probRow.Status -ceq 'INCOMPLETE' -and -not $probRow.Listing['plugins'][0]['listed'] -and $probRow.Listing['plugins'][0]['why'] -clike 'not listed: the parameter count changed*' -and
+        $null -eq $probRow.Listing['plugins'][0]['blockSha256'] -and $null -eq $probRow.Listing['plugins'][0]['pdc'] -and $probRow.Detail -clike 'gain: not listed: *')
+    $uncleanRow = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $noDisplay.Res; 'delay|' = $jsOk }) -Request $request
+    & $add 'listing row: parameters not read cleanly make it INCOMPLETE; every parameter that was read is written all the same' $true (
+        $uncleanRow.Status -ceq 'INCOMPLETE' -and $uncleanRow.Listing['plugins'][0]['listed'] -and $uncleanRow.Listing['plugins'][0]['params'].Count -eq 3 -and
+        $uncleanRow.Listing['plugins'][0]['why'] -ceq '1 parameter could not be read cleanly')
+    $swRequest = @{ Kind = 'params'; Plugins = @('gain'); Params = $sw.Names; Values = $sw['Values'] }
+    $notFoundRow = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $swOk; 'delay|' = $jsOk }) -Request $swRequest
+    & $add "listing row: a swept name the plugin does not have is a FAIL naming it ($($notFoundRow.Detail))" $true (
+        $notFoundRow.Status -ceq 'FAIL' -and $notFoundRow.Detail -ceq "gain: no parameter named 'Volume' in gain" -and ($notFoundRow.Facts.notFound -join ',') -ceq 'Volume' -and
+        ($notFoundRow.Listing['values'] -join ',') -ceq '0,1' -and $notFoundRow.Listing['plugins'][0]['status'] -ceq 'FAIL' -and $notFoundRow.Listing['plugins'][0]['sweeps'].Count -eq 1)
+    & $add "listing row: the line of a plugin says how many parameters were swept, at how many values ($($notFoundRow.Lines[0]))" $false (
+        $notFoundRow.Lines[0] -ceq 'gain: 3 parameters (0 of them REAPER''s own, 2 settable), 1 name used more than once, 1 swept at 2 values')
+    $notRead = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $ok; 'delay|' = $jsOk }) -Request $request -NotRead 'not listed: the round stopped'
+    & $add 'listing row: before anything is read every plugin is not listed, for that reason' $true (
+        $notRead.Status -ceq 'INCOMPLETE' -and @($notRead.Listing['plugins'] | Where-Object { $_['listed'] -or $_['why'] -cne 'not listed: the round stopped' }).Count -eq 0 -and $null -eq $notRead.Listing['values'])
+    $maskedRow = Get-HarnessParamListing -Ctx (& $ctxOf @{ 'gain|' = $pathName; 'delay|' = $jsOk }) -Request $request
+    & $add 'listing row: the listing of the result is masked: no path of a parameter name or display reaches it' $true (
+        $maskedRow.Listing['plugins'][0]['params'][0]['name'] -ceq 'Out <path>' -and (ConvertTo-HarnessJsonText -Value $maskedRow.Listing) -cnotmatch 'mixes|//server')
+    $nothing = Get-HarnessParamListing -Ctx @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ x = $null } }; Installed = @{}; Jsfx = @{}; Listing = @{}; Blocks = @{}; LearnReads = @{} } -Request $request
+    & $add 'listing row: nothing to list is INCOMPLETE, never PASS' $true ($nothing.Status -ceq 'INCOMPLETE' -and $nothing.Detail -ceq 'no plugin to list' -and $nothing.Listing['plugins'].Count -eq 0)
+    # A class from the configuration in a parameter listing
+    $cfgVst = [pscustomobject]@{ Id = 'gain'; Bundle = 'Fixture Gain.vst3'; Binary = $bin; Sha256 = ('ab' * 32); Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid; Version = $null; From = 'config' } }
+    $cfgCtx = & $ctxOf @{ 'gain|' = $ok; 'delay|' = $jsOk }
+    $cfgCtx.Installed = @{ gain = $cfgVst }
+    $cfgListed = Get-HarnessParamListing -Ctx $cfgCtx -Request $request
+    & $add 'listing row: a class from the configuration (no moduleinfo.json) is classFrom config, with no version' $true (
+        $cfgListed.Listing['plugins'][0]['classFrom'] -ceq 'config' -and $null -eq $cfgListed.Listing['plugins'][0]['version'] -and $cfgListed.Listing['plugins'][0]['class']['cid'] -ceq $cid)
+
+    # ---- the class listing (run.ps1 -List classes): what the driver's classes step reported ----
+    $privBin = 'P:\cfg\plugins\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3'
+    $fileBin = 'P:\cfg\plugins\Comp (x64).vst3'
+    $compCid = '3E7A1C5B9D2F4860A1B3C5D7E9F10243'
+    $clsInstalled = @{
+        gain = [pscustomobject]@{ Id = 'gain'; Bundle = 'Fixture Gain.vst3'; Layout = 'bundle'; Binary = $privBin; BinaryLeaf = 'Fixture Gain.vst3'; Sha256 = ('ab' * 32); Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid; Version = '1.0.0'; From = 'moduleinfo' } }
+        comp = [pscustomobject]@{ Id = 'comp'; Bundle = 'Comp (x64).vst3'; Layout = 'file'; Binary = $fileBin; BinaryLeaf = 'Comp (x64).vst3'; Sha256 = ('cd' * 32); Info = $null }
+    }
+    $sameText = { param($a, $b) [string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase) }
+    $clsReport = {
+        @{
+            classes = '3'
+            c1_name = 'VST3: Fixture Gain (Fixture Audio)'; c1_ident = $privBin; c1_idx = '0'; c1_fxname = 'VST3: Fixture Gain (Fixture Audio)'; c1_fxident = "$privBin<1234567890{$cid"; c1_nparams = '3'
+            c2_name = 'VST3: Stale One (Old Vendor)'; c2_ident = 'P:\cfg\plugins\Stale One.vst3'; c2_idx = '0'; c2_fxname = 'VST3: Stale One (Old Vendor)'; c2_fxident = 'P:\cfg\plugins\Stale One.vst3<1{0123456789ABCDEF0123456789ABCDEF'; c2_nparams = '2'
+            c3_name = 'VST3: Comp (Wide) (Other Audio)'; c3_ident = $fileBin.ToLowerInvariant(); c3_idx = '0'; c3_fxname = 'VST3: Comp (Wide) (Other Audio)'; c3_fxident = "$fileBin<1357924680{$compCid"; c3_nparams = '21'
+        }
+    }
+    $clsCtx = @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ gain = $null; comp = $null; delay = $null } }; Installed = $clsInstalled }
+    $seenBoth = @{ 'Fixture Gain.vst3' = @($privBin); 'Comp (x64).vst3' = @($fileBin) }
+    $readCls = { param([scriptblock]$Edit = { param($r) }) $rep = & $clsReport; & $Edit $rep; Read-HarnessClassListing -Report $rep -Installed $clsInstalled -SameFile $sameText }
+    $listCls = { param($Reported, [hashtable]$SeenModules = $seenBoth, [string]$NotReadWhy = '', [string]$LaunchWhy = '') Get-HarnessClassListing -Ctx $clsCtx -FromDriver $Reported -Seen $SeenModules -NotRead $NotReadWhy -LaunchWhy $LaunchWhy -SameFile $sameText }
+    $clsOk = & $listCls (& $readCls)
+    $clsOf = { param($ListedRes, [string]$PluginId) @($ListedRes.Listing['plugins'] | Where-Object { $_['id'] -ceq $PluginId })[0] }
+    $holds = { param([scriptblock]$Condition) try { [bool](& $Condition) } catch { $false } }
+    $clsJson = ConvertTo-HarnessJsonText -Value $clsOk.Listing
+    & $add "class listing: each private entry is matched to its plugin by its file; selected marks the class the configuration uses (null when it names none); an entry of no configured plugin is dropped ($($clsOk.Detail))" $true (& $holds {
+        $clsOk.Status -ceq 'PASS' -and $clsOk.Listing['kind'] -ceq 'classes' -and (@($clsOk.Listing['plugins'] | ForEach-Object { "$($_['id'])/$($_['layout'])/$($_['status'])" }) -join ',') -ceq 'gain/bundle/PASS,comp/file/PASS' -and
+        (& $clsOf $clsOk 'gain')['classes'].Count -eq 1 -and (& $clsOf $clsOk 'gain')['classes'][0]['selected'] -eq $true -and (& $clsOf $clsOk 'gain')['classes'][0]['cid'] -ceq $cid -and
+        (& $clsOf $clsOk 'gain')['classes'][0]['params'] -eq 3 -and (& $clsOf $clsOk 'gain')['sha256'] -ceq 'abababababab' -and (& $clsOf $clsOk 'gain')['bundle'] -ceq 'Fixture Gain.vst3' -and
+        $null -eq (& $clsOf $clsOk 'comp')['classes'][0]['selected'] -and $clsJson -cnotmatch 'Stale|Old Vendor' -and $clsOk.Detail -ceq '2 plugins listed, 2 classes' -and $clsOk.Facts.classes -eq 2 })
+    $compClass = try { (& $clsOf $clsOk 'comp')['classes'][0] } catch { @{} }
+    & $add "class listing: the name REAPER shows is split at its last ' (' into name and vendor ($($compClass['name']) / $($compClass['vendor']))" $false (
+        $compClass['reaperName'] -ceq 'VST3: Comp (Wide) (Other Audio)' -and $compClass['name'] -ceq 'Comp (Wide)' -and $compClass['vendor'] -ceq 'Other Audio' -and $compClass['cid'] -ceq $compCid -and $compClass['params'] -eq 21)
+    & $add "class listing: a line per class to copy into the configuration ($($clsOk.Lines -join ' | '))" $false (
+        ($clsOk.Lines -join '|') -ceq ('gain: "class": {"name":"Fixture Gain","vendor":"Fixture Audio","cid":"' + $cid + '"}, 3 parameters, the class this configuration uses|comp: "class": {"name":"Comp (Wide)","vendor":"Other Audio","cid":"' + $compCid + '"}, 21 parameters'))
+    $otherCid = '00FF00FF00FF00FF00FF00FF00FF00FF'
+    $twoGain = & $listCls (& $readCls { param($r) $r.classes = '4'; $r.c4_name = 'VST3: Fixture Gain Mono (Fixture Audio)'; $r.c4_ident = $privBin; $r.c4_idx = '0'; $r.c4_fxname = $r.c4_name; $r.c4_fxident = "$privBin<1234567891{$otherCid"; $r.c4_nparams = '2' })
+    $twoGainClasses = try { @((& $clsOf $twoGain 'gain')['classes']) } catch { @() }
+    & $add "class listing: of two classes of a plugin whose class is known, selected is true for that one and false for the other, whose line has no mark ($(try { $twoGain.Lines -join ' | ' } catch { 'none' }))" $true (& $holds {
+        $twoGainClasses.Count -eq 2 -and $twoGainClasses[0]['selected'] -eq $true -and $twoGainClasses[1]['selected'] -is [bool] -and -not $twoGainClasses[1]['selected'] -and $twoGainClasses[1]['cid'] -ceq $otherCid -and
+        $twoGain.Lines[1] -ceq ('gain: "class": {"name":"Fixture Gain Mono","vendor":"Fixture Audio","cid":"' + $otherCid + '"}, 2 parameters') -and $twoGain.Status -ceq 'PASS' -and @($twoGain.Lines -clike '*none of these*').Count -eq 0 })
+    $noneSel = & $listCls (& $readCls { param($r) $r.c1_fxident = "$privBin<1234567890{$otherCid" })
+    & $add "class listing: when none of the classes listed for a plugin is the one the configuration uses, a line says so, and the listing stays PASS ($(try { $noneSel.Lines -join ' | ' } catch { 'none' }))" $true (& $holds {
+        ($noneSel.Lines -join '|') -clike "gain: *, 3 parameters|gain: none of these is the class this configuration uses (cid $cid)|comp: *" -and (& $clsOf $noneSel 'gain')['classes'][0]['selected'] -eq $false -and $noneSel.Status -ceq 'PASS' })
+    $synth = & $listCls (& $readCls { param($r) $r.c3_name = 'VST3i: Comp Synth (Other Audio)'; $r.c3_fxname = $r.c3_name })
+    $synthClass = try { (& $clsOf $synth 'comp')['classes'][0] } catch { @{} }
+    & $add "class listing: under another prefix (VST3i: for an instrument) name and vendor are null and the line says it cannot be configured ($(try { $synth.Lines[1] } catch { 'none' }))" $true (& $holds {
+        $synthClass.Count -and $null -eq $synthClass['name'] -and $null -eq $synthClass['vendor'] -and $synthClass['reaperName'] -ceq 'VST3i: Comp Synth (Other Audio)' -and
+        $synth.Lines[1] -ceq "comp: REAPER shows it as 'VST3i: Comp Synth (Other Audio)', which is not a VST3 effect: it cannot be configured (21 parameters)" })
+    $unlisted = & $listCls (& $readCls { param($r) $r.classes = '2' })
+    & $add 'class listing: a configured plugin REAPER did not list is INCOMPLETE, saying so (REAPER may leave a plugin out)' $true (& $holds {
+        $unlisted.Status -ceq 'INCOMPLETE' -and (& $clsOf $unlisted 'comp')['status'] -ceq 'INCOMPLETE' -and (& $clsOf $unlisted 'comp')['why'] -ceq 'REAPER listed no class of it' -and
+        (& $clsOf $unlisted 'gain')['status'] -ceq 'PASS' -and $unlisted.Detail -ceq 'comp: REAPER listed no class of it' })
+    $classWhy = { param([scriptblock]$Edit) $res = & $listCls (& $readCls $Edit); "$($res.Status)/$((& $clsOf $res 'comp')['classes'].Count)/$((& $clsOf $res 'comp')['why'])" }
+    & $add 'class listing: a class whose fx_ident names another file than the private copy is not listed: INCOMPLETE, saying why' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_fxident = "S:\VST3\Comp (x64).vst3<1357924680{$compCid" }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' was added from another file than the private copy (fx_ident)" -and
+        (& $classWhy { param($r) $r.c3_fxident = 'x.dll' }) -clike 'INCOMPLETE/0/*added from another file*' })
+    & $add 'class listing: a class that could not be added, was added as something else or has no parameter count is not listed: INCOMPLETE' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_idx = '-1' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' could not be added by its name (index '-1')" -and
+        (& $classWhy { param($r) $r.c3_fxname = 'VST3: Comp (Other Audio)' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' was added as 'VST3: Comp (Other Audio)' (another plugin matched the name)" -and
+        (& $classWhy { param($r) $r.Remove('c3_nparams') }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' has no parameter count" })
+    $sharedWhy = "INCOMPLETE/0/REAPER shows the name 'VST3: Comp (Wide) (Other Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    & $add 'class listing: a class whose name REAPER shows for another installed effect too (shared) is not listed, even in a report that has it added: INCOMPLETE, saying why' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_shared = '1'; foreach ($k in 'idx', 'fxname', 'fxident', 'nparams') { $r.Remove("c3_$k") } }) -ceq $sharedWhy -and (& $classWhy { param($r) $r.c3_shared = '1' }) -ceq $sharedWhy })
+    $foreignSeen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin); 'Comp (x64).vst3' = @('S:\VST3\Comp (x64).vst3') }
+    $unseen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin) }
+    & $add 'class listing: the private copy must be proven by the module list: a module of that name from elsewhere, or none seen, is INCOMPLETE' $true (& $holds {
+        (& $clsOf $foreignSeen 'comp')['why'] -ceq 'a module named Comp (x64).vst3 was loaded from outside the private plugins directory' -and $foreignSeen.Status -ceq 'INCOMPLETE' -and
+        (& $clsOf $unseen 'comp')['why'] -ceq 'the module list never showed Comp (x64).vst3 loaded, so the private copy is not proven' -and (& $clsOf $unseen 'gain')['status'] -ceq 'PASS' })
+    $capped = & $listCls (& $readCls { param($r) $r.classes_capped = '1' })
+    & $add 'class listing: more private entries than the step reads makes every plugin INCOMPLETE; so does a count that is not a whole number up to 256' $true (
+        @($capped.Listing['plugins'] | Where-Object { $_['status'] -cne 'INCOMPLETE' -or $_['why'] -cne 'not listed: more than 256 entries of REAPER''s list are of the plugins listed' }).Count -eq 0 -and
+        (& $listCls (& $readCls { param($r) $r.classes = '257' })).Detail -clike "gain: not listed: the class count '257' is not a whole number from 0 to 256*" -and
+        (& $listCls (& $readCls { param($r) $r.Remove('classes') })).Status -ceq 'INCOMPLETE')
+    $notReadCls = & $listCls $null $seenBoth 'not listed: the round stopped'
+    $failedCls = & $listCls $null $seenBoth '' 'timed out after 30 s'
+    & $add 'class listing: before anything is read, or when the launch failed, every plugin is INCOMPLETE with no class, saying why' $true (& $holds {
+        @($notReadCls.Listing['plugins'] | Where-Object { $_['why'] -cne 'not listed: the round stopped' -or $_['classes'].Count }).Count -eq 0 -and $notReadCls.Listing['plugins'].Count -eq 2 -and
+        (& $clsOf $failedCls 'gain')['why'] -ceq 'the listing launch failed: timed out after 30 s' -and $failedCls.Status -ceq 'INCOMPLETE' })
+    $noneCls = Get-HarnessClassListing -Ctx @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ delay = $null } }; Installed = @{} } -FromDriver $null
+    & $add 'class listing: nothing to list is INCOMPLETE, never PASS' $true ($noneCls.Status -ceq 'INCOMPLETE' -and $noneCls.Detail -ceq 'no plugin to list')
+    $pathCls = & $listCls (& $readCls { param($r) $r.c3_name = 'VST3: Comp D:\mixes\x (Other Audio)'; $r.c3_fxname = $r.c3_name })
+    & $add 'class listing: the listing of the result is masked: no path in a name REAPER shows reaches it' $true (& $holds {
+        (ConvertTo-HarnessJsonText -Value $pathCls.Listing) -cnotmatch 'mixes' -and (& $clsOf $pathCls 'comp')['classes'][0]['reaperName'] -clike '*<path>*' })
+    # The driver's classes step (FakeReaper stands in for it end to end; what only REAPER can run is pinned by its text)
+    $classStep = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua')), '(?s)\nfunction steps\.classes\(\)\r?\n.*?\r?\nend\r?\n').Value
+    $filterAt = $classStep.IndexOf('if type(ident) == "string" and listed[norm(ident)] then')
+    & $add 'driver: the classes step keeps only entries whose file is the private binary of a plugin being listed (job.binaries, the whole path, slashes made backslashes, case aside), not every entry of the private plugins directory' $true (
+        $filterAt -gt 0 -and $classStep.Contains('local function norm(path) return (path:gsub("/", "\\")):lower() end') -and
+        $classStep -cmatch 'local listed = \{\}\r?\n    for _, path in ipairs\(job\.binaries\) do listed\[norm\(path\)\] = true end\r?\n' -and $classStep -cnotmatch 'privateDir|:sub\(|:find\(|:match\(')
+    $putsBefore = @([regex]::Matches($classStep.Substring(0, [Math]::Max($filterAt, 0)), '\bput\(|TrackFX_|InsertTrack')).Count
+    & $add 'driver: the classes step adds nothing and writes nothing about an entry before that filter, not even a count; the count it writes is of kept entries' $true (
+        $filterAt -gt 0 -and $putsBefore -eq 0 -and $classStep -cmatch '\n    put\("classes", kept\)\r?\nend' -and @([regex]::Matches($classStep, '\bi\b')).Count -eq 4)
+    & $add 'driver: the classes step goes through EnumInstalledFX until its first value is false' $true ($classStep -cmatch 'while true do\r?\n\s+local ok, name, ident = reaper\.EnumInstalledFX\(i\)\r?\n\s+if not ok then break end\r?\n\s+i = i \+ 1')
+    & $add 'driver: the classes step reads at most job.max entries, and says so when there are more' $true (
+        $classStep -cmatch 'if kept == job\.max then\r?\n\s+put\("classes_capped", 1\)\r?\n\s+break\r?\n\s+end\r?\n\s+kept = kept \+ 1' -and $classStep.IndexOf('kept == job.max') -gt $filterAt)
+    & $add 'driver: the classes step adds each entry by its name on a track of its own, reads it, then deletes the FX and the track' $true (
+        $classStep -cmatch '(?s)InsertTrackAtIndex.*TrackFX_AddByName\(track, name, false, -1\).*put\(q \.\. "fxname", fxName\).*put\(q \.\. "fxident", named\(track, idx, "fx_ident"\)\).*put\(q \.\. "nparams", reaper\.TrackFX_GetNumParams\(track, idx\)\).*wait\(0\.5\)\r?\n\s+reaper\.TrackFX_Delete\(track, idx\)\r?\n\s+end\r?\n\s+reaper\.DeleteTrack\(track\)')
+    # One counting pass in the file, which every step that adds a plugin under test by name calls once before its first add
+    $driverText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua'))
+    $countFn = [regex]::Match($driverText, '(?s)\nlocal function countNames\(\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: one helper counts how often REAPER shows each name (case aside), through EnumInstalledFX until its first value is false, in memory only: it writes, adds and inserts nothing; the only other EnumInstalledFX is the classes step''s selection' $true (
+        $countFn -cmatch '\A\nlocal function countNames\(\)\r?\n    local shown = \{\}\r?\n    local j = 0\r?\n    while true do\r?\n        local ok, name = reaper\.EnumInstalledFX\(j\)\r?\n        if not ok then break end\r?\n        j = j \+ 1\r?\n        if type\(name\) == "string" then shown\[name:lower\(\)\] = \(shown\[name:lower\(\)\] or 0\) \+ 1 end\r?\n    end\r?\n    return shown\r?\nend\r?\n\z' -and
+        $countFn -cnotmatch '\bput\(|TrackFX_|InsertTrack|\bio\.|\bos\.' -and @([regex]::Matches($driverText, 'reaper\.EnumInstalledFX\(')).Count -eq 2 -and @([regex]::Matches($classStep, 'EnumInstalledFX\(i\)')).Count -eq 1)
+    & $add 'driver: the rule: a name counted more than once is not added, one not counted at all is (sharedName)' $true (
+        $driverText -cmatch '\nlocal function sharedName\(shown, name\) return \(shown\[name:lower\(\)\] or 0\) > 1 end\r?\n' -and @([regex]::Matches($driverText, 'function sharedName')).Count -eq 1)
+    & $add 'driver: the classes step takes its count from that helper, before the filter and its add' $true (
+        @([regex]::Matches($classStep, 'countNames\(\)')).Count -eq 1 -and $classStep -cmatch '\n    local shown = countNames\(\)\r?\n    local kept = 0\r?\n    local i = 0\r?\n    while true do\r?\n' -and
+        @([regex]::Matches($classStep, '\bshown\b')).Count -eq 2 -and @([regex]::Matches($classStep, '\bj\b')).Count -eq 0)
+    $stepOf = { param([string]$StepName) [regex]::Match($driverText, "(?s)\nfunction steps\.$StepName\(\)\r?\n.*?\r?\nend\r?\n").Value }
+    $learnText = & $stepOf 'learn'; $instText = & $stepOf 'instances'; $transText = & $stepOf 'transport'
+    $sweepText = [regex]::Match($driverText, '(?s)\nlocal function sweepParams\(key, e, shown\)\r?\n.*?\r?\nend\r?\n').Value
+    & $add 'driver: the learn step counts once, before its first add, and adds an entry by name only when its name is not shown for another effect too: else fx<n>_shared=1 and index -1; a preloaded entry is not added by name' $true (
+        @([regex]::Matches($learnText, 'countNames\(\)')).Count -eq 1 -and $learnText -cmatch '\n    local shown = countNames\(\)\r?\n    local added = \{\}\r?\n    for n, e in ipairs\(job\.fx\) do\r?\n' -and
+        @([regex]::Matches($learnText, 'TrackFX_AddByName')).Count -eq 1 -and
+        $learnText -cmatch 'if e\.preloaded then[^\n]*\r?\n            idx = \(reaper\.TrackFX_GetCount\(track\) == 1\) and 0 or -1\r?\n        elseif sharedName\(shown, e\.name\) then\r?\n            put\(key \.\. "shared", 1\)\r?\n            idx = -1\r?\n        else\r?\n            idx = reaper\.TrackFX_AddByName\(track, e\.name, false, -1\)\r?\n        end\r?\n')
+    & $add 'driver: a sweep takes the learn step''s count (no second pass) and adds nothing for a name shown for another effect too: s<s>_shared=1 and index -1 per name, before its only add' $true (
+        $learnText -cmatch 'pcall\(sweepParams, "fx" \.\. n \.\. "_", e, shown\)' -and $sweepText -cnotmatch 'countNames' -and @([regex]::Matches($sweepText, 'TrackFX_AddByName')).Count -eq 1 -and
+        $sweepText -cmatch '\A\nlocal function sweepParams\(key, e, shown\)\r?\n    if sharedName\(shown, e\.name\) then\r?\n        for s in ipairs\(e\.sweep\.names\) do put\(key \.\. "s" \.\. s \.\. "_shared", 1\); put\(key \.\. "s" \.\. s \.\. "_idx", -1\) end\r?\n        return\r?\n    end\r?\n')
+    & $add 'driver: the instances step counts once and stops with an error naming a name shown for another effect too before the first cycle and its marks, so it adds nothing' $true (
+        $instText -cmatch '\n    openAndWait\(job\.project\)\r?\n    local shown = countNames\(\)\r?\n    for _, name in ipairs\(job\.names\) do\r?\n        if sharedName\(shown, name\) then error\(name \.\. " is shown by REAPER for another installed effect too, so it was not added", 0\) end\r?\n    end\r?\n' -and
+        $instText.IndexOf('sharedName(') -lt $instText.IndexOf('touch(') -and $instText.IndexOf('sharedName(') -lt $instText.IndexOf('TrackFX_AddByName') -and @([regex]::Matches($instText, 'TrackFX_AddByName')).Count -eq 1)
+    & $add 'driver: the transport step''s adds (the tool''s own probe and feed JSFX, by their path) are the only adds the count does not guard, and every add of the file is one of those named here' $true (
+        $transText -cnotmatch 'countNames\(\)|sharedName\(' -and $transText -cmatch '-- The tool''s own JSFX, added by their path under the private Effects directory: no name count' -and @([regex]::Matches($transText, 'TrackFX_AddByName\((clock|tested), job\.(probe|feed), ')).Count -eq 3 -and
+        @([regex]::Matches($driverText, 'TrackFX_AddByName\(')).Count -eq 7 -and @([regex]::Matches($driverText, 'countNames\(\)')).Count -eq 4)
+    $sharedAt = $classStep.IndexOf('if type(name) ~= "string" or shown[name:lower()] ~= 1 then')
+    & $add 'driver: the classes step adds no kept entry whose name REAPER shows for another installed effect too: it writes c<k>_shared=1 and inserts no track; the only add is in the other branch' $true (
+        $sharedAt -gt $filterAt -and $sharedAt -lt $classStep.IndexOf('InsertTrackAtIndex') -and @([regex]::Matches($classStep, 'TrackFX_AddByName|InsertTrackAtIndex')).Count -eq 2 -and
+        $classStep -cmatch 'put\(q \.\. "ident", ident\)\r?\n            if type\(name\) ~= "string" or shown\[name:lower\(\)\] ~= 1 then\r?\n                put\(q \.\. "shared", 1\)\r?\n            else\r?\n                reaper\.InsertTrackAtIndex' -and
+        $classStep -cmatch '\n                reaper\.DeleteTrack\(track\)\r?\n            end\r?\n        end\r?\n    end\r?\n    put\("classes", kept\)')
+    $cases
+}
+
+# ---------------------------------------------------------------- source files
+function Get-SourceCases([string]$Tmp) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $dir = Join-Path $Tmp 'sources-config'
+    $audio = Join-Path $dir 'audio'
+    $null = New-Item -ItemType Directory -Force -Path $audio
+    $wav = {
+        param([string]$WavName, [int]$WavRate, [int]$WavChannels, [string]$WavFormat, [long]$WavFrames)
+        $samples = [double[]]::new($WavFrames * $WavChannels)
+        for ($i = 0; $i -lt [Math]::Min($samples.Length, 4000); $i++) { $samples[$i] = (($i % 7) - 3) / 8.0 }
+        [HarnessWav]::Write((Join-Path $audio $WavName), $WavRate, $WavChannels, $WavFormat, $false, $samples)
+    }
+    & $wav 'v16.wav' 44100 1 'pcm16' 1000; & $wav 'v24.wav' 48000 2 'pcm24' 1200; & $wav 'f32.wav' 48000 1 'float32' 900
+    & $wav 'p32.wav' 48000 1 'pcm32' 100; & $wav 'f64.wav' 48000 1 'float64' 100; & $wav 'three.wav' 48000 3 'pcm16' 100; & $wav 'empty.wav' 48000 1 'pcm16' 0
+    & $wav 'long.wav' 8000 1 'pcm16' (601 * 8000)
+    [IO.File]::WriteAllText((Join-Path $audio 'text.wav'), 'not audio')
+    [IO.File]::WriteAllText((Join-Path $Tmp 'outside.wav'), 'outside')
+    # A configuration whose layouts each have one track playing a file and one playing the test signal
+    $conf = {
+        param([System.Collections.Specialized.OrderedDictionary]$FileMap, [object[]]$ScenarioList, [object[]]$NegativeList = @())
+        $layouts = [ordered]@{ plain = [ordered]@{ tracks = @([ordered]@{ name = 'Tone'; source = $true }) } }
+        foreach ($k in $FileMap.get_Keys()) { $layouts[$k] = [ordered]@{ tracks = @([ordered]@{ name = 'File'; source = $true; file = $FileMap[$k] }, [ordered]@{ name = 'Tone'; source = $true }) } }
+        $raw = [ordered]@{ schema = 1; name = 'sources'; plugins = [ordered]@{ gain = [ordered]@{ bundle = 'G.vst3' } }; layouts = $layouts; scenarios = $ScenarioList; negative = $NegativeList }
+        $r = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $raw))
+        if (@($r.Problems).Count) { throw "the configuration of this case has problems: $($r.Problems -join '; ')" }
+        $r.Config | Add-Member -NotePropertyName ConfigDir -NotePropertyValue $dir -PassThru
+    }
+    $render = { param([string]$ScenarioId, [string]$LayoutId, [hashtable]$More = @{}) $s = [ordered]@{ id = $ScenarioId; kind = 'render'; layout = $LayoutId }; foreach ($k in $More.get_Keys()) { $s[$k] = $More[$k] }; $s }
+    $all = { param($c) @($c.Scenarios) + @($c.Negative) }
+    $good = & $conf ([ordered]@{ f16 = 'audio/v16.wav'; f24 = 'audio/v24.wav'; f32 = './audio/x/../f32.wav'; again = 'audio/V24.wav'; unused = 'audio/missing.wav' }) @(
+        (& $render 's16' 'f16' @{ sr = 44100; mono = $true }), (& $render 's24' 'f24'), (& $render 's32' 'f32' @{ mono = $true }), (& $render 'twice' 'again'), (& $render 'other' 'unused'))
+    $picked = @($good.Scenarios | Where-Object { $_.id -cne 'other' })
+    $checked = try { Read-HarnessSourceFiles -Config $good -Scenarios $picked } catch { $_.Exception.Message }
+    $sha = { param([string]$FileLeaf) (Get-FileHash -LiteralPath (Join-Path $audio $FileLeaf) -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $ok = $checked -is [System.Collections.IDictionary]
+    & $add "sources: the files of the picked scenarios are checked: path relative to the configuration with forward slashes, full SHA-256, frames, channels, rate, format ($(if ($ok) { @($checked.get_Keys()) -join ', ' } else { $checked }))" $false (
+        $ok -and (@($checked.get_Keys()) -join ',') -ceq 'audio/v16.wav,audio/v24.wav,audio/f32.wav' -and $checked['audio/v16.wav'].Sha256 -ceq (& $sha 'v16.wav') -and $checked['audio/v16.wav'].Frames -eq 1000 -and
+        $checked['audio/v16.wav'].Channels -eq 1 -and $checked['audio/v16.wav'].Rate -eq 44100 -and $checked['audio/v16.wav'].Format -ceq 'pcm16' -and $checked['audio/v24.wav'].Channels -eq 2 -and $checked['audio/v24.wav'].Format -ceq 'pcm24' -and
+        $checked['audio/f32.wav'].Format -ceq 'float32' -and $checked['audio/f32.wav'].Path -ceq (Join-Path $audio 'f32.wav'))
+    & $add 'sources: one file named two ways (other case, ./ and ..) is one file; a file only a scenario that was not picked names is not read' $false ($ok -and $checked.get_Count() -eq 3)
+    $fact = $ok ? (ConvertTo-HarnessSourceFact $checked['audio/v24.wav']) : $null
+    & $add 'sources: the result lists a file by its relative path, sha256 (64 hex), frames, channels, sampleRate and format' $false (
+        $null -ne $fact -and (@($fact.get_Keys()) -join ',') -ceq 'path,sha256,frames,channels,sampleRate,format' -and $fact.path -ceq 'audio/v24.wav' -and $fact.sha256 -cmatch '^[0-9a-f]{64}$' -and $fact.sampleRate -eq 48000)
+    $badConf = & $conf ([ordered]@{ p32 = 'audio/p32.wav'; f64 = 'audio/f64.wav'; three = 'audio/three.wav'; empty = 'audio/empty.wav'; long = 'audio/long.wav'; text = 'audio/text.wav'; gone = 'audio/gone.wav'; out = '../outside.wav'; abs = (Join-Path $audio 'v16.wav') }) @(
+        (& $render 'a' 'p32'), (& $render 'b' 'f64'), (& $render 'c' 'three'), (& $render 'd' 'empty'), (& $render 'e' 'long' @{ sr = 8000 }), (& $render 'f' 'text'), (& $render 'g' 'gone'), (& $render 'h' 'out'), (& $render 'i' 'abs'), (& $render 'j' 'p32'))
+    $msg = try { $null = Read-HarnessSourceFiles -Config $badConf -Scenarios (& $all $badConf); 'accepted' } catch { $_.Exception.Message }
+    & $add "sources: every problem is one usage error, each file named once however many scenarios use it ($msg)" $true ($msg -clike 'USAGE: sources: 9 problem(s): *')
+    foreach ($p in @(
+            @('a pcm32 file', 'source audio/p32.wav is pcm32: only pcm16, pcm24 and float32 are accepted'), @('a float64 file', 'source audio/f64.wav is float64: only pcm16'),
+            @('a file of 3 channels', 'source audio/three.wav has 3 channels: 1 or 2 are accepted'), @('a file without samples', 'source audio/empty.wav holds no samples'),
+            @('a file longer than 600 s', 'source audio/long.wav is longer than 600 s'), @('a file that is not a WAV', 'source audio/text.wav cannot be used: not a RIFF/WAVE file'),
+            @('a file that is not there', 'source audio/gone.wav cannot be used: source file not found'), @('a path that leaves the directory of the configuration', "source ../outside.wav cannot be used: source path '../outside.wav' leaves the directory"),
+            @('an absolute path', 'cannot be used: source path * must be relative to the configuration file'))) {
+        & $add "sources: $($p[0]) is refused before REAPER starts" $true ($msg -clike "*$($p[1])*")
+    }
+    $rates = & $conf ([ordered]@{ f16 = 'audio/v16.wav'; f24 = 'audio/v24.wav' }) @(
+        (& $render 'r48' 'f16'), (& $render 'vs' 'plain' @{ sr = 48000; compare = [ordered]@{ layout = 'f16' } }), (& $render 'm' 'f16' @{ matrix = [ordered]@{ sr = @(44100, 48000) } }),
+        (& $render 'mono' 'f24' @{ mono = $true }), (& $render 'fine' 'f16' @{ sr = 44100 }), [ordered]@{ id = 'dev'; kind = 'device'; layout = 'f16' }) @(
+        [ordered]@{ id = 'neg'; kind = 'render'; layout = 'f16'; expect = 'FAIL'; expectDetail = 'x' })
+    $msg = try { $null = Read-HarnessSourceFiles -Config $rates -Scenarios (& $all $rates); 'accepted' } catch { $_.Exception.Message }
+    & $add "sources: a scenario at another rate than its file is refused, nothing is resampled ($msg)" $true ($msg -clike '*r48: source audio/v16.wav is at 44100 Hz and the scenario runs at 48000 Hz: nothing is resampled*')
+    & $add 'sources: so is a scenario whose compared layout plays the file' $true ($msg -clike '*; vs: source audio/v16.wav is at 44100 Hz*')
+    & $add 'sources: a matrix is checked per rate: only the expanded scenario at the other rate is refused' $true ($msg -clike '*; m-48000: source audio/v16.wav*' -and $msg -cnotlike '*m-44100:*')
+    & $add 'sources: a file of two channels in a mono render is refused, nothing is mixed down' $true ($msg -clike '*mono: source audio/v24.wav has two channels and the scenario renders one (mono): nothing is mixed down*')
+    & $add 'sources: other kinds that play the file are checked too (device), and negative cases of the configuration' $true ($msg -clike '*; dev: source audio/v16.wav is at 44100 Hz*' -and $msg -clike '*; neg: source audio/v16.wav is at 44100 Hz*')
+    & $add 'sources: a scenario at the rate of its file is fine (one problem per refused scenario, no more)' $false ($msg -clike 'USAGE: sources: 6 problem(s): *' -and $msg -cnotlike '*fine:*')
+    # Item lengths: the product with the rate must not fall short of the frames (REAPER may cut the fraction off)
+    $short = 0; $wrong = [Collections.Generic.List[string]]::new()
+    foreach ($itemRate in 8000, 11025, 22050, 44100, 48000, 88200, 96000, 192000) {
+        for ($n = 1; $n -le 2000; $n++) {
+            if (($n / [double]$itemRate) * $itemRate -lt $n) { $short++ }
+            $l = Get-HarnessItemLength $n $itemRate
+            if ($l * $itemRate -lt $n -or [Math]::Floor($l * $itemRate) -ne $n) { $wrong.Add("$n/$itemRate") }
+        }
+    }
+    & $add "item length: 1 to 2000 frames at 8 rates: frames x rate is never short of the frames ($short of them are as frames / rate; wrong: $(@($wrong | Select-Object -First 5) -join ', '))" $true ($short -gt 0 -and $wrong.Count -eq 0)
+    & $add 'item length: exact where the quotient is exact (4 s at 48000)' $false ((Get-HarnessItemLength 192000 48000) -eq 4.0 -and (Get-HarnessItemLength 13 44100) * 44100 -ge 13)
+    # Each round: one copy per content in the work directory, checked against the hash taken before the start
+    $work = Join-Path $Tmp 'sources-work'
+    $null = New-Item -ItemType Directory -Force -Path $work
+    $ctx = @{ Work = $work; Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $good; Kinds = @{}; Api = $null }
+    if ($ok) { Copy-HarnessSourceFiles -Ctx $ctx -Sources $checked }
+    $copies = @(Get-ChildItem -LiteralPath $work -Filter '_source-*.wav')
+    $c24 = $ctx.SourceCopies['audio/v24.wav']
+    & $add "source copies: one copy per file in the work directory, named by its hash, the same bytes, registered for cleanup ($(@($copies | ForEach-Object Name) -join ', '))" $false (
+        $copies.Count -eq 3 -and $null -ne $c24 -and (Split-Path -Leaf $c24.Path) -ceq "_source-$((& $sha 'v24.wav').Substring(0, 12)).wav" -and (Get-FileHash -LiteralPath $c24.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq (& $sha 'v24.wav') -and
+        @($copies | Where-Object { $_.FullName -notin $ctx.Files }).Count -eq 0 -and $null -eq $c24.Why -and $c24.Length -eq $checked['audio/v24.wav'].Length -and $ctx.Files.Count -eq 3)
+    & $add 'source copies: a track gets the copy, never the file in the directory of the configuration' $false (
+        $null -ne $c24 -and (Get-HarnessSourceCopy -Ctx $ctx -File 'audio/V24.wav').Path -ceq $c24.Path -and $null -eq (Get-HarnessSourceGap -Ctx $ctx -Scenario @($good.Scenarios | Where-Object id -ceq 's24')[0]))
+    $chg = & $conf ([ordered]@{ chg = 'audio/chg.wav'; f16 = 'audio/v16.wav' }) @((& $render 'uses' 'chg'), (& $render 'other' 'f16' @{ sr = 44100 }))
+    Copy-Item -LiteralPath (Join-Path $audio 'v24.wav') -Destination (Join-Path $audio 'chg.wav')
+    $chgFiles = Read-HarnessSourceFiles -Config $chg -Scenarios @($chg.Scenarios)
+    & $wav 'chg.wav' 48000 2 'pcm24' 1201
+    $work2 = Join-Path $Tmp 'sources-work2'
+    $null = New-Item -ItemType Directory -Force -Path $work2
+    $newCtx = { param($w) @{ Work = $w; Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $chg; Kinds = @{}; Api = $null } }
+    $ctx2 = & $newCtx $work2
+    Copy-HarnessSourceFiles -Ctx $ctx2 -Sources $chgFiles
+    $uses = @($chg.Scenarios | Where-Object id -ceq 'uses')[0]
+    & $add 'source copies: a file changed after it was checked: its scenarios cannot use it' $true (
+        (Get-HarnessSourceGap -Ctx $ctx2 -Scenario $uses) -ceq 'source file audio/chg.wav changed since it was checked' -and $(try { $null = Get-HarnessSourceCopy -Ctx $ctx2 -File 'audio/chg.wav'; $false } catch { $_.Exception.Message -clike '*changed since it was checked*' }))
+    & $add 'source copies: the other scenarios still can' $false ($null -eq (Get-HarnessSourceGap -Ctx $ctx2 -Scenario @($chg.Scenarios | Where-Object id -ceq 'other')[0]))
+    $o = Invoke-HarnessScenario -Ctx $ctx2 -Scenario $uses
+    & $add "source copies: such a scenario is INCOMPLETE with that reason, and nothing of it runs ($($o.Detail))" $true ($o.Status -ceq 'INCOMPLETE' -and $o.Detail -ceq 'source file audio/chg.wav changed since it was checked' -and -not (Test-Path -LiteralPath (Join-Path $work2 'uses.rpp')))
+    Remove-Item -LiteralPath (Join-Path $audio 'chg.wav')
+    $ctx3 = & $newCtx (Join-Path $Tmp 'sources-work3')
+    $null = New-Item -ItemType Directory -Force -Path $ctx3.Work
+    Copy-HarnessSourceFiles -Ctx $ctx3 -Sources $chgFiles
+    & $add 'source copies: a file gone after it was checked cannot be used either' $true ((Get-HarnessSourceGap -Ctx $ctx3 -Scenario $uses) -clike 'source file audio/chg.wav could not be copied: *')
+    $ctx4 = & $newCtx $work2
+    & $add 'source copies: a file no check before the start has seen is never used' $true (
+        (Get-HarnessSourceGap -Ctx $ctx4 -Scenario $uses) -ceq 'source file audio/chg.wav was not checked before the start' -and $(try { $null = Get-HarnessSourceCopy -Ctx $ctx4 -File 'audio/chg.wav'; $false } catch { $_.Exception.Message -clike '*was not checked before the start*' }))
+    & $add 'source copies: a copy that failed its check is not left under the name of the content that was checked, nor kept for cleanup' $true (
+        -not (Test-Path -LiteralPath (Join-Path $work2 "_source-$($chgFiles['audio/chg.wav'].Sha256.Substring(0, 12)).wav")) -and -not $ctx2.Files.Contains($ctx2.SourceCopies['audio/chg.wav'].Path) -and
+        $ctx2.SourceCopies['audio/v16.wav'].Path -cin $ctx2.Files -and (Test-Path -LiteralPath $ctx2.SourceCopies['audio/v16.wav'].Path))
+    # Header and hash are two reads of the file: a header that is not the one of the bytes hashed (the file was written over
+    # in between) shows in the copy, whose header is read again
+    $f16 = $checked['audio/v16.wav']
+    $stale = [Collections.Specialized.OrderedDictionary]::new()
+    $stale['audio/v16.wav'] = [pscustomobject]@{ Rel = $f16.Rel; Path = $f16.Path; Sha256 = $f16.Sha256; Frames = $f16.Frames + 1; Channels = $f16.Channels; Rate = $f16.Rate; Format = $f16.Format; Length = $f16.Length }
+    $ctx5 = & $newCtx (Join-Path $Tmp 'sources-work5')
+    $null = New-Item -ItemType Directory -Force -Path $ctx5.Work
+    Copy-HarnessSourceFiles -Ctx $ctx5 -Sources $stale
+    & $add 'source copies: the same bytes with another header than the one checked before the start (written over between the two reads) are not used either' $true (
+        $ctx5.SourceCopies['audio/v16.wav'].Why -ceq 'source file audio/v16.wav changed since it was checked' -and @(Get-ChildItem -LiteralPath $ctx5.Work).Count -eq 0 -and $ctx5.Files.Count -eq 0)
+    # A copy whose hash cannot be taken right after it was written (a scanner holding it): only the scenarios that use that
+    # file cannot run; the call does not throw (it runs outside the round's error handling) and the other files are copied
+    $heldName = "_source-$($f16.Sha256.Substring(0, 12)).wav"
+    $held = { param([string]$Path) if ((Split-Path -Leaf $Path) -ceq $heldName) { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }.GetNewClosure()
+    $ctx8 = @{ Work = (Join-Path $Tmp 'sources-work8'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $good; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx8.Work
+    $heldThrew = try { Invoke-WithModuleStub 'Copy-HarnessSourceFiles' 'Get-HarnessSha256' $held { Copy-HarnessSourceFiles -Ctx $ctx8 -Sources $checked }; '' } catch { $_.Exception.Message }
+    & $add "source copies: a copy that cannot be read back makes only its own scenarios INCOMPLETE, the round goes on ($heldThrew)" $true (
+        $heldThrew -ceq '' -and $ctx8.SourceCopies['audio/v16.wav'].Why -ceq 'source file audio/v16.wav could not be read back: the file is in use by another process' -and
+        -not (Test-Path -LiteralPath (Join-Path $ctx8.Work $heldName)) -and -not $ctx8.Files.Contains((Join-Path $ctx8.Work $heldName)) -and
+        $null -eq $ctx8.SourceCopies['audio/v24.wav'].Why -and $null -eq (Get-HarnessSourceGap -Ctx $ctx8 -Scenario @($good.Scenarios | Where-Object id -ceq 's24')[0]) -and $ctx8.Files.Count -eq 2)
+    # Two names of one content share one copy: when the check of the second name fails (here its read of the copy), the
+    # copy the first name made and checked stays, and only the second name's scenarios cannot run
+    foreach ($n in 'pairC.wav', 'pairD.wav') { Copy-Item -LiteralPath (Join-Path $audio 'v16.wav') -Destination (Join-Path $audio $n) }
+    $pair = & $conf ([ordered]@{ pc = 'audio/pairC.wav'; pd = 'audio/pairD.wav' }) @((& $render 'uc' 'pc' @{ sr = 44100 }), (& $render 'ud' 'pd' @{ sr = 44100 }))
+    $pairFiles = Read-HarnessSourceFiles -Config $pair -Scenarios @($pair.Scenarios)
+    $pairKeys = @($pairFiles.get_Keys())
+    $sharedName = "_source-$($f16.Sha256.Substring(0, 12)).wav"
+    $sharedReads = [ref]0
+    $second = { param([string]$Path) if ((Split-Path -Leaf $Path) -ceq $sharedName) { $sharedReads.Value++; if ($sharedReads.Value -ge 2) { throw 'the file is in use by another process' } }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }.GetNewClosure()
+    $ctx9 = @{ Work = (Join-Path $Tmp 'sources-work9'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $pair; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx9.Work
+    Invoke-WithModuleStub 'Copy-HarnessSourceFiles' 'Get-HarnessSha256' $second { Copy-HarnessSourceFiles -Ctx $ctx9 -Sources $pairFiles }
+    $first = $ctx9.SourceCopies[$pairKeys[0]]; $later = $ctx9.SourceCopies[$pairKeys[1]]
+    $firstSc = @($pair.Scenarios | Where-Object { (Get-HarnessScenarioSourceKeys $pair $_) -ccontains $pairKeys[0] })[0]
+    & $add "source copies: a shared copy stays for the name that made and checked it when the other name's check fails ($($later.Why))" $true (
+        $sharedReads.Value -eq 2 -and $pairKeys.Count -eq 2 -and $null -eq $first.Why -and (Test-Path -LiteralPath $first.Path) -and $ctx9.Files.Contains($first.Path) -and $ctx9.Files.Count -eq 1 -and
+        $later.Path -ceq $first.Path -and $later.Why -ceq "source file $($pairKeys[1]) could not be read back: the file is in use by another process" -and $null -eq (Get-HarnessSourceGap -Ctx $ctx9 -Scenario $firstSc))
+    # The bytes of a shared copy that are not the checked ones any more (another hash on the second name's read) are wrong
+    # for every name that plays them: the copy goes, and so does the first name's use of it
+    $swapReads = [ref]0
+    $swapped = { param([string]$Path) if ((Split-Path -Leaf $Path) -ceq $sharedName) { $swapReads.Value++; if ($swapReads.Value -ge 2) { return ('0' * 64) } }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }.GetNewClosure()
+    $ctx10 = @{ Work = (Join-Path $Tmp 'sources-work10'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $pair; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx10.Work
+    Invoke-WithModuleStub 'Copy-HarnessSourceFiles' 'Get-HarnessSha256' $swapped { Copy-HarnessSourceFiles -Ctx $ctx10 -Sources $pairFiles }
+    $first10 = $ctx10.SourceCopies[$pairKeys[0]]; $later10 = $ctx10.SourceCopies[$pairKeys[1]]
+    & $add "source copies: a shared copy whose bytes are not the checked ones any more is taken from every name that plays it ($($first10.Why); $($later10.Why))" $true (
+        $swapReads.Value -eq 2 -and $first10.Why -ceq "the copy of source file $($pairKeys[0]) changed after it was checked" -and $later10.Why -ceq "the copy of source file $($pairKeys[1]) changed after it was checked" -and
+        -not (Test-Path -LiteralPath $first10.Path) -and $ctx10.Files.Count -eq 0 -and (Get-HarnessSourceGap -Ctx $ctx10 -Scenario $firstSc) -ceq $first10.Why)
+    # A third name of that content, after the copy was taken away from the first two, makes and checks a copy of its own
+    foreach ($n in 'trioE.wav', 'trioF.wav', 'trioG.wav') { Copy-Item -LiteralPath (Join-Path $audio 'v16.wav') -Destination (Join-Path $audio $n) }
+    $trio = & $conf ([ordered]@{ te = 'audio/trioE.wav'; tf = 'audio/trioF.wav'; tg = 'audio/trioG.wav' }) @((& $render 'ue' 'te' @{ sr = 44100 }), (& $render 'uf' 'tf' @{ sr = 44100 }), (& $render 'ug' 'tg' @{ sr = 44100 }))
+    $trioFiles = Read-HarnessSourceFiles -Config $trio -Scenarios @($trio.Scenarios)
+    $trioKeys = @($trioFiles.get_Keys())
+    $trioReads = [ref]0
+    $swapOnce = { param([string]$Path) if ((Split-Path -Leaf $Path) -ceq $sharedName) { $trioReads.Value++; if ($trioReads.Value -eq 2) { return ('0' * 64) } }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }.GetNewClosure()
+    $ctx11 = @{ Work = (Join-Path $Tmp 'sources-work11'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $trio; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx11.Work
+    Invoke-WithModuleStub 'Copy-HarnessSourceFiles' 'Get-HarnessSha256' $swapOnce { Copy-HarnessSourceFiles -Ctx $ctx11 -Sources $trioFiles }
+    $trioCopies = @($trioKeys | ForEach-Object { $ctx11.SourceCopies[$_] })
+    $trioScenario = { param([string]$Key) @($trio.Scenarios | Where-Object { (Get-HarnessScenarioSourceKeys $trio $_) -ccontains $Key })[0] }
+    & $add "source copies: after a shared copy was taken away, a later name of that content makes and checks its own ($(@($trioCopies | ForEach-Object { if ($_.Why) { $_.Why } else { 'ok' } }) -join '; '))" $false (
+        $trioReads.Value -eq 3 -and $trioKeys.Count -eq 3 -and $trioCopies[0].Why -ceq "the copy of source file $($trioKeys[0]) changed after it was checked" -and
+        $trioCopies[1].Why -ceq "the copy of source file $($trioKeys[1]) changed after it was checked" -and $null -eq $trioCopies[2].Why -and (Test-Path -LiteralPath $trioCopies[2].Path) -and
+        $ctx11.Files.Count -eq 1 -and $ctx11.Files.Contains($trioCopies[2].Path) -and $null -eq (Get-HarnessSourceGap -Ctx $ctx11 -Scenario (& $trioScenario $trioKeys[2])) -and
+        $null -ne (Get-HarnessSourceGap -Ctx $ctx11 -Scenario (& $trioScenario $trioKeys[0])))
+    # Before the start, header and hash are two reads of the file: a file that cannot be read for its hash is one more problem
+    # of the one usage error, not an error of its own
+    $lockedSource = { param([string]$Path) if ((Split-Path -Leaf $Path) -ceq 'v16.wav') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $lockedMsg = try { $null = Invoke-WithModuleStub 'Read-HarnessSourceFiles' 'Get-HarnessSha256' $lockedSource { Read-HarnessSourceFiles -Config $good -Scenarios $picked }; 'accepted' } catch { $_.Exception.Message }
+    & $add "sources: a file that cannot be read for its hash after its header is one more problem of the usage error ($lockedMsg)" $true (
+        $lockedMsg -clike 'USAGE: sources: *' -and $lockedMsg -clike '*source audio/v16.wav cannot be used: the file is in use by another process*')
+    # Two names of one content share one copy; when the first of them changed, the second still makes it
+    foreach ($n in 'twinA.wav', 'twinB.wav') { Copy-Item -LiteralPath (Join-Path $audio 'v16.wav') -Destination (Join-Path $audio $n) }
+    $twins = & $conf ([ordered]@{ ta = 'audio/twinA.wav'; tb = 'audio/twinB.wav' }) @((& $render 'ua' 'ta' @{ sr = 44100 }), (& $render 'ub' 'tb' @{ sr = 44100 }))
+    $twinFiles = Read-HarnessSourceFiles -Config $twins -Scenarios @($twins.Scenarios)
+    & $wav 'twinA.wav' 44100 1 'pcm16' 999
+    $ctx6 = @{ Work = (Join-Path $Tmp 'sources-work6'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $twins; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx6.Work
+    Copy-HarnessSourceFiles -Ctx $ctx6 -Sources $twinFiles
+    $tb = $ctx6.SourceCopies['audio/twinB.wav']
+    & $add 'source copies: two names of one content share a copy; when the first has changed since the check, the second still gets its own' $false (
+        $ctx6.SourceCopies['audio/twinA.wav'].Why -ceq 'source file audio/twinA.wav changed since it was checked' -and $null -eq $tb.Why -and (Test-Path -LiteralPath $tb.Path) -and
+        (Get-FileHash -LiteralPath $tb.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $twinFiles['audio/twinB.wav'].Sha256 -and $ctx6.Files.Count -eq 1)
+    # A read-only file of the configuration: its copy can be written over and deleted like any work file
+    $ro = Join-Path $audio 'ro.wav'
+    Copy-Item -LiteralPath (Join-Path $audio 'v24.wav') -Destination $ro
+    [IO.File]::SetAttributes($ro, [IO.FileAttributes]::ReadOnly)
+    $ctx7 = @{ Work = (Join-Path $Tmp 'sources-work7'); Files = [Collections.Generic.List[string]]::new(); SourceCopies = @{}; Config = $null; Kinds = @{}; Api = $null }
+    $null = New-Item -ItemType Directory -Force -Path $ctx7.Work
+    try {
+        $roConf = & $conf ([ordered]@{ ro = 'audio/ro.wav' }) @((& $render 'r' 'ro'))
+        $ctx7.Config = $roConf
+        Copy-HarnessSourceFiles -Ctx $ctx7 -Sources (Read-HarnessSourceFiles -Config $roConf -Scenarios @($roConf.Scenarios))
+        $roCopy = $ctx7.SourceCopies['audio/ro.wav'].Path
+        $roAttributes = [IO.File]::GetAttributes($roCopy)
+    } finally {
+        [IO.File]::SetAttributes($ro, [IO.FileAttributes]::Normal)
+        foreach ($c in @(Get-ChildItem -LiteralPath $ctx7.Work -File)) { [IO.File]::SetAttributes($c.FullName, [IO.FileAttributes]::Normal) }
+    }
+    & $add 'source copies: the copy of a read-only file is not read-only, so the cleanup of a green round deletes it' $false (
+        $null -eq $ctx7.SourceCopies['audio/ro.wav'].Why -and -not ($roAttributes -band [IO.FileAttributes]::ReadOnly))
+    # 600 s is the most a file may be: exactly 600 s is fine, one frame more is not
+    & $wav 'edge.wav' 8000 1 'pcm16' (600 * 8000); & $wav 'over.wav' 8000 1 'pcm16' (600 * 8000 + 1)
+    $edges = & $conf ([ordered]@{ edge = 'audio/edge.wav'; over = 'audio/over.wav' }) @((& $render 'at' 'edge' @{ sr = 8000 }), (& $render 'past' 'over' @{ sr = 8000 }))
+    $msg = try { $null = Read-HarnessSourceFiles -Config $edges -Scenarios @($edges.Scenarios); 'accepted' } catch { $_.Exception.Message }
+    & $add "sources: a file of exactly 600 s is accepted, one frame more is refused ($msg)" $true ($msg -ceq 'USAGE: sources: 1 problem(s): source audio/over.wav is longer than 600 s')
+    $cases
+}
+
+# ---------------------------------------------------------------- kept renders
+function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $root = Join-Path $Tmp 'kept-renders'
+    $put = { param([string]$FileRel, [string]$FileText) $p = Join-Path $root $FileRel; $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $p); [IO.File]::WriteAllText($p, $FileText) }
+    $c1 = '0123456789abcdef0123456789abcdef01234567'
+    $c2 = 'fedcba9876543210fedcba9876543210fedcba98'
+    # The commit of the harness, read from .git without running git
+    & $put 'detached/.git/HEAD' "$c1`n"
+    & $put 'loose/.git/HEAD' "ref: refs/heads/main`n"; & $put 'loose/.git/refs/heads/main' "$c2`n"
+    & $put 'packed/.git/HEAD' "ref: refs/heads/feat/x`n"
+    & $put 'packed/.git/packed-refs' "# pack-refs with: peeled fully-peeled sorted`n$c1 refs/heads/other`n$c2 refs/heads/feat/x`n^$c1`n"
+    & $put 'main/.git/HEAD' "ref: refs/heads/main`n"; & $put 'main/.git/refs/heads/topic' "$c1`n"
+    & $put 'main/.git/worktrees/w/HEAD' "ref: refs/heads/topic`n"; & $put 'main/.git/worktrees/w/commondir' "../..`n"
+    & $put 'wt/.git' "gitdir: $(Join-Path $root 'main/.git/worktrees/w')`n"
+    & $put 'wt-rel/.git' "gitdir: ../main/.git/worktrees/w`n"
+    $commit = { param([string]$DirRel) Get-HarnessGitCommit (Join-Path $root $DirRel) }
+    & $add 'tool commit: a detached HEAD, a branch as a loose ref and a branch only in packed-refs are read without running git' $false (
+        (& $commit 'detached') -ceq $c1 -and (& $commit 'loose') -ceq $c2 -and (& $commit 'packed') -ceq $c2)
+    & $add 'tool commit: a worktree (.git is a gitdir: file, absolute or relative) finds its branch through commondir' $false ((& $commit 'wt') -ceq $c1 -and (& $commit 'wt-rel') -ceq $c1)
+    & $put 'g-head/.git/HEAD' "not a ref`n"
+    & $put 'g-upper/.git/HEAD' "$($c1.ToUpperInvariant())`n"
+    & $put 'g-short/.git/HEAD' "$($c1.Substring(1))`n"
+    & $put 'g-noref/.git/HEAD' "ref: refs/heads/gone`n"
+    & $put 'g-escape/.git/HEAD' "ref: refs/../../../detached/.git/HEAD`n"
+    & $put 'g-badref/.git/HEAD' "ref: refs/heads/main`n"; & $put 'g-badref/.git/refs/heads/main' "$($c1.Substring(2)) and more`n"
+    & $put 'g-badpack/.git/HEAD' "ref: refs/heads/main`n"; & $put 'g-badpack/.git/packed-refs' "$($c1.ToUpperInvariant()) refs/heads/main`n"
+    & $put 'g-file/.git' "nonsense`n"
+    & $put 'g-gone/.git' "gitdir: ../nowhere/.git`n"
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $root 'g-none')
+    $got = @(foreach ($g in 'g-head', 'g-upper', 'g-short', 'g-noref', 'g-escape', 'g-badref', 'g-badpack', 'g-file', 'g-gone', 'g-none') { try { $v = & $commit $g; if ($null -ne $v) { "${g}: $v" } } catch { "${g} threw" } })
+    & $add "tool commit: anything unexpected gives null, never an error or a path ($($got -join ', '))" $true ($got.Count -eq 0)
+    $tv = Get-HarnessToolVersion
+    & $add "tool version: one constant, and the commit of this checkout or null ($($tv.version), $($tv.commit))" $false (
+        $tv.version -ceq '0.2.0' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
+
+    # Moving one file: only under the result directory, never over another file
+    $res = Join-Path $root 'results'
+    $null = New-Item -ItemType Directory -Force -Path $res
+    $w1 = Join-Path $root 'w1.wav'; [IO.File]::WriteAllText($w1, 'first')
+    $dest = Join-Path $res 'renders/s/run1/a.wav'
+    $m1 = Move-HarnessKeptFile -From $w1 -To $dest -ResultDir $res
+    & $add 'keep: a render moves to its place under the result directory, the directories made on the way' $false ($null -eq $m1 -and -not (Test-Path -LiteralPath $w1) -and [IO.File]::ReadAllText($dest) -ceq 'first')
+    $w2 = Join-Path $root 'w2.wav'; [IO.File]::WriteAllText($w2, 'second')
+    $m2 = Move-HarnessKeptFile -From $w2 -To $dest -ResultDir $res
+    & $add "keep: a file already at the place is never overwritten: the reason names it, both files stay as they were ($m2)" $true (
+        $m2 -ceq 'a.wav is there already and is never overwritten' -and [IO.File]::ReadAllText($dest) -ceq 'first' -and [IO.File]::ReadAllText($w2) -ceq 'second')
+    $m3 = Move-HarnessKeptFile -From $w2 -To (Join-Path $res '../escaped.wav') -ResultDir $res
+    $elsewhere = Join-Path $root 'elsewhere'
+    $null = New-Item -ItemType Directory -Force -Path $elsewhere
+    $link = Join-Path $res 'renders/linked'
+    $null = New-Item -ItemType Junction -Path $link -Target $elsewhere
+    try { $m4 = Move-HarnessKeptFile -From $w2 -To (Join-Path $link 'run1/b.wav') -ResultDir $res } finally { [IO.Directory]::Delete($link) } # removes the link only
+    & $add "keep: a place outside the result directory, by its path or through a junction, is refused and nothing moves ($m3; $m4)" $true (
+        $m3 -ceq 'escaped.wav would not be under the result directory' -and $m4 -ceq 'b.wav would not be under the result directory' -and (Test-Path -LiteralPath $w2) -and
+        -not (Test-Path -LiteralPath (Join-Path $root 'escaped.wav')) -and @(Get-ChildItem -LiteralPath $elsewhere -Recurse).Count -eq 0)
+
+    # What a kept file is said to be
+    $kf = Join-Path $root 'facts.wav'
+    [HarnessWav]::Write($kf, 48000, 2, 'float32', $false, [double[]]@(0.5, -0.25, [double]::NaN, 0, [double]::PositiveInfinity, [double]::NegativeInfinity))
+    $f = Get-HarnessKeptFileFacts $kf 'run1/facts.wav'
+    $silent = Join-Path $root 'silent.wav'
+    [HarnessWav]::Write($silent, 44100, 1, 'pcm16', $false, [double[]]::new(10))
+    $sf = Get-HarnessKeptFileFacts $silent 'run1/silent.wav'
+    $nf = Get-HarnessKeptFileFacts (Join-Path $root 'not-there.wav') ''
+    & $add 'keep: a kept file is described by its header and its samples: peak over the finite samples, NaN and Inf counted; silence has no peak; nothing kept, nothing known' $false (
+        $f.path -ceq 'run1/facts.wav' -and $f.sha256 -ceq (Get-FileHash -LiteralPath $kf -Algorithm SHA256).Hash.ToLowerInvariant() -and $f.frames -eq 3 -and $f.channels -eq 2 -and $f.sampleRate -eq 48000 -and
+        $f.format -ceq 'float32' -and [Math]::Abs($f.peakDb - 20 * [Math]::Log10(0.5)) -lt 1e-5 -and $f.nanCount -eq 1 -and $f.infCount -eq 2 -and
+        $null -eq $sf.peakDb -and $sf.nanCount -eq 0 -and $sf.infCount -eq 0 -and $sf.frames -eq 10 -and $sf.format -ceq 'pcm16' -and @($nf.get_Values() | Where-Object { $null -ne $_ }).Count -eq 0)
+
+    # dataSha256: the payload of the data chunk as stored, nothing else of the file. The files are built byte by byte
+    # here: RIFF/WAVE, then the chunks given as id, body, id, body, ... (an odd body gets its pad byte); the expected
+    # hash is taken of the payload bytes built here, not by the code under test
+    $ascii = [Text.Encoding]::ASCII
+    $dataFile = {
+        param([string]$FileLeaf, [object[]]$Parts)
+        $ms = [IO.MemoryStream]::new(); $bw = [IO.BinaryWriter]::new($ms)
+        $bw.Write($ascii.GetBytes('RIFF')); $bw.Write([uint32]0); $bw.Write($ascii.GetBytes('WAVE'))
+        for ($k = 0; $k -lt $Parts.Count; $k += 2) {
+            $body = [byte[]]$Parts[$k + 1]
+            $bw.Write($ascii.GetBytes([string]$Parts[$k])); $bw.Write([uint32]$body.Length); $bw.Write($body); if ($body.Length % 2) { $bw.Write([byte]0) }
+        }
+        $bw.Flush(); $all = $ms.ToArray(); [BitConverter]::GetBytes([uint32]($all.Length - 8)).CopyTo($all, 4)
+        $p = Join-Path $root $FileLeaf; [IO.File]::WriteAllBytes($p, $all); $p
+    }
+    # A fmt chunk at 48000 Hz, of two channels unless given; Extensible: WAVE_FORMAT_EXTENSIBLE (40 bytes), Tag being
+    # its sub-format
+    $fmtOf = {
+        param([int]$Tag, [int]$Bits, [int]$ChannelCount = 2, [switch]$Extensible)
+        $ms = [IO.MemoryStream]::new(); $bw = [IO.BinaryWriter]::new($ms)
+        $bw.Write([uint16]($Extensible ? 0xFFFE : $Tag)); $bw.Write([uint16]$ChannelCount); $bw.Write([uint32]48000); $bw.Write([uint32](48000 * $ChannelCount * $Bits / 8)); $bw.Write([uint16]($ChannelCount * $Bits / 8)); $bw.Write([uint16]$Bits)
+        if ($Extensible) { $bw.Write([uint16]22); $bw.Write([uint16]$Bits); $bw.Write([uint32]3); $bw.Write([uint16]$Tag); $bw.Write([byte[]](0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71)) }
+        $bw.Flush(); , $ms.ToArray()
+    }
+    $shaOfBytes = { param([byte[]]$PayloadBytes) [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($PayloadBytes)).ToLowerInvariant() }
+    $fileSha = { param([string]$Path) (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $describe = {
+        param([string]$FileLeaf, [object[]]$Parts)
+        $why = [Collections.Generic.List[string]]::new()
+        $p = & $dataFile $FileLeaf $Parts
+        [pscustomobject]@{ Path = $p; Facts = (Get-HarnessKeptFileFacts $p "run1/$FileLeaf" $why); Why = $why }
+    }
+    $short = { param($Value) ($Value -is [string] -and $Value.Length -ge 12) ? $Value.Substring(0, 12) : "$Value" }
+    $listBody = $ascii.GetBytes("INFOICMT`u{8}`0`0`0a render")
+    $oddBody = [byte[]](1, 2, 3)
+    $dataSets = @(foreach ($dataSet in @(
+                @('f32', 3, 32, [byte[]]@([single[]](0.5, -0.25, 0.125, 1.0, -1.0, 0.0) | ForEach-Object { [BitConverter]::GetBytes([single]$_) })),
+                @('p16', 1, 16, [byte[]]@([int16[]](1000, -2000, 32767, -32768, 0, 7) | ForEach-Object { [BitConverter]::GetBytes([int16]$_) })))) {
+            $fmtBody = & $fmtOf $dataSet[1] $dataSet[2]
+            $payload = [byte[]]$dataSet[3]
+            $flip = [byte[]]$payload.Clone(); $flip[1] = $flip[1] -bxor 0x01
+            [pscustomobject]@{
+                Name = $dataSet[0]; Payload = $payload; Expected = (& $shaOfBytes $payload)
+                Plain = (& $describe "$($dataSet[0])-plain.wav" @('fmt ', $fmtBody, 'data', $payload))
+                Listed = (& $describe "$($dataSet[0])-list.wav" @('fmt ', $fmtBody, 'LIST', $listBody, 'data', $payload))
+                Padded = (& $describe "$($dataSet[0])-pad.wav" @('fmt ', $fmtBody, 'junk', $oddBody, 'data', $payload, 'id3 ', $oddBody))
+                Flipped = (& $describe "$($dataSet[0])-flip.wav" @('fmt ', $fmtBody, 'data', $flip))
+            }
+        })
+    $dataShown = @($dataSets | ForEach-Object { "$($_.Name): $($_.Plain.Facts.format) $(& $short $_.Plain.Facts.dataSha256) / $(& $short $_.Listed.Facts.dataSha256) / $(& $short $_.Padded.Facts.dataSha256)" }) -join '; '
+    & $add "keep: dataSha256 is the SHA-256 of the data chunk's payload exactly as stored, float32 and pcm16: the same samples behind other headers (a LIST chunk before the data, an odd chunk with its pad byte before and after it) share it while the whole-file sha256 differs ($dataShown)" $false (
+        $dataSets.Count -eq 2 -and @($dataSets | Where-Object {
+                $_.Plain.Facts.dataSha256 -cne $_.Expected -or $_.Listed.Facts.dataSha256 -cne $_.Expected -or $_.Padded.Facts.dataSha256 -cne $_.Expected -or
+                $_.Plain.Facts.sha256 -ceq $_.Listed.Facts.sha256 -or $_.Plain.Facts.sha256 -ceq $_.Padded.Facts.sha256 -or $_.Listed.Facts.sha256 -ceq $_.Padded.Facts.sha256 -or
+                $_.Padded.Facts.sha256 -cne (& $fileSha $_.Padded.Path) -or $_.Plain.Facts.frames -ne 3 -or $_.Padded.Facts.frames -ne 3 -or $_.Plain.Facts.sampleRate -ne 48000 -or $_.Plain.Why.Count -or $_.Listed.Why.Count -or $_.Padded.Why.Count }).Count -eq 0 -and
+        $dataSets[0].Plain.Facts.format -ceq 'float32' -and $dataSets[1].Plain.Facts.format -ceq 'pcm16' -and $dataSets[0].Expected -cmatch '^[0-9a-f]{64}$' -and
+        (@($dataSets[0].Plain.Facts.get_Keys()) -join ',') -ceq 'path,sha256,dataSha256,frames,channels,sampleRate,format,peakDb,nanCount,infCount')
+    & $add "keep: one bit of one sample flipped changes dataSha256, float32 and pcm16 ($(@($dataSets | ForEach-Object { & $short $_.Flipped.Facts.dataSha256 }) -join ', '))" $true (
+        @($dataSets | Where-Object { $_.Flipped.Facts.dataSha256 -cnotmatch '^[0-9a-f]{64}$' -or $_.Flipped.Facts.dataSha256 -ceq $_.Expected -or $_.Flipped.Why.Count }).Count -eq 0)
+    $notWav = Join-Path $root 'not-a-wav.wav'
+    [IO.File]::WriteAllBytes($notWav, $ascii.GetBytes('not a WAV file at all'))
+    $notWhy = [Collections.Generic.List[string]]::new()
+    $notFacts = Get-HarnessKeptFileFacts $notWav 'run1/not-a-wav.wav' $notWhy
+    & $add "keep: a kept file that is not a WAV has its sha256 and a null dataSha256, the reason recorded ($($notWhy -join '; '))" $true (
+        $notFacts.sha256 -ceq (& $fileSha $notWav) -and $notFacts.Contains('dataSha256') -and $null -eq $notFacts.dataSha256 -and $null -eq $notFacts.frames -and
+        ($notWhy -join '; ') -ceq 'not-a-wav.wav could not be read: WAV: not a RIFF/WAVE file')
+
+    # The data chunk's own pad byte: pcm24 mono of 3 frames is a payload of 9 bytes, so a pad byte follows it; it is not
+    # hashed, neither with a LIST chunk after it nor as the last byte of the file
+    $oddPayload = [byte[]](0x10, 0x20, 0x30, 0x40, 0x50, 0xF0, 0x01, 0x02, 0x83)
+    $oddFmt = & $fmtOf 1 24 1
+    $oddFiles = @((& $describe 'p24-odd-list.wav' @('fmt ', $oddFmt, 'data', $oddPayload, 'LIST', $listBody)), (& $describe 'p24-odd-end.wav' @('fmt ', $oddFmt, 'data', $oddPayload)))
+    $oddExpected = & $shaOfBytes $oddPayload
+    & $add "keep: dataSha256 of an odd data chunk (pcm24 mono, 3 frames, 9 bytes) leaves out the chunk's pad byte, with a LIST chunk after it and with the pad byte last in the file ($(@($oddFiles | ForEach-Object { & $short $_.Facts.dataSha256 }) -join ', '))" $false (
+        $oddFiles.Count -eq 2 -and @($oddFiles | Where-Object { $_.Facts.dataSha256 -cne $oddExpected -or $_.Facts.format -cne 'pcm24' -or $_.Facts.channels -ne 1 -or $_.Facts.frames -ne 3 -or $_.Why.Count }).Count -eq 0 -and
+        ([IO.File]::ReadAllBytes($oddFiles[1].Path)).Length -eq 54)
+    # The other formats the reader takes, each the hash of its own stored bytes: pcm24 (3 bytes a sample), pcm32,
+    # float64, and WAVE_FORMAT_EXTENSIBLE (a fmt chunk of 40 bytes) of float32 and pcm24; the float32 samples of the
+    # cases above behind the EXTENSIBLE header keep the plain file's dataSha256
+    $bytePattern = { param([int]$Count) , [byte[]]@(0..($Count - 1) | ForEach-Object { ($_ * 37 + 11) % 256 }) }
+    $formatFiles = @(foreach ($fmtCase in @(
+                @('pcm24', 1, 24, $false, (& $bytePattern 18)), @('pcm32', 1, 32, $false, (& $bytePattern 24)),
+                @('float64', 3, 64, $false, [byte[]]@([double[]](0.5, -0.25, 0.125, 1.0, -1.0, 0.0) | ForEach-Object { [BitConverter]::GetBytes([double]$_) })),
+                @('float32', 3, 32, $true, $dataSets[0].Payload), @('pcm24', 1, 24, $true, (& $bytePattern 18)))) {
+            $casePayload = [byte[]]$fmtCase[4]
+            [pscustomobject]@{
+                Format = $fmtCase[0]; Ext = [bool]$fmtCase[3]; Expected = (& $shaOfBytes $casePayload)
+                Got = (& $describe "$($fmtCase[0])$($fmtCase[3] ? '-ext' : '')-fmt.wav" @('fmt ', (& $fmtOf $fmtCase[1] $fmtCase[2] -Extensible:([bool]$fmtCase[3])), 'data', $casePayload))
+            }
+        })
+    & $add "keep: dataSha256 of pcm24 (3 bytes a sample), pcm32, float64 and WAVE_FORMAT_EXTENSIBLE (float32, pcm24) is the SHA-256 of the payload as stored; the float32 samples behind the EXTENSIBLE header have the plain file's ($(@($formatFiles | ForEach-Object { "$($_.Got.Facts.format)$($_.Ext ? '/ext' : '') $(& $short $_.Got.Facts.dataSha256)" }) -join ', '))" $false (
+        $formatFiles.Count -eq 5 -and @($formatFiles | Where-Object { $_.Got.Facts.dataSha256 -cne $_.Expected -or $_.Got.Facts.format -cne $_.Format -or $_.Got.Facts.frames -ne 3 -or $_.Got.Why.Count }).Count -eq 0 -and
+        $formatFiles[3].Ext -and $formatFiles[3].Got.Facts.dataSha256 -ceq $dataSets[0].Expected -and $formatFiles[3].Got.Facts.sha256 -cne $dataSets[0].Plain.Facts.sha256)
+    # More than one block: the samples are read 65536 at a time, and every block goes into the hash (float32 stereo of
+    # 70000 frames: 140000 samples, three blocks)
+    $blockPayload = [byte[]]::new(70000 * 2 * 4); [Random]::new(1119).NextBytes($blockPayload)
+    $blockFile = & $describe 'f32-blocks.wav' @('fmt ', (& $fmtOf 3 32), 'data', $blockPayload)
+    & $add "keep: dataSha256 of a file of more than one block (float32 stereo, 70000 frames: 140000 samples, read 65536 at a time) is the SHA-256 of the whole payload ($(& $short $blockFile.Facts.dataSha256))" $false (
+        $blockFile.Facts.dataSha256 -ceq (& $shaOfBytes $blockPayload) -and $blockFile.Facts.frames -eq 70000 -and $blockFile.Why.Count -eq 0)
+
+    # One scenario kept: with no render, with its render and stem, and by a run of the same second
+    $raw = [ordered]@{
+        schema = 1; name = 'keep'; plugins = [ordered]@{ gain = [ordered]@{ bundle = 'G.vst3' } }
+        layouts = [ordered]@{ one = [ordered]@{ tracks = @([ordered]@{ name = 'Tone'; source = $true; fx = @([ordered]@{ plugin = 'gain' }) }) } }
+        scenarios = @([ordered]@{ id = 'gone'; kind = 'render'; layout = 'one'; keep = $true; stems = @('Tone'); matrix = [ordered]@{ block = @(256) } })
+    }
+    $cr = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $raw))
+    $cfg = $cr.Config | Add-Member -NotePropertyName ConfigDir -NotePropertyValue $root -PassThru
+    $work = Join-Path $root 'work'
+    $null = New-Item -ItemType Directory -Force -Path $work
+    $ctx = New-HarnessContext -ReaperExe 'stand-in' -WorkDir $work -Driver 'x' -Config $cfg -Locks @('Local\x')
+    $sc = @($cfg.Scenarios)[0]
+    $stamp = '20260101-000000'
+    $keep = New-HarnessKeep -ResultDir $res -Stamp $stamp -Run ([ordered]@{ reaper = '7.0'; toolVersion = '0.1.0' })
+    $manifest = Join-Path $res "renders/$stamp/manifest.jsonl"
+    $k1 = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 1 -Status 'FAIL' -Detail 'the render failed'
+    $l1 = @([IO.File]::ReadAllLines($manifest))
+    $e1 = ConvertFrom-HarnessJson $l1[0]
+    & $add 'keep: no render file: nothing moves, the status stays, and the manifest gets its line at once, saying how the scenario ended and the id it was written with' $false (
+        $e1['scenario'] -ceq 'gone-256' -and $e1['baseScenario'] -ceq 'gone' -and $e1['render']['block'] -eq 256 -and $k1.Status -ceq 'FAIL' -and $k1.Detail -ceq 'the render failed' -and $l1.Count -eq 1 -and $e1['status'] -ceq 'FAIL' -and $e1['detail'] -ceq 'the render failed' -and $e1['round'] -eq 1 -and
+        $null -eq $e1['output']['path'] -and $e1['stems'][0]['track'] -ceq 'Tone' -and $null -eq $e1['stems'][0]['path'] -and $e1['reaper'] -ceq '7.0' -and
+        @(Get-ChildItem -LiteralPath (Join-Path $res "renders/$stamp") -Recurse -File).Count -eq 1)
+    $mk = { foreach ($n in 'gone-256-stem-Master.wav', 'gone-256-stem-Tone.wav', '_dry-48000-2.wav') { $p = Join-Path $work $n; [HarnessWav]::Write($p, 48000, 2, 'float32', $false, [double[]]@(0.25, 0.25)); if (-not $ctx.Files.Contains($p)) { $ctx.Files.Add($p) } } }
+    & $mk
+    $k2 = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 2 -Status 'PASS' -Detail 'ok'
+    $l2 = @([IO.File]::ReadAllLines($manifest))
+    $e2 = ConvertFrom-HarnessJson $l2[1]
+    $keptMaster = Join-Path $res "renders/$stamp/run2/gone-256.wav"
+    & $add 'keep: the master of a render with stems is kept as run<k>/<id>.wav, its stems as run<k>/<id>-stem-<track>.wav; they leave the files a green round deletes, a reference stays' $false (
+        $k2.Status -ceq 'PASS' -and (Test-Path -LiteralPath $keptMaster) -and (Test-Path -LiteralPath (Join-Path $res "renders/$stamp/run2/gone-256-stem-Tone.wav")) -and
+        -not (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and $ctx.Files.Count -eq 1 -and $ctx.Files[0] -clike '*_dry-48000-2.wav' -and (Test-Path -LiteralPath $ctx.Files[0]) -and
+        $l2.Count -eq 2 -and $e2['round'] -eq 2 -and $e2['output']['path'] -ceq 'run2/gone-256.wav' -and $e2['output']['sha256'] -ceq (Get-FileHash -LiteralPath $keptMaster -Algorithm SHA256).Hash.ToLowerInvariant() -and
+        $e2['stems'][0]['path'] -ceq 'run2/gone-256-stem-Tone.wav')
+    $rowFacts = ConvertTo-HarnessKeptFacts $k2.Record $keep.Rel
+    & $add 'keep: the row repeats the line with its paths relative to the result directory, the line itself unchanged' $false (
+        $rowFacts['output']['path'] -ceq "renders/$stamp/run2/gone-256.wav" -and $rowFacts['stems'][0]['path'] -ceq "renders/$stamp/run2/gone-256-stem-Tone.wav" -and $k2.Record['output']['path'] -ceq 'run2/gone-256.wav')
+    & $mk
+    $again = New-HarnessKeep -ResultDir $res -Stamp $stamp
+    $k3 = Save-HarnessKeptRender -Keep $again -Ctx $ctx -Scenario $sc -Round 1 -Status 'PASS'
+    $k4 = Save-HarnessKeptRender -Keep $again -Ctx $ctx -Scenario $sc -Round 1 -Status 'FAIL'
+    & $add "keep: a run that finds the manifest of its second there already keeps nothing and writes no line: INCOMPLETE, a FAIL stays FAIL ($($k3.Detail))" $true (
+        $k3.Status -ceq 'INCOMPLETE' -and $k3.Detail -clike "; not kept: renders/$stamp/manifest.jsonl is there already*" -and $k4.Status -ceq 'FAIL' -and $k4.Detail -clike '*not kept: *' -and
+        @([IO.File]::ReadAllLines($manifest)).Count -eq 2 -and (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and -not (Test-Path -LiteralPath (Join-Path $res "renders/$stamp/run1/gone-256.wav")) -and $ctx.Files.Count -eq 3)
+
+    # renders/ leading out of the result directory through a junction: the directory of the run is checked before anything
+    # is made in it, so nothing (no directory, no manifest, no render) gets there
+    $linkedRes = Join-Path $root 'results-linked'
+    $outside = Join-Path $root 'renders-elsewhere'
+    $null = New-Item -ItemType Directory -Force -Path $linkedRes, $outside
+    $null = New-Item -ItemType Junction -Path (Join-Path $linkedRes 'renders') -Target $outside
+    try {
+        & $mk
+        $kl = Save-HarnessKeptRender -Keep (New-HarnessKeep -ResultDir $linkedRes -Stamp $stamp) -Ctx $ctx -Scenario $sc -Round 1 -Status 'PASS' -Detail 'ok'
+        $leftOutside = @(Get-ChildItem -LiteralPath $outside -Recurse -Force).Count
+    } finally { [IO.Directory]::Delete((Join-Path $linkedRes 'renders')) } # removes the link only
+    & $add "keep: renders/ leading out of the result directory through a junction: nothing is made there, nothing moves, no line is written, INCOMPLETE ($($kl.Detail))" $true (
+        $kl.Status -ceq 'INCOMPLETE' -and $kl.Detail -ceq "ok; not kept: renders/$stamp would not be under the result directory" -and $leftOutside -eq 0 -and
+        (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and $null -ne $kl.Record -and $null -eq $kl.Record['output']['path'])
+    # Junctions in a circle: a real path that cannot be read proves nothing. At the claim nothing of the run is kept, also
+    # by the scenarios after it; at one place that file stays where it is and the line is still written.
+    $circle = {
+        param([string]$LinkA, [string]$LinkB)
+        $null = New-Item -ItemType Directory -Force -Path $LinkB
+        $null = New-Item -ItemType Junction -Path $LinkA -Target $LinkB
+        [IO.Directory]::Delete($LinkB)
+        $null = New-Item -ItemType Junction -Path $LinkB -Target $LinkA
+    }
+    $loopRes = Join-Path $root 'results-loop'
+    & $circle (Join-Path $loopRes 'renders') (Join-Path $loopRes 'loop')
+    try {
+        $loopKeep = New-HarnessKeep -ResultDir $loopRes -Stamp $stamp
+        $kc = @(foreach ($n in 1, 2) { Save-HarnessKeptRender -Keep $loopKeep -Ctx $ctx -Scenario $sc -Round $n -Status 'PASS' -Detail 'ok' })
+    } finally { foreach ($j in 'renders', 'loop') { [IO.Directory]::Delete((Join-Path $loopRes $j)) } }
+    & $add "keep: renders/ whose real path cannot be read (junctions in a circle) is refused for the whole run: INCOMPLETE, a line for none ($(Hide-HarnessPaths $kc[0].Detail))" $true (
+        @($kc | Where-Object { $_.Status -cne 'INCOMPLETE' -or $_.Detail -cnotlike "ok; not kept: renders/$stamp cannot be shown to be under the result directory: *" }).Count -eq 0 -and
+        (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and $kc.Count -eq 2)
+    $runLoop = Join-Path $res "renders/$stamp/run7"
+    & $circle $runLoop (Join-Path $res "renders/$stamp/loop7")
+    try { & $mk; $kr = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 7 -Status 'PASS' -Detail 'ok' }
+    finally { foreach ($j in $runLoop, (Join-Path $res "renders/$stamp/loop7")) { [IO.Directory]::Delete($j) } }
+    $lr = @([IO.File]::ReadAllLines($manifest))
+    & $add "keep: a place whose real path cannot be read is refused like one outside, and the line is still written ($(Hide-HarnessPaths $kr.Detail))" $true (
+        $kr.Status -ceq 'INCOMPLETE' -and $kr.Detail -clike 'ok; not kept: gone-256.wav cannot be shown to be under the result directory: *; gone-256-stem-Tone.wav cannot be shown to be under the result directory: *' -and
+        $lr.Count -eq 3 -and (ConvertFrom-HarnessJson $lr[2])['round'] -eq 7 -and (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')))
+    # A kept file whose hash cannot be taken (a scanner holding it right after the move): its line is still written, the
+    # stems after it are still kept, and the row is INCOMPLETE with the reason
+    & $mk
+    $holding = { param([string]$Path) if ($Path -clike '*run3?gone-256.wav') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $kh = Invoke-WithModuleStub 'Save-HarnessKeptRender' 'Get-HarnessSha256' $holding { Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 3 -Status 'PASS' -Detail 'ok' }
+    $lh = @([IO.File]::ReadAllLines($manifest))
+    $eh = ConvertFrom-HarnessJson $lh[-1]
+    & $add "keep: a kept file that cannot be read keeps its line and the stems after it: INCOMPLETE with the reason, sha256 and dataSha256 of that file null ($($kh.Detail))" $true (
+        $kh.Status -ceq 'INCOMPLETE' -and $kh.Detail -ceq 'ok; kept, but gone-256.wav could not be read: the file is in use by another process' -and $lh.Count -eq 4 -and $eh['round'] -eq 3 -and $eh['status'] -ceq 'INCOMPLETE' -and
+        $eh['output']['path'] -ceq 'run3/gone-256.wav' -and $null -eq $eh['output']['sha256'] -and $null -eq $eh['output']['frames'] -and $eh['stems'][0]['path'] -ceq 'run3/gone-256-stem-Tone.wav' -and
+        $eh['stems'][0]['sha256'] -cmatch '^[0-9a-f]{64}$' -and $eh['output'].Contains('dataSha256') -and $null -eq $eh['output']['dataSha256'] -and $eh['stems'][0]['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and (Test-Path -LiteralPath (Join-Path $res "renders/$stamp/run3/gone-256.wav")) -and -not (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Tone.wav')))
+    # Local paths: an exception text in the detail, a name a plugin reported. The line is masked as a whole, and the row's
+    # copy of it with it
+    & $mk
+    $gainVariant = $cfg.Layouts['one'].Tracks[0].Fx[0].Variant
+    $ctx.LearnReads[$gainVariant] = [pscustomobject]@{ Name = 'VST3: G (D:\Plug-ins\G.vst3)'; Pdc = '0'; Params = [ordered]@{}; Sr = 48000; Block = 512 }
+    $km = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 4 -Status 'PASS' -Detail "ok; it threw: Could not find a part of the path 'C:\audio work\x.wav'."
+    $ctx.LearnReads.Remove($gainVariant)
+    $lm = @([IO.File]::ReadAllLines($manifest))[-1]
+    $em = ConvertFrom-HarnessJson $lm
+    $rowCopy = ConvertTo-HarnessJsonText -Value (ConvertTo-HarnessKeptFacts $km.Record $keep.Rel)
+    & $add "keep: a local path in a detail or in a name a plugin reported is masked in the manifest line and in the row's copy of it ($($em['detail']); $($em['fx'][0]['name']))" $true (
+        $em['round'] -eq 4 -and $lm -cnotmatch '[A-Za-z]:[\\/]' -and $rowCopy -cnotmatch '[A-Za-z]:[\\/]' -and $em['detail'] -ceq "ok; it threw: Could not find a part of the path '<path>'." -and $em['fx'][0]['name'] -clike 'VST3: G (<path>*' -and
+        $km.Record['detail'] -ceq $em['detail'])
+    # A line a write that failed left unfinished stays as it is, on a line of its own; the next one starts after it
+    [IO.File]::AppendAllText($manifest, '{"schema":1,"cut')
+    & $mk
+    $kn = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 5 -Status 'PASS' -Detail 'ok'
+    $ln = @([IO.File]::ReadAllLines($manifest))
+    & $add 'keep: a line an earlier write left unfinished stays on a line of its own, and the next line starts after it' $false (
+        $kn.Status -ceq 'PASS' -and $ln.Count -eq 7 -and $ln[5] -ceq '{"schema":1,"cut' -and $(try { (ConvertFrom-HarnessJson $ln[6])['round'] -eq 5 } catch { $false }))
+    # What was kept but cannot be described makes a PASS INCOMPLETE (above); a FAIL stays FAIL, and says so
+    & $mk
+    $holdingSix = { param([string]$Path) if ($Path -clike '*run6?gone-256.wav') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $keptFail = Invoke-WithModuleStub 'Save-HarnessKeptRender' 'Get-HarnessSha256' $holdingSix { Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 6 -Status 'FAIL' -Detail 'differs' }
+    & $add "keep: a FAIL whose kept file cannot be read stays FAIL, its detail saying what was not read ($($keptFail.Detail))" $true (
+        $keptFail.Status -ceq 'FAIL' -and $keptFail.Detail -ceq 'differs; kept, but gone-256.wav could not be read: the file is in use by another process')
+    $cases
+}
+
 # ---------------------------------------------------------------- plugin states
 function Get-StateCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
@@ -1560,6 +3385,9 @@ function Get-StateCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'state header: the block of the plugin described by moduleinfo matches' $false ((Test-HarnessStateHeader -State $h1 -Info $info) -eq '')
     & $add 'state header: the block of another plugin (name) does not match' $true ((Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Bus'; Vendor = 'Fixture Audio'; Cid = $cid })) -like "the block is of 'VST3: Fixture Gain (Fixture Audio)', the plugin is 'VST3: Fixture Bus (Fixture Audio)'")
     & $add 'state header: a block with another class ID does not match' $true ((Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF' })) -like '*class ID*')
+    & $add 'state header: the class ID check says where the class came from: the configured class, or moduleinfo.json' $true (
+        (Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF'; From = 'config' })) -ceq "the block has class ID $cid, the configured class says 0123456789ABCDEF0123456789ABCDEF" -and
+        (Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF'; From = 'moduleinfo' })) -ceq "the block has class ID $cid, moduleinfo.json says 0123456789ABCDEF0123456789ABCDEF")
     $sha = Get-HarnessBlockSha @('a', 'b')
     & $add 'state hash: sha256 of the block lines; any change of a line changes it' $false ($sha -cmatch '^[0-9a-f]{64}$' -and $sha -ceq (Get-HarnessBlockSha @('a', 'b')) -and $sha -cne (Get-HarnessBlockSha @('a', 'c')))
     # The states of the fixture configuration
@@ -1703,6 +3531,37 @@ function Get-ExampleCases([string]$RepoRoot) {
     & $add 'example: the five states come out of routing-template.rpp, each block the plugin it is configured for, from its track' $false (($stateKeys -join ',') -ceq (@($wantStates.get_Keys()) -join ',') -and $wrongStates.Count -eq 0)
     $routingNames = @($exampleConf.Layouts['routing'].Tracks | ForEach-Object { $_.Name })
     & $add 'example: the routing layout names its tracks as the template does' $false (($routingNames -join ',') -ceq 'Bus,Vox 1,Vox 2,Vox 3')
+    $fsvFile = Join-Path $RepoRoot 'examples/file-source-variants/reaper-harness.json'
+    $fsvText = [IO.File]::ReadAllText($fsvFile)
+    $fsvConf = Read-HarnessConfig -Path $fsvFile # a problem is a usage error, which fails the group
+    $fsvRows = @($fsvConf.Scenarios)
+    $fsvVariants = @($fsvRows | Where-Object { $_.baseId -ceq 'verb' })
+    & $add "example: the file-source configuration validates: one plugin on a track that plays a file, five variants compared with dry and their residual reported, a reported repeat, a render with a tail, none of them may be silent ($(@($fsvRows | ForEach-Object { $_.id }) -join ', '))" $false (
+        @($fsvConf.Plugins.get_Keys()).Count -eq 1 -and $fsvConf.Layouts['voice'].Tracks[0].File -ceq 'sources/voice.wav' -and $fsvVariants.Count -eq 5 -and
+        @($fsvVariants | Where-Object { $_.compare.Kind -cne 'dry' -or $_.maxDiffDb -cne 'report' }).Count -eq 0 -and
+        @($fsvRows | Where-Object { $_.compare.Kind -ceq 'repeat' -and $_.maxDiffDb -ceq 'report' }).Count -eq 1 -and @($fsvRows | Where-Object { $_.tailFrames -eq 144000 }).Count -eq 1 -and
+        @($fsvRows | Where-Object { -not $_.notSilent }).Count -eq 0)
+    $fsvSchemaOk = try { Test-Json -Json $fsvText -Schema ([IO.File]::ReadAllText((Join-Path $RepoRoot 'schema/config.schema.json'))) -ErrorAction Stop } catch { $false }
+    & $add 'example: the file-source configuration names a placeholder plugin and no local path, and the schema accepts it' $false (
+        $fsvText -cmatch '"bundle": "My Reverb\.vst3"' -and $fsvText -cnotmatch '[A-Za-z]:[\\/]' -and $fsvSchemaOk)
+    # A test build with probe variables: two recordings, each a layout with its own scenario and script, a shifted script as a variant
+    $probeFile = Join-Path $RepoRoot 'examples/plugin-probe/reaper-harness.json'
+    $probeText = [IO.File]::ReadAllText($probeFile)
+    $probeConf = Read-HarnessConfig -Path $probeFile # a problem is a usage error, which fails the group
+    $probeRows = @($probeConf.Scenarios)
+    $scriptOf = { param([string]$RowId) $row = @($probeRows | Where-Object { $_.id -ceq $RowId })[0]; ($row -and $row.probe) ? $row.probe['EXAMPLE_PROBE_SCRIPT'].File : '' }
+    $tb = $probeConf.Plugins['tb']
+    $probeIds = 'take1-1x-as-written,take1-1x-shifted,take1-online-as-written,take1-online-shifted,take2-1x-as-written,take2-1x-shifted,take2-online-as-written,take2-online-shifted,counts'
+    & $add "example: the probe configuration validates: one plugin with two probe variables and a report variable, two recordings with their scenarios, variants and legs ($(@($probeRows | ForEach-Object { $_.id }) -join ','))" $false (
+        @($probeConf.Plugins.get_Keys()).Count -eq 1 -and (@($tb.Probe.get_Keys()) -join ',') -ceq 'EXAMPLE_PROBE_SCRIPT,EXAMPLE_PROBE_OUT' -and $tb.Report.Env -ceq 'EXAMPLE_PROBE_JSON' -and
+        (@($probeRows | ForEach-Object { $_.id }) -join ',') -ceq $probeIds -and $probeConf.Limits.renderTimeoutSec -eq 600)
+    & $add 'example: each recording and variant has its own script; every probe scenario compares with none and asks for at least one file; counts has no probe' $false (
+        (& $scriptOf 'take1-1x-shifted') -ceq 'probe/take1-shifted.json' -and (& $scriptOf 'take1-online-as-written') -ceq 'probe/take1.json' -and (& $scriptOf 'take2-1x-as-written') -ceq 'probe/take2.json' -and
+        (& $scriptOf 'take2-online-shifted') -ceq 'probe/take2-shifted.json' -and @($probeRows | Where-Object { $_.probe -and ($_.compare.Kind -cne 'none' -or $_.probe['EXAMPLE_PROBE_OUT'].Min -ne 1 -or $_.host.InformOfflineState) }).Count -eq 0 -and
+        @($probeRows | Where-Object { $_.probe }).Count -eq 8 -and $null -eq @($probeRows | Where-Object { $_.id -ceq 'counts' })[0].probe)
+    $probeSchemaOk = try { Test-Json -Json $probeText -Schema ([IO.File]::ReadAllText((Join-Path $RepoRoot 'schema/config.schema.json'))) -ErrorAction Stop } catch { $false }
+    & $add 'example: the probe configuration names placeholders only and no local path, and the schema accepts it' $false (
+        $probeText -cmatch '"bundle": "My Probe Test Build\.vst3"' -and $probeText -cnotmatch '[A-Za-z]:[\\/]' -and $probeSchemaOk)
     $cases
 }
 
@@ -1986,8 +3845,438 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
         $locked = Join-Path $Tmp 'retry-locked.wav'; Set-Content -LiteralPath $locked -Value 'x'
         $hold = [IO.File]::Open($locked, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
         try { $e = & $retry @((& $res Modal license-nag), (& $res Exited)) @($locked) } finally { $hold.Dispose() }
-        & $add 'retry: an output of the first launch that cannot be deleted means no retry (it would be read as the second one''s)' $true ($e.Calls -eq 1 -and $e.Retries.Count -eq 0 -and $e.Run.Status -ceq 'Modal')
+        $notRetriedOf = { param($Launched) $Launched.PSObject.Properties['NotRetried'] ? [string]$Launched.NotRetried : '' }
+        $eWhy = & $notRetriedOf $e.Run
+        & $add "retry: an output of the first launch that cannot be deleted means no retry (it would be read as the second one's), and the run says why ($eWhy)" $true (
+            $e.Calls -eq 1 -and $e.Retries.Count -eq 0 -and $e.Run.Status -ceq 'Modal' -and $eWhy -ceq 'retry-locked.wav of the first launch could not be deleted')
+        # A probe directory among the outputs: it stays (the plugin is told its path again), and it must be empty
+        $emptyOut = Join-Path $Tmp 'retry-empty.out'; $null = New-Item -ItemType Directory -Path $emptyOut
+        $f = & $retry @((& $res Modal license-nag), (& $res Exited)) @($emptyOut)
+        & $add 'retry: an output that is an empty directory is kept, and the launch is started once more' $false ($f.Calls -eq 2 -and $f.Retries.Count -eq 1 -and (Test-Path -LiteralPath $emptyOut -PathType Container))
+        $fullOut = Join-Path $Tmp 'retry-full.out'; $null = New-Item -ItemType Directory -Path $fullOut; [IO.File]::WriteAllText((Join-Path $fullOut 'step-001.json'), '{}')
+        $g = & $retry @((& $res Modal license-nag), (& $res Exited)) @($fullOut)
+        $gWhy = & $notRetriedOf $g.Run
+        & $add "retry: an output directory the first launch wrote into means no retry, what it wrote stays, and the run says why ($gWhy)" $true (
+            $g.Calls -eq 1 -and $g.Retries.Count -eq 0 -and $g.Run.Status -ceq 'Modal' -and (Test-Path -LiteralPath (Join-Path $fullOut 'step-001.json')) -and
+            $gWhy -ceq 'the first launch wrote into retry-full.out' -and (& $notRetriedOf $f.Run) -ceq '')
+        $nagOf = { param([string[]]$Because) $o = [pscustomobject]@{ Status = 'Modal'; Modal = 'license-nag'; Windows = @('license-nag'); StillRunning = $false; Seconds = 1; ExitCode = $null }
+            if ($Because) { $o | Add-Member -NotePropertyName NotRetried -NotePropertyValue $Because[0] }; $o }
+        $nagText = @((Get-HarnessHostFailure (& $nagOf 'the first launch wrote into t1.out')), (Get-HarnessHostFailure (& $nagOf)))
+        & $add "retry: the reason of a launch that was not started again says why ($($nagText -join ' | '))" $true (
+            $nagText[0] -ceq 'stuck on dialog license-nag (seen: license-nag), ended; not retried: the first launch wrote into t1.out' -and $nagText[1] -ceq 'stuck on dialog license-nag (seen: license-nag), ended')
+        # A probe variable under the name of the job or of a report variable is refused before anything is written or started
+        $takenNames = foreach ($pair in @(@{ R = @{ EXAMPLE_PROBE_JSON = 'a' }; P = @{ EXAMPLE_PROBE_JSON = 'b' } }, @{ R = @{}; P = @{ REAPER_HARNESS_JOB = 'c' } })) {
+            $queue.Clear(); $queue.Enqueue((& $res Exited)); $calls.N = 0
+            try { $null = Invoke-HarnessLuaStep -Ctx ([pscustomobject]@{ Work = $Tmp }) -Name 'taken' -Step 'render' -ReportEnv $pair.R -ProbeEnv $pair.P; 'not refused' } catch { "$($_.Exception.Message) ($($calls.N) launches)" }
+        }
+        & $add "lua step: a probe variable named like the job or a report variable is refused before anything starts ($($takenNames -join ' | '))" $true (
+            ($takenNames -join '|') -ceq 'the variable EXAMPLE_PROBE_JSON is taken (0 launches)|the variable REAPER_HARNESS_JOB is taken (0 launches)' -and -not (Test-Path -LiteralPath (Join-Path $Tmp 'taken.job.lua')))
     } finally { $null = & $swap $was }
+    $cases
+}
+
+# ---------------------------------------------------------------- probe variables and collected files
+function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $holds = { param([scriptblock]$Condition) try { [bool](& $Condition) } catch { $false } }
+    $root = Join-Path $Tmp 'probe'
+    $null = New-Item -ItemType Directory -Force -Path $root
+    # The names collection may use
+    $long = 'a' * 100
+    $good = @('final.json', 'step-gain-001-pid4242.json', 'a', 'final.json.4242.tmp', $long, 'A_b-9.x')
+    $badNames = @(('a' * 101), '.hidden', '-x', 'x.', 'a b.json', "$([char]0xE9).json", 'CON', 'nul.json', 'COM1.txt', 'lpt9', 'a\b', 'a/b', 'a:b', '"a"', "a`nb", '', "final.json`n")
+    $wrong = @($good | Where-Object { -not (Test-HarnessProbeFileName $_) }) + @($badNames | Where-Object { Test-HarnessProbeFileName $_ })
+    & $add "probe names: letters, digits, '.', '_' and '-', 1 to 100, starting with a letter or digit, not ending in '.', no device name ($($wrong.Count) wrong)" $true ($wrong.Count -eq 0)
+
+    # What to move out of the directory (pure)
+    $file = { param([string]$EntryName, [long]$Size = 1) @{ Name = $EntryName; Kind = 'file'; Bytes = $Size } }
+    $movedNames = { param($sel) @($sel.Move | ForEach-Object { $_.Name }) -join ',' }
+    $many = @(1..33 | ForEach-Object { & $file ('m-{0:d2}' -f $_) }) + @(& $file 'M-10')
+    $many = @($many | Where-Object { $_.Name -cne 'm-33' })
+    $s1 = Get-HarnessProbeSelection -Entries $many -Min 1
+    & $add "probe selection: at most 32 files, in ordinal order (M-10 before m-01); the rest stays and is counted ($($s1.Problems -join ' | '))" $true (
+        $s1.Move.Count -eq 32 -and $s1.Move[0].Name -ceq 'M-10' -and $s1.Move[31].Name -ceq 'm-31' -and $s1.Left -eq 1 -and ($s1.Problems -join '|') -ceq 'more than 32 files: 1 file left in the work directory')
+    $s2 = Get-HarnessProbeSelection -Entries @(1..5 | ForEach-Object { & $file "t$_.bin" 4194304 }) -Min 1
+    & $add "probe selection: 16 MiB in all exactly is allowed, one byte more is not ($($s2.Problems -join ' | '))" $true (
+        (& $movedNames $s2) -ceq 't1.bin,t2.bin,t3.bin,t4.bin' -and $s2.Left -eq 1 -and ($s2.Problems -join '|') -ceq 'more than 16777216 bytes in all: 1 file left in the work directory')
+    $s3 = Get-HarnessProbeSelection -Entries @((& $file 'a.json'), (& $file 'big.bin' 4194305), (& $file 'c.json'), (& $file 'edge.bin' 4194304)) -Min 1
+    & $add "probe selection: a file over 4 MiB is passed over and the walk goes on after it ($($s3.Problems -join ' | '))" $true (
+        (& $movedNames $s3) -ceq 'a.json,c.json,edge.bin' -and $s3.Left -eq 1 -and ($s3.Problems -join '|') -ceq 'big.bin is larger than 4194304 bytes')
+    $s4 = Get-HarnessProbeSelection -Entries @((& $file 'ok.json'), @{ Name = 'sub'; Kind = 'dir'; Bytes = 0 }, @{ Name = 'lnk'; Kind = 'link'; Bytes = 0 }, (& $file 'bad name!.json'), @{ Name = '.hidden'; Kind = 'dir'; Bytes = 0 }) -Min 1
+    $s4Text = $s4.Problems -join ' | '
+    & $add "probe selection: a subdirectory, a link and entries with a name that is not allowed stay and are counted; a bad name is never named ($s4Text)" $true (
+        (& $movedNames $s4) -ceq 'ok.json' -and $s4.Left -eq 4 -and $s4.Problems -ccontains 'a subdirectory sub' -and $s4.Problems -ccontains 'a link or junction lnk (not followed)' -and
+        $s4.Problems -ccontains "2 entries whose name is not allowed (letters, digits, '.', '_' and '-', at most 100)" -and $s4Text -cnotlike '*bad name*' -and $s4Text -cnotlike '*.hidden*')
+    $s5 = Get-HarnessProbeSelection -Entries @(& $file 'x.json.1.TMP') -Min 1
+    $s6 = Get-HarnessProbeSelection -Entries @((& $file 'x.json.1.tmp'), (& $file 'x.json')) -Min 1
+    & $add "probe selection: a .tmp file (any case) is moved, marked temporary and not counted for min ($($s5.Problems -join ' | '))" $true (
+        $s5.Move.Count -eq 1 -and $s5.Move[0].Temporary -and ($s5.Problems -join '|') -ceq '0 files to collect, fewer than the 1 asked for (min)' -and $s6.Problems.Count -eq 0 -and $s6.Move.Count -eq 2 -and -not $s6.Move[0].Temporary)
+    & $add 'probe selection: min 0 and an empty directory is no problem; min 2 and one file is' $true (
+        (Get-HarnessProbeSelection -Entries @() -Min 0).Problems.Count -eq 0 -and ((Get-HarnessProbeSelection -Entries @(& $file 'a.json') -Min 2).Problems -join '|') -ceq '1 file to collect, fewer than the 2 asked for (min)')
+
+    # The plan (pure): the places in the work directory
+    $cfgDir = Join-Path $root 'config'
+    $work = Join-Path $root 'work'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $cfgDir 'probe'), $work
+    $entry = { param([string]$VarName, [string]$EntryKind, [string]$FileRel = '', $Least = 1) [pscustomobject]@{ Name = $VarName; Plugin = 'tb'; Kind = $EntryKind; File = $FileRel; Min = (($EntryKind -ceq 'dir') ? $Least : 0) } }
+    $probeOf = { param([string]$FileRel, $Least = 1) $m = [ordered]@{}; $m['EXAMPLE_PROBE_SCRIPT'] = & $entry 'EXAMPLE_PROBE_SCRIPT' 'file' $FileRel; $m['EXAMPLE_PROBE_OUT'] = & $entry 'EXAMPLE_PROBE_OUT' 'dir' '' $Least; $m }
+    $probeScen = { param([string]$ScId, [string]$FileRel = 'probe/take1.json', $Least = 1) [pscustomobject]@{ id = $ScId; kind = 'render'; probe = (& $probeOf $FileRel $Least) } }
+    $plan = Get-HarnessProbePlan -ConfigDir $cfgDir -Scenario (& $probeScen 'take1') -Work $work
+    & $add 'probe plan: a file variable is the copy <id>.probe-<NAME><ext>, the dir variable <id>.out, full paths in the work directory' $false (
+        $plan.Vars.Count -eq 2 -and $plan.Vars[0].Path -ceq [IO.Path]::GetFullPath((Join-Path $work 'take1.probe-EXAMPLE_PROBE_SCRIPT.json')) -and $plan.Vars[0].Key -ceq 'probe/take1.json' -and
+        $plan.Dir.Path -ceq [IO.Path]::GetFullPath((Join-Path $work 'take1.out')) -and $plan.Dir.Min -eq 1 -and $plan.Env.Count -eq 2 -and $plan.Env['EXAMPLE_PROBE_OUT'] -ceq $plan.Dir.Path -and $null -eq $plan.Vars[0].Checked)
+    $odd = Get-HarnessProbePlan -ConfigDir $cfgDir -Scenario (& $probeScen 'take1' 'probe/x.JSON5x!') -Work $work
+    $shifted = Get-HarnessProbePlan -ConfigDir $cfgDir -Scenario (& $probeScen 'take1-shifted' 'probe/take1-shifted.json') -Work $work
+    & $add 'probe plan: an extension that is not plain letters and digits is dropped; a variant has its own places and its own source key' $false (
+        $odd.Vars[0].Path -ceq [IO.Path]::GetFullPath((Join-Path $work 'take1.probe-EXAMPLE_PROBE_SCRIPT')) -and $shifted.Vars[0].Key -ceq 'probe/take1-shifted.json' -and
+        $shifted.Vars[0].Path -ceq [IO.Path]::GetFullPath((Join-Path $work 'take1-shifted.probe-EXAMPLE_PROBE_SCRIPT.json')) -and $shifted.Dir.Path -ceq [IO.Path]::GetFullPath((Join-Path $work 'take1-shifted.out')))
+    & $add 'probe plan: none for a render without probe (no field, or null)' $true (
+        $null -eq (Get-HarnessProbePlan -ConfigDir $cfgDir -Scenario ([pscustomobject]@{ id = 'x'; kind = 'render' }) -Work $work) -and
+        $null -eq (Get-HarnessProbePlan -ConfigDir $cfgDir -Scenario ([pscustomobject]@{ id = 'x'; kind = 'render'; probe = $null }) -Work $work))
+
+    # The check of every launch's environment (pure)
+    $inWork = Join-Path $work 'take1.out'
+    $envWhy = { param($EnvValues) Test-HarnessLaunchEnvironment $EnvValues $work }
+    & $add 'launch environment: nothing, the job file and probe paths in the work directory pass' $false (
+        $null -eq (& $envWhy @{}) -and $null -eq (Test-HarnessLaunchEnvironment $null $work) -and $null -eq (& $envWhy @{ REAPER_HARNESS_JOB = (Join-Path $work 'x.job.lua') }) -and
+        $null -eq (& $envWhy @{ EXAMPLE_PROBE_OUT = $inWork; EXAMPLE_PROBE_SCRIPT = (Join-Path $work 'take1.probe-EXAMPLE_PROBE_SCRIPT.json') }))
+    $refusedEnv = @(
+        @{ L = 'a value outside the work directory'; V = @{ X_ONE = (Join-Path $root 'elsewhere') } }
+        @{ L = 'the work directory itself'; V = @{ X_ONE = $work } }
+        @{ L = 'the work directory with a trailing separator'; V = @{ X_ONE = "$work\" } }
+        @{ L = 'a relative path'; V = @{ X_ONE = 'take1.out' } }
+        @{ L = 'a path that leads out with ..'; V = @{ X_ONE = (Join-Path $work '..\x') } }
+        @{ L = 'a drive-relative path'; V = @{ X_ONE = 'C:x' } }
+        @{ L = 'the name PATH with a value in work'; V = @{ PATH = $inWork } }
+        @{ L = 'the name REAPER_X'; V = @{ REAPER_X = $inWork } }
+        @{ L = 'the job name in lower case'; V = @{ reaper_harness_job = $inWork } }
+        @{ L = 'a name that only starts with the job name'; V = @{ REAPER_HARNESS_JOB2 = $inWork } }
+        @{ L = 'the job name with a line break after it'; V = @{ "REAPER_HARNESS_JOB`n" = $inWork } }
+    )
+    $letThrough = @($refusedEnv | Where-Object { $null -eq (& $envWhy $_.V) } | ForEach-Object { $_.L })
+    & $add "launch environment: refused: $(@($refusedEnv | ForEach-Object { $_.L }) -join ', ') (let through: $($letThrough -join ', '))" $true ($letThrough.Count -eq 0)
+    & $add 'launch environment: a denied name says the harness may not set it' $true ((& $envWhy @{ PATH = $inWork }) -clike "*; the harness may not set it")
+    # Wherever the harness runs: REAPER starts in the work directory, so a relative value would mean something else there
+    $notFull = @(& $envWhy @{ X_ONE = 'take1.out' }; & $envWhy @{ X_ONE = 'C:x' })
+    & $add "launch environment: a relative and a drive-relative value are refused as not a full path ($($notFull -join ' | '))" $true (
+        ($notFull -join '|') -ceq 'the value of X_ONE is not a full path|the value of X_ONE is not a full path')
+    # A declared report name (exact) is held to the list of a report, the released one; every other name, a probe
+    # variable or whatever an extension asks for, to the strict one
+    $declaredWhy = { param($EnvValues, [string[]]$Declared) Test-HarnessLaunchEnvironment $EnvValues $work $Declared }
+    & $add 'launch environment: names of the added families pass when they are declared report names (HTTP_REPORT_PATH, NODE_REPORT, MY_PROXY, SSLKEYLOGFILE)' $false (
+        $null -eq (& $declaredWhy @{ HTTP_REPORT_PATH = $inWork; NODE_REPORT = $inWork; MY_PROXY = $inWork; SSLKEYLOGFILE = $inWork } @('HTTP_REPORT_PATH', 'NODE_REPORT', 'MY_PROXY', 'SSLKEYLOGFILE')))
+    $undeclared = @(
+        @{ L = 'HTTP_REPORT_PATH without report names'; V = @{ HTTP_REPORT_PATH = $inWork }; D = @(); W = "'HTTP_REPORT_PATH' starts with HTTP, *; the harness may not set it" }
+        @{ L = 'HTTP_REPORT_PATH when the report name is HTTP_REPORT'; V = @{ HTTP_REPORT_PATH = $inWork }; D = @('HTTP_REPORT'); W = "'HTTP_REPORT_PATH' starts with HTTP, *; the harness may not set it" }
+        @{ L = 'HTTP_REPORT_PATH when the report name differs in case'; V = @{ HTTP_REPORT_PATH = $inWork }; D = @('Http_Report_Path'); W = "'HTTP_REPORT_PATH' starts with HTTP, *; the harness may not set it" }
+        @{ L = 'the probe variable NODE_PROBE next to the report name NODE_REPORT'; V = @{ NODE_REPORT = $inWork; NODE_PROBE = $inWork }; D = @('NODE_REPORT'); W = "'NODE_PROBE' starts with NODE_, *; the harness may not set it" }
+        @{ L = 'MY_PROXY, not declared'; V = @{ MY_PROXY = $inWork }; D = @('MY_REPORT'); W = "'MY_PROXY' ends with _PROXY, which network libraries read; the harness may not set it" }
+        @{ L = 'SSLKEYLOGFILE, not declared'; V = @{ SSLKEYLOGFILE = $inWork }; D = @(); W = "'SSLKEYLOGFILE' is a variable Windows or a runtime reads; the harness may not set it" }
+        @{ L = 'PATH, declared as a report name all the same'; V = @{ PATH = $inWork }; D = @('PATH'); W = "'PATH' is a variable Windows or a runtime reads; the harness may not set it" }
+    )
+    $undeclaredGot = @($undeclared | ForEach-Object { [string](& $declaredWhy $_.V $_.D) })
+    $undeclaredLet = @(for ($i = 0; $i -lt $undeclared.Count; $i++) { if ($undeclaredGot[$i] -cnotlike $undeclared[$i].W) { "$($undeclared[$i].L): $($undeclaredGot[$i])" } })
+    & $add "launch environment: a name of the added families that is not a declared report name is refused, and a declared one still meets the list of a report: $(@($undeclared | ForEach-Object { $_.L }) -join ', ') (wrong: $($undeclaredLet -join ' | '))" $true ($undeclaredLet.Count -eq 0)
+    # The wiring: the context takes the configuration's report names, and each launch hands them to that check. The
+    # configuration is built by hand, so its probe name NODE_PROBE (validation refuses it) shows that the check holds a
+    # probe name to the strict list too; a REAPER of the round that could not be ended stops each launch right after it
+    $wiredConf = [pscustomobject]@{ Limits = [pscustomobject]@{ lockWaitSec = 1 }; Signal = $null; Plugins = [ordered]@{
+            rec = [pscustomobject]@{ Report = [pscustomobject]@{ Env = 'HTTP_REPORT_PATH' }; Probe = [ordered]@{} }
+            tb = [pscustomobject]@{ Report = $null; Probe = [ordered]@{ NODE_PROBE = $null } } } }
+    $wiredCtx = New-HarnessContext -ReaperExe 'stand-in' -WorkDir $work -Driver 'x' -Config $wiredConf -Locks @('Local\x')
+    $wiredCtx.StillRunning = [pscustomobject]@{ Pid = 0; Label = 'self-test'; Lock = $null }
+    $onceWhy = { param($EnvValues) try { $once = & @(Get-Module Scenarios)[0] { param($c, $h) Invoke-HarnessLaunchOnce -Ctx $c -HostArgs $h } $wiredCtx @{ Environment = $EnvValues }; "not refused: $($once.Status)" } catch { $_.Exception.Message } }
+    $asReport = & $onceWhy @{ HTTP_REPORT_PATH = $inWork }
+    $asProbe = & $onceWhy @{ NODE_PROBE = $inWork }
+    $asOther = & $onceWhy @{ NODE_X = $inWork }
+    & $add "launch wiring: the context holds the configuration's report names only, and a launch that sets the report name HTTP_REPORT_PATH passes the check ($(@($wiredCtx.ReportEnvNames) -join ','); $asReport)" $false (
+        (@($wiredCtx.ReportEnvNames) -join ',') -ceq 'HTTP_REPORT_PATH' -and $asReport -ceq 'not refused: Blocked' -and $wiredCtx.Launches -eq 0)
+    & $add "launch wiring: a launch that sets the probe name NODE_PROBE or the undeclared NODE_X is refused before anything is taken ($asProbe | $asOther)" $true (
+        $asProbe -clike "REAPER was not started: 'NODE_PROBE' starts with NODE_, *; the harness may not set it" -and
+        $asOther -clike "REAPER was not started: 'NODE_X' starts with NODE_, *; the harness may not set it" -and $wiredCtx.Launches -eq 0)
+
+    # The input files, before REAPER (one usage error for every problem; files of scenarios not picked are not read)
+    [IO.File]::WriteAllText((Join-Path $cfgDir 'probe/take1.json'), '{"gain":-6}')
+    $fs = [IO.File]::Create((Join-Path $cfgDir 'probe/big.json')); try { $fs.SetLength(1048577) } finally { $fs.Dispose() }
+    $fs = [IO.File]::Create((Join-Path $cfgDir 'probe/edge.json')); try { $fs.SetLength(1048576) } finally { $fs.Dispose() }
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $cfgDir 'probe/adir')
+    [IO.File]::WriteAllText((Join-Path $root 'out.json'), '{}')
+    $cfgObj = [pscustomobject]@{ ConfigDir = $cfgDir }
+    $readFiles = Read-HarnessProbeFiles -Config $cfgObj -Scenarios @((& $probeScen 'take1'), (& $probeScen 'take2'), (& $probeScen 'edge' 'probe/edge.json'))
+    $wantSha = (Get-FileHash -LiteralPath (Join-Path $cfgDir 'probe/take1.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+    & $add 'probe files: a file is read once, by its key: sha256 and bytes; 1 MiB exactly is allowed' $false (
+        $readFiles.Count -eq 2 -and $readFiles['probe/take1.json'].Sha256 -ceq $wantSha -and $readFiles['probe/take1.json'].Bytes -eq 11 -and $readFiles['PROBE/TAKE1.JSON'].Rel -ceq 'probe/take1.json' -and $readFiles['probe/edge.json'].Bytes -eq 1048576)
+    $absolute = Join-Path $cfgDir 'probe/take1.json'
+    $badScenarios = @((& $probeScen 'a' 'probe/big.json'), (& $probeScen 'b' '../out.json'), (& $probeScen 'c' $absolute), (& $probeScen 'd' 'probe/missing.json'), (& $probeScen 'e' 'probe/adir'), (& $probeScen 'f'))
+    $usage = try { $null = Read-HarnessProbeFiles -Config $cfgObj -Scenarios $badScenarios; '' } catch { $_.Exception.Message }
+    & $add "probe files: over 1 MiB, outside the directory, absolute, missing and a directory are one usage error naming all five ($usage)" $true (
+        $usage -clike 'USAGE: probe files: 5 problem(s): *' -and $usage -clike '*probe probe/big.json is larger than 1048576 bytes*' -and $usage -clike '*probe ../out.json cannot be used*' -and
+        $usage -clike '*must be relative*' -and $usage -clike '*probe probe/missing.json cannot be used*' -and $usage -clike '*probe probe/adir cannot be used*')
+    & $add 'probe files: a file only a scenario that is not picked names is not read' $true ($null -ne (Read-HarnessProbeFiles -Config $cfgObj -Scenarios @(& $probeScen 'take1')) -and -not (Test-Path -LiteralPath (Join-Path $cfgDir 'probe/unpicked.json')))
+
+    # Making the run: the copy of this launch and a new empty directory
+    $newCtx = { param([string]$WorkDir, $Known)
+        $null = New-Item -ItemType Directory -Force -Path $WorkDir
+        @{ Config = $cfgObj; Work = $WorkDir; Files = [Collections.Generic.List[string]]::new(); Dirs = [Collections.Generic.List[string]]::new(); ProbeFiles = $Known; ProbeRuns = @{}
+            Started = [Collections.Generic.List[object]]::new(); StillRunning = $null } }
+    $checked = Read-HarnessProbeFiles -Config $cfgObj -Scenarios @(& $probeScen 'take1')
+    $w6 = Join-Path $root 'w6'
+    $ctx6 = & $newCtx $w6 $checked
+    $ctx6.Started.Add([pscustomobject]@{ Pid = 111; StartUtc = $null })
+    $run6 = New-HarnessProbeRun -Ctx $ctx6 -Scenario (& $probeScen 'take1')
+    $copy6 = Join-Path $w6 'take1.probe-EXAMPLE_PROBE_SCRIPT.json'
+    $dir6 = Join-Path $w6 'take1.out'
+    & $add "probe run: the copy has the checked bytes and is a work file; the directory is new, empty and registered; the run is recorded ($($run6.Why))" $false (
+        $null -eq $run6.Why -and (Get-FileHash -LiteralPath $copy6 -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $wantSha -and $ctx6.Files -ccontains $copy6 -and
+        (Test-Path -LiteralPath $dir6 -PathType Container) -and @(Get-ChildItem -LiteralPath $dir6 -Force).Count -eq 0 -and $ctx6.Dirs -ccontains $dir6 -and
+        $run6.Env['EXAMPLE_PROBE_OUT'] -ceq $dir6 -and $run6.Env['EXAMPLE_PROBE_SCRIPT'] -ceq $copy6 -and $ctx6.ProbeRuns['take1'].From -eq 1)
+    $again = New-HarnessProbeRun -Ctx (& $newCtx $w6 $checked) -Scenario (& $probeScen 'take1')
+    & $add "probe run: a directory that is there already is not reused ($($again.Why))" $true ($again.Why -ceq 'the probe directory take1.out is there already' -and $again.Env.Count -eq 0)
+    $w6b = Join-Path $root 'w6b'
+    $ctx6b = & $newCtx $w6b $checked
+    [IO.File]::WriteAllText((Join-Path $cfgDir 'probe/take1.json'), '{"gain":-7}')
+    $changedRun = New-HarnessProbeRun -Ctx $ctx6b -Scenario (& $probeScen 'take1')
+    [IO.File]::WriteAllText((Join-Path $cfgDir 'probe/take1.json'), '{"gain":-6}')
+    & $add "probe run: an input changed since it was checked is not given to the plugin, and no copy is left ($($changedRun.Why))" $true (
+        $changedRun.Why -ceq 'probe file probe/take1.json changed since it was checked' -and -not (Test-Path -LiteralPath (Join-Path $w6b 'take1.probe-EXAMPLE_PROBE_SCRIPT.json')) -and -not $ctx6b.ProbeRuns.Contains('take1'))
+    $unchecked = New-HarnessProbeRun -Ctx (& $newCtx (Join-Path $root 'w6c') @{}) -Scenario (& $probeScen 'take1')
+    & $add "probe run: a file that was not checked before the start is never copied ($($unchecked.Why))" $true ($unchecked.Why -ceq 'probe file probe/take1.json was not checked before the start')
+    # The limit itself: <work>\take1.out of 140 characters is allowed (a name of 100 then fits in a path of 241), one of
+    # 141 is not
+    $workOf = { param([int]$DirLength) Join-Path $root ('d' * ($DirLength - $root.Length - 11)) }
+    $at140 = New-HarnessProbeRun -Ctx (& $newCtx (& $workOf 140) $checked) -Scenario (& $probeScen 'take1')
+    $dir140 = Join-Path (& $workOf 140) 'take1.out'
+    & $add "probe run: a directory path of 140 characters is allowed ($($dir140.Length) characters; $($at140.Why))" $false ($null -eq $at140.Why -and $dir140.Length -eq 140 -and (Test-Path -LiteralPath $dir140 -PathType Container))
+    $deep = & $workOf 141
+    $tooLong = New-HarnessProbeRun -Ctx (& $newCtx $deep $checked) -Scenario (& $probeScen 'take1')
+    & $add "probe run: a directory path of 141 characters, one over the limit, is refused before the render starts ($($tooLong.Why))" $true (
+        $tooLong.Why -ceq 'the probe directory path is too long for a plugin to write into it' -and (Join-Path $deep 'take1.out').Length -eq 141 -and -not (Test-Path -LiteralPath (Join-Path $deep 'take1.out')))
+    # A read-only file of the configuration gives a copy that is not read-only; a copy an earlier launch left is replaced
+    $roSource = Join-Path $cfgDir 'probe/take1.json'
+    [IO.File]::SetAttributes($roSource, [IO.FileAttributes]::ReadOnly)
+    try { $roRun = New-HarnessProbeRun -Ctx (& $newCtx (Join-Path $root 'w6e') $checked) -Scenario (& $probeScen 'take1') }
+    finally { [IO.File]::SetAttributes($roSource, [IO.FileAttributes]::Normal) }
+    $roCopy = Join-Path $root 'w6e/take1.probe-EXAMPLE_PROBE_SCRIPT.json'
+    & $add "probe run: the copy of a read-only file of the configuration is not read-only ($($roRun.Why))" $false (
+        $null -eq $roRun.Why -and [int]([IO.File]::GetAttributes($roCopy) -band [IO.FileAttributes]::ReadOnly) -eq 0)
+    $w6f = Join-Path $root 'w6f'
+    $null = New-Item -ItemType Directory -Force -Path $w6f
+    [IO.File]::WriteAllText((Join-Path $w6f 'take1.probe-EXAMPLE_PROBE_SCRIPT.json'), 'left by an earlier launch')
+    $overRun = New-HarnessProbeRun -Ctx (& $newCtx $w6f $checked) -Scenario (& $probeScen 'take1')
+    & $add "probe run: a copy an earlier launch left is replaced by one with the checked bytes ($($overRun.Why))" $false (
+        $null -eq $overRun.Why -and (Get-FileHash -LiteralPath (Join-Path $w6f 'take1.probe-EXAMPLE_PROBE_SCRIPT.json') -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $wantSha)
+    $plain = New-HarnessProbeRun -Ctx (& $newCtx (Join-Path $root 'w6d') $checked) -Scenario ([pscustomobject]@{ id = 'x'; kind = 'render'; probe = $null })
+    & $add 'probe run: nothing for a render without probe' $false ($null -eq $plain.Why -and $plain.Env.Count -eq 0)
+
+    # Collecting (Save-HarnessProbeFiles) with a hand-made Keep, Ctx and directory
+    $resDir = Join-Path $root 'results'
+    $null = New-Item -ItemType Directory -Force -Path $resDir
+    $outside = Join-Path $root 'outside'
+    $null = New-Item -ItemType Directory -Force -Path $outside
+    [IO.File]::WriteAllText((Join-Path $outside 'secret.json'), 'not the harness''s')
+    $made = { param([string]$WorkName, [string]$ScId = 'take1', [string]$WorkRoot = $root)
+        $c = & $newCtx (Join-Path $WorkRoot $WorkName) $checked
+        $c.Started.Add([pscustomobject]@{ Pid = 111; StartUtc = $null }) # the learn launch, before the run
+        $r = New-HarnessProbeRun -Ctx $c -Scenario (& $probeScen $ScId)
+        if ($r.Why) { throw $r.Why }
+        $c.Started.Add([pscustomobject]@{ Pid = 4242; StartUtc = $null }) # the scenario's own render
+        @{ Ctx = $c; Out = $r.Env['EXAMPLE_PROBE_OUT'] } }
+    $write = { param([string]$Into, [string[]]$Leaves) foreach ($l in $Leaves) { [IO.File]::WriteAllText((Join-Path $Into $l), "{""leaf"":""$l""}") } }
+    $collect = { param($m, [string]$KeepStamp, [string]$Status = 'PASS', [string]$ScId = 'take1') $k = New-HarnessKeep -ResultDir $resDir -Stamp $KeepStamp
+        @{ Keep = $k; Got = (Save-HarnessProbeFiles -Keep $k -Ctx $m.Ctx -Scenario (& $probeScen $ScId) -Round 1 -Status $Status -Detail 'frames=1') } }
+    $m7 = & $made 'w7'
+    & $write $m7.Out @('step-001.json', 'final.json', 'final.json.4242.tmp')
+    $r7 = & $collect $m7 'p7'
+    $dest7 = Join-Path $resDir 'renders/p7/run1/take1.out'
+    $f7 = $r7.Got.Facts
+    $hashOk = @($f7.files | Where-Object { $_.sha256 -cne (Get-HarnessSha256 (Join-Path $dest7 $_.name)) -or $_.bytes -ne ([IO.FileInfo]::new((Join-Path $dest7 $_.name))).Length }).Count -eq 0
+    & $add "probe collection: the files move to run1/<id>.out/ with their names, sizes and hashes; the detail says how many ($($r7.Got.Status): $($r7.Got.Detail))" $false (
+        $r7.Got.Status -ceq 'PASS' -and $r7.Got.Detail -ceq 'frames=1; probe: 3 files collected, 75 bytes, 1 temporary' -and $f7.dir -ceq 'run1/take1.out' -and $f7.collected -eq 3 -and $f7.left -eq 0 -and $f7.temporary -eq 1 -and
+        (@($f7.files | ForEach-Object { $_.name }) -join ',') -ceq 'final.json,final.json.4242.tmp,step-001.json' -and $hashOk -and @(Get-ChildItem -LiteralPath $m7.Out -Force).Count -eq 0 -and $f7.pid -eq 4242 -and
+        $f7.bytes -eq 75 -and (Test-Path -LiteralPath (Join-Path $resDir 'renders/p7/manifest.jsonl')))
+    & $add 'probe collection: the variables are recorded: the input''s key, sha256 and bytes; the directory''s min' $false (
+        $f7.variables.Count -eq 2 -and $f7.variables[0].name -ceq 'EXAMPLE_PROBE_SCRIPT' -and $f7.variables[0].path -ceq 'probe/take1.json' -and $f7.variables[0].sha256 -ceq $wantSha -and $f7.variables[0].bytes -eq 11 -and
+        $null -eq $f7.variables[0].min -and $f7.variables[1].kind -ceq 'dir' -and $null -eq $f7.variables[1].path -and $f7.variables[1].min -eq 1 -and $f7.variables[1].plugin -ceq 'tb')
+    # The same run directory once more (another scenario of the run): claimed once, so it is used again, not refused
+    $m7b = & $made 'w7b' 'take2'
+    & $write $m7b.Out @('final.json')
+    $again7 = Save-HarnessProbeFiles -Keep $r7.Keep -Ctx $m7b.Ctx -Scenario (& $probeScen 'take2') -Round 1 -Status 'PASS'
+    & $add "probe collection: the run directory is claimed once: the next scenario of the run (and keep) uses it again ($($again7.Detail))" $false (
+        $again7.Status -ceq 'PASS' -and (Test-Path -LiteralPath (Join-Path $resDir 'renders/p7/run1/take2.out/final.json')) -and '' -ceq (Get-HarnessKeepClaim $r7.Keep) -and $r7.Keep.Checked)
+    $m7c = & $made 'w7c'
+    & $write $m7c.Out @('final.json')
+    $other7 = & $collect $m7c 'p7'
+    & $add "probe collection: another run that started in the same second finds the run directory taken: nothing is moved ($($other7.Got.Status): $($other7.Got.Detail))" $true ($other7.Got.Status -ceq 'INCOMPLETE' -and $other7.Got.Detail -clike '*manifest.jsonl is there already*' -and (Test-Path -LiteralPath (Join-Path $m7c.Out 'final.json')))
+    $m8 = & $made 'w8'
+    & $write $m8.Out @('final.json', 'step-001.json')
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $resDir 'renders/p8/run1/take1.out')
+    [IO.File]::WriteAllText((Join-Path $resDir 'renders/p8/run1/take1.out/final.json'), 'taken')
+    $r8 = & $collect $m8 'p8'
+    & $add "probe collection: a place that is taken is never overwritten: that file stays in the work directory ($($r8.Got.Detail))" $true (
+        $r8.Got.Status -ceq 'INCOMPLETE' -and $r8.Got.Detail -clike '*; not collected: final.json is there already and is never overwritten*' -and [IO.File]::ReadAllText((Join-Path $resDir 'renders/p8/run1/take1.out/final.json')) -ceq 'taken' -and
+        (Test-Path -LiteralPath (Join-Path $m8.Out 'final.json')) -and $r8.Got.Facts.left -eq 1 -and $r8.Got.Facts.collected -eq 1)
+    $m9 = & $made 'w9'
+    & $write $m9.Out @('final.json')
+    $m9.Ctx.StillRunning = [pscustomobject]@{ Pid = 4242; Label = 'take1'; Lock = $null }
+    $r9 = & $collect $m9 'p9'
+    & $add "probe collection: nothing is looked at while a REAPER of the round may still write ($($r9.Got.Detail))" $true (
+        $r9.Got.Status -ceq 'INCOMPLETE' -and $r9.Got.Detail -clike '*; probe: nothing collected: a REAPER of this round could not be ended and may still write there' -and (Test-Path -LiteralPath (Join-Path $m9.Out 'final.json')) -and
+        $null -eq $r9.Got.Facts.left -and -not (Test-Path -LiteralPath (Join-Path $resDir 'renders/p9')))
+    $m10 = & $made 'w10'
+    Remove-Item -LiteralPath $m10.Out
+    $null = New-Item -ItemType Junction -Path $m10.Out -Target $outside
+    $r10 = & $collect $m10 'p10'
+    & $add "probe collection: a directory replaced by a junction is neither followed nor emptied ($($r10.Got.Detail))" $true (
+        $r10.Got.Status -ceq 'INCOMPLETE' -and $r10.Got.Detail -clike '*nothing collected: the directory was replaced by a link or junction' -and (Test-Path -LiteralPath (Join-Path $outside 'secret.json')) -and
+        -not (Test-Path -LiteralPath (Join-Path $resDir 'renders/p10')))
+    Remove-Item -LiteralPath $m10.Out # the junction only
+    # The work directory reached through a junction above it (a result directory may be): collected all the same
+    $realAbove = Join-Path $root 'real-above'
+    $null = New-Item -ItemType Directory -Force -Path $realAbove
+    $viaLink = Join-Path $root 'via-link'
+    $null = New-Item -ItemType Junction -Path $viaLink -Target $realAbove
+    $m11 = & $made 'w11' 'take1' $viaLink
+    & $write $m11.Out @('final.json')
+    $r11 = & $collect $m11 'p11'
+    & $add "probe collection: a link above the work directory is allowed; only the directory itself may not be one ($($r11.Got.Detail))" $false ($r11.Got.Status -ceq 'PASS' -and $r11.Got.Facts.collected -eq 1)
+    $m12 = & $made 'w12'
+    & $write $m12.Out @('final.json')
+    $r12 = & $collect $m12 'p12' 'FAIL'
+    & $add "probe collection: a failed render stays FAIL, its files are collected all the same ($($r12.Got.Detail))" $true ($r12.Got.Status -ceq 'FAIL' -and $r12.Got.Facts.collected -eq 1)
+    $m13 = & $made 'w13'
+    & $write $m13.Out @('final.json')
+    $k13 = New-HarnessKeep -ResultDir $resDir -Stamp 'p13'
+    $k13.Checked = $true; $k13.Refused = 'renders/p13 would not be under the result directory'
+    $r13 = Save-HarnessProbeFiles -Keep $k13 -Ctx $m13.Ctx -Scenario (& $probeScen 'take1') -Round 1 -Status 'PASS'
+    & $add "probe collection: a refused run directory moves nothing ($($r13.Detail))" $true (
+        $r13.Status -ceq 'INCOMPLETE' -and $r13.Detail -clike '*not collected: renders/p13 would not be under the result directory*' -and (Test-Path -LiteralPath (Join-Path $m13.Out 'final.json')) -and $r13.Facts.left -eq 1 -and $null -eq $r13.Facts.dir)
+    $c14 = & $newCtx (Join-Path $root 'w14') $checked
+    $r14 = Save-HarnessProbeFiles -Keep (New-HarnessKeep -ResultDir $resDir -Stamp 'p14') -Ctx $c14 -Scenario (& $probeScen 'take1') -Round 1 -Status 'PASS' -Detail 'x'
+    & $add "probe collection: a render that never made its directory is not a pass ($($r14.Detail))" $true ($r14.Status -ceq 'INCOMPLETE' -and $r14.Detail -ceq 'x; probe: the directory was not made' -and $null -eq $r14.Facts.dir -and $null -eq $r14.Facts.pid)
+    # A directory this round did not make is not looked at, even when it is there
+    $c14b = & $newCtx (Join-Path $root 'w14b') $checked
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'w14b/take1.out'); & $write (Join-Path $root 'w14b/take1.out') @('final.json')
+    $r14b = Save-HarnessProbeFiles -Keep (New-HarnessKeep -ResultDir $resDir -Stamp 'p14b') -Ctx $c14b -Scenario (& $probeScen 'take1') -Round 1 -Status 'PASS'
+    & $add 'probe collection: a directory that is there but was not made by this round is not collected from' $true ($r14b.Status -ceq 'INCOMPLETE' -and (Test-Path -LiteralPath (Join-Path $root 'w14b/take1.out/final.json')))
+    $m15 = & $made 'w15'
+    $null = 1..10001 | ForEach-Object { [IO.File]::Create((Join-Path $m15.Out "e$_.json")).Dispose() }
+    $r15 = & $collect $m15 'p15'
+    & $add "probe collection: more than 10000 entries: nothing is collected ($($r15.Got.Detail))" $true ($r15.Got.Status -ceq 'INCOMPLETE' -and $r15.Got.Detail -clike '*nothing collected: more than 10000 entries' -and -not (Test-Path -LiteralPath (Join-Path $resDir 'renders/p15')))
+    $m16 = & $made 'w16'
+    & $write $m16.Out @('final.json', 'step-001.json')
+    $held = [IO.File]::Open((Join-Path $m16.Out 'final.json'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    try { $r16 = & $collect $m16 'p16' } finally { $held.Dispose() }
+    & $add "probe collection: a file held open (tried again three times) stays where it is and the row is INCOMPLETE ($($r16.Got.Detail))" $true (
+        $r16.Got.Status -ceq 'INCOMPLETE' -and $r16.Got.Detail -clike '*final.json could not be moved there*' -and (Test-Path -LiteralPath (Join-Path $m16.Out 'final.json')) -and $r16.Got.Facts.collected -eq 1 -and $r16.Got.Facts.left -eq 1)
+    # A file another program holds for a moment (a scanner): a retry moves it. The holder says when it has the file open
+    $m16b = & $made 'w16b'
+    & $write $m16b.Out @('final.json')
+    $heldMark = Join-Path $root 'w16b-held'
+    $holdPsi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+    foreach ($part in '-NoProfile', '-NonInteractive', '-Command', '$h = [IO.File]::Open($env:HOLD_FILE, ''Open'', ''Read'', ''None''); [IO.File]::WriteAllText($env:HOLD_MARK, ''x''); Start-Sleep -Milliseconds 150; $h.Dispose()') { $holdPsi.ArgumentList.Add($part) }
+    $holdPsi.UseShellExecute = $false; $holdPsi.CreateNoWindow = $true
+    $holdPsi.Environment['HOLD_FILE'] = Join-Path $m16b.Out 'final.json'; $holdPsi.Environment['HOLD_MARK'] = $heldMark
+    $holdProc = [Diagnostics.Process]::Start($holdPsi)
+    $holdUntil = [datetime]::UtcNow.AddSeconds(20)
+    while (-not (Test-Path -LiteralPath $heldMark) -and -not $holdProc.HasExited -and [datetime]::UtcNow -lt $holdUntil) { Start-Sleep -Milliseconds 10 }
+    $wasHeld = Test-Path -LiteralPath $heldMark
+    $r16b = & $collect $m16b 'p16b'
+    $null = $holdProc.WaitForExit(20000)
+    & $add "probe collection: a file another program holds for a moment is moved on a retry ($($r16b.Got.Status): $($r16b.Got.Detail))" $false (
+        $wasHeld -and $r16b.Got.Status -ceq 'PASS' -and $r16b.Got.Facts.collected -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $m16b.Out 'final.json')))
+    # Only a sharing violation is tried again (Start-Sleep counted, not slept): three times for a held file, never for one
+    # that is gone
+    $renders = (Get-Command Move-HarnessKeptFile).Module
+    $naps = [Collections.Generic.List[int]]::new()
+    & $renders { param($l) Set-Item function:script:Start-Sleep { param([int]$Milliseconds) $l.Add($Milliseconds) }.GetNewClosure() } $naps
+    try {
+        $goneWhy = Move-HarnessKeptFile -From (Join-Path $root 'no-such.json') -To (Join-Path $resDir 'renders/p16c/gone.json') -ResultDir $resDir -Retry
+        $goneNaps = $naps.Count
+        $heldFile = Join-Path $root 'held-16c.json'; [IO.File]::WriteAllText($heldFile, '{}')
+        $h16c = [IO.File]::Open($heldFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try { $heldWhy = Move-HarnessKeptFile -From $heldFile -To (Join-Path $resDir 'renders/p16c/held.json') -ResultDir $resDir -Retry } finally { $h16c.Dispose() }
+    } finally { & $renders { Remove-Item function:script:Start-Sleep } }
+    & $add "probe collection: a move is tried again only after a sharing violation: three times, 200 ms apart, for a held file; never for a file that is gone ($goneNaps, then $($naps.Count))" $true (
+        $goneWhy -clike 'gone.json could not be moved there: *' -and $goneNaps -eq 0 -and $heldWhy -clike 'held.json could not be moved there: *' -and $naps.Count -eq 3 -and
+        @($naps | Where-Object { $_ -ne 200 }).Count -eq 0 -and (Test-Path -LiteralPath $heldFile))
+    # A collected file whose hash cannot be taken: the row says which, it has no hash or size, and it stays under renders
+    $m16d = & $made 'w16d'
+    & $write $m16d.Out @('final.json', 'step-001.json')
+    $unreadableHash = { param([string]$Path) if ($Path -clike '*take1.out?final.json') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $r16d = Invoke-WithModuleStub 'Save-HarnessProbeFiles' 'Get-HarnessSha256' $unreadableHash { & $collect $m16d 'p16d' }
+    $f16d = @($r16d.Got.Facts.files | Where-Object { $_.name -ceq 'final.json' })
+    & $add "probe collection: a collected file that cannot be read back: INCOMPLETE with its name, no sha256 or bytes, and it stays under renders ($($r16d.Got.Detail))" $true (
+        $r16d.Got.Status -ceq 'INCOMPLETE' -and $r16d.Got.Detail -ceq 'frames=1; probe: 2 files collected, 24 bytes; probe: collected, but final.json could not be read: the file is in use by another process' -and
+        $f16d.Count -eq 1 -and $null -eq $f16d[0].sha256 -and $null -eq $f16d[0].bytes -and (Test-Path -LiteralPath (Join-Path $resDir 'renders/p16d/run1/take1.out/final.json')))
+    # Held for a moment (two sharing violations): read on a retry
+    $m16e = & $made 'w16e'
+    & $write $m16e.Out @('final.json')
+    $busy = @{ N = 0 }
+    $briefly = { param([string]$Path)
+        if ($Path -clike '*take1.out?final.json') { $busy.N++; if ($busy.N -le 2) { throw [IO.IOException]::new('held by another process', -2147024864) } }
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }.GetNewClosure()
+    $r16e = Invoke-WithModuleStub 'Save-HarnessProbeFiles' 'Get-HarnessSha256' $briefly { & $collect $m16e 'p16e' }
+    & $add "probe collection: a collected file held for a moment is read on a retry ($($r16e.Got.Status): $($r16e.Got.Detail); $($busy.N) reads)" $false (
+        $r16e.Got.Status -ceq 'PASS' -and $busy.N -eq 3 -and $r16e.Got.Facts.files[0].sha256 -ceq (Get-HarnessSha256 (Join-Path $resDir 'renders/p16e/run1/take1.out/final.json')))
+    # An input copy that cannot be read back: noted, and the files are collected all the same
+    $m16f = & $made 'w16f'
+    & $write $m16f.Out @('final.json')
+    $inputHeld = { param([string]$Path) if ($Path -clike '*take1.probe-EXAMPLE_PROBE_SCRIPT.json') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $r16f = Invoke-WithModuleStub 'Save-HarnessProbeFiles' 'Get-HarnessSha256' $inputHeld { & $collect $m16f 'p16f' }
+    & $add "probe collection: an input copy that cannot be read back is INCOMPLETE, and the files are collected all the same ($($r16f.Got.Detail))" $true (
+        $r16f.Got.Status -ceq 'INCOMPLETE' -and $r16f.Got.Detail -ceq 'frames=1; probe: the probe input EXAMPLE_PROBE_SCRIPT could not be read back: the file is in use by another process; probe: 1 file collected, 21 bytes' -and
+        $null -ne $r16f.Got.Facts -and $r16f.Got.Facts.collected -eq 1 -and (Test-Path -LiteralPath (Join-Path $resDir 'renders/p16f/run1/take1.out/final.json')))
+    # A directory swapped for a link after its attributes were read: its real path is not the work directory's leaf
+    $m16g = & $made 'w16g'
+    & $write $m16g.Out @('final.json')
+    $swapped = { param([string]$Path, [int]$Depth = 0) $real = Guard\Resolve-HarnessRealPath $Path $Depth; ($Path -clike '*\w16g\take1.out') ? "$real-elsewhere" : $real }
+    $r16g = Invoke-WithModuleStub 'Save-HarnessProbeFiles' 'Resolve-HarnessRealPath' $swapped { & $collect $m16g 'p16g' }
+    & $add "probe collection: a directory whose real path is not in the work directory (swapped after its attributes were read) is not collected from ($($r16g.Got.Detail))" $true (
+        $r16g.Got.Status -ceq 'INCOMPLETE' -and $r16g.Got.Detail -clike '*; probe: nothing collected: the directory was replaced by a link or junction' -and (Test-Path -LiteralPath (Join-Path $m16g.Out 'final.json')) -and
+        -not (Test-Path -LiteralPath (Join-Path $resDir 'renders/p16g')))
+    $m17 = & $made 'w17'
+    & $write $m17.Out @('final.json')
+    [IO.File]::WriteAllText((Join-Path $root 'w17/take1.probe-EXAMPLE_PROBE_SCRIPT.json'), '{"gain":0}')
+    $r17 = & $collect $m17 'p17'
+    & $add "probe collection: an input copy the launch changed makes the row INCOMPLETE ($($r17.Got.Detail))" $true ($r17.Got.Status -ceq 'INCOMPLETE' -and $r17.Got.Detail -clike '*; probe: the probe input EXAMPLE_PROBE_SCRIPT changed during the launch*' -and $r17.Got.Facts.collected -eq 1)
+    $m18 = & $made 'w18'
+    $r18 = & $collect $m18 'p18'
+    & $add "probe collection: an empty directory with min 1 is no evidence ($($r18.Got.Detail))" $true ($r18.Got.Status -ceq 'INCOMPLETE' -and $r18.Got.Detail -ceq 'frames=1; probe: 0 files collected, 0 bytes; not collected: 0 files to collect, fewer than the 1 asked for (min)' -and $null -eq $r18.Got.Facts.dir)
+    $noDir = [pscustomobject]@{ id = 'take1'; kind = 'render'; probe = [ordered]@{ EXAMPLE_PROBE_SCRIPT = (& $entry 'EXAMPLE_PROBE_SCRIPT' 'file' 'probe/take1.json') } }
+    $c19 = & $newCtx (Join-Path $root 'w19') $checked
+    $null = New-HarnessProbeRun -Ctx $c19 -Scenario $noDir
+    $r19 = Save-HarnessProbeFiles -Keep (New-HarnessKeep -ResultDir $resDir -Stamp 'p19') -Ctx $c19 -Scenario $noDir -Round 1 -Status 'PASS' -Detail 'x'
+    & $add 'probe collection: without a dir variable the row keeps its status and lists the variables' $false (
+        $r19.Status -ceq 'PASS' -and $r19.Detail -ceq 'x' -and $null -eq $r19.Facts.dir -and $r19.Facts.files.Count -eq 0 -and $r19.Facts.collected -eq 0 -and $r19.Facts.left -eq 0 -and $r19.Facts.variables.Count -eq 1)
+    $r20 = Save-HarnessProbeFiles -Keep (New-HarnessKeep -ResultDir $resDir -Stamp 'p20') -Ctx @{ Work = $work } -Scenario (& $probeScen 'take1') -Round 1 -Status 'FAIL' -Detail 'x'
+    & $add "probe collection: an unexpected error is INCOMPLETE (FAIL stays FAIL) with no facts, never thrown ($($r20.Detail))" $true ($r20.Status -ceq 'FAIL' -and $r20.Detail -clike 'x; probe: collection stopped on an unexpected error: *' -and $null -eq $r20.Facts)
+
+    # The facts of the row and of the manifest line: dir relative to the result directory; a null dir stays null
+    $rowFacts = ConvertTo-HarnessProbeRowFacts $f7 'renders/p7'
+    $keptFacts = ConvertTo-HarnessKeptFacts ([ordered]@{ output = [ordered]@{ path = 'run1/take1.wav' }; stems = @(); comparison = $null; probe = $f7 }) 'renders/p7'
+    $nullDir = ConvertTo-HarnessProbeRowFacts $r18.Got.Facts 'renders/p18'
+    & $add 'probe facts: the row and facts.kept name the directory from the result directory; a null dir and null facts stay null' $false (
+        $rowFacts['dir'] -ceq 'renders/p7/run1/take1.out' -and $keptFacts['probe']['dir'] -ceq 'renders/p7/run1/take1.out' -and $keptFacts['output']['path'] -ceq 'renders/p7/run1/take1.wav' -and
+        $null -eq $nullDir['dir'] -and $null -eq (ConvertTo-HarnessProbeRowFacts $null 'renders/x') -and $rowFacts['files'][0]['name'] -ceq 'final.json' -and $f7.dir -ceq 'run1/take1.out' -and
+        $null -eq (ConvertTo-HarnessKeptFacts ([ordered]@{ output = $null; stems = @(); comparison = $null; probe = $null }) 'renders/x')['probe'])
+    $leaky = [ordered]@{ variables = @([ordered]@{ name = 'EXAMPLE_PROBE_SCRIPT'; path = 'D:\Plug-ins\probe\take1.json' }); dir = 'run1/take1.out'
+        files = @([ordered]@{ name = 'final.json'; note = "Could not find a part of the path 'C:\audio work\x.json'." }) }
+    $maskedText = ConvertTo-HarnessJsonText -Value (ConvertTo-HarnessProbeRowFacts $leaky 'renders/p7')
+    & $add "probe facts: a local path anywhere in the probe facts is masked in the row ($maskedText)" $true (
+        $maskedText -cnotmatch '[A-Za-z]:[\\/]' -and $maskedText.Contains('"path":"<path>"') -and $maskedText.Contains('renders/p7/run1/take1.out'))
+
+    # The cleanup after a green round: never recursive, never through a link
+    $emptyDir = Join-Path $root 'clean-empty'; $null = New-Item -ItemType Directory -Path $emptyDir
+    $fullDir = Join-Path $root 'clean-full'; $null = New-Item -ItemType Directory -Path $fullDir; [IO.File]::WriteAllText((Join-Path $fullDir 'x.json'), '{}')
+    $linkDir = Join-Path $root 'clean-link'; $null = New-Item -ItemType Junction -Path $linkDir -Target $emptyDir
+    $linkGone = Remove-HarnessEmptyDirectory -Path $linkDir
+    $fileOnly = Join-Path $root 'clean-file.json'; [IO.File]::WriteAllText($fileOnly, '{}')
+    & $add 'probe cleanup: an empty directory is removed; one with a file in it, a junction and a file are left as they are' $true (
+        -not $linkGone -and (Test-Path -LiteralPath $linkDir) -and -not (Remove-HarnessEmptyDirectory -Path $fullDir) -and (Test-Path -LiteralPath (Join-Path $fullDir 'x.json')) -and
+        -not (Remove-HarnessEmptyDirectory -Path $fileOnly) -and (Test-Path -LiteralPath $fileOnly -PathType Leaf) -and
+        (Remove-HarnessEmptyDirectory -Path $emptyDir) -and -not (Test-Path -LiteralPath $emptyDir) -and -not (Remove-HarnessEmptyDirectory -Path (Join-Path $root 'nothing-here')))
+    Remove-Item -LiteralPath $linkDir, $viaLink # the junctions only
     $cases
 }
 
@@ -2016,6 +4305,42 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
         $why = @(foreach ($n in $c.N) { [string](Test-HarnessReportEnvName $n) })
         & $add "report variable: refused, $($c.L) ($($why -join ' | '))" $true ($why.Count -eq $c.N.Count -and @($why | Where-Object { -not $_ -or ($c.W -and $_ -cnotlike "*starts with $($c.W),*") }).Count -eq 0)
     }
+    # The families that load a file or take options in whatever a plugin links (TLS, proxies, language runtimes, git,
+    # browsers): refused for a probe variable and at launch (-Strict); a report variable keeps the list of the released
+    # version, so a configuration valid before stays valid
+    $families = @(
+        @{ L = 'TLS names (a key log, a CA bundle)'; N = 'SSLKEYLOGFILE', 'SSL_CERT_FILE', 'OPENSSL_CONF', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE'; W = '' }
+        @{ L = 'runtime names (Node, Java, Perl, Ruby)'; N = 'NODE_OPTIONS', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', 'PERL5LIB', 'RUBYOPT'; W = '' }
+        @{ L = 'git and browser names'; N = 'GIT_SSH_COMMAND', 'CHROME_PATH', 'MSEDGE_ARGS'; W = '' }
+        @{ L = 'proxy names (HTTP_PROXY, HTTPS_PROXY, NO_PROXY, ALL_PROXY and any name ending in _PROXY)'; N = 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'MY_PROXY'; W = '' }
+        @{ L = 'names only the prefix HTTP, NO_PROXY or ALL_PROXY catches (not ending in _PROXY)'; N = 'HTTP_CA_FILE', 'HTTPS_CA_FILE', 'NO_PROXY_LIST', 'ALL_PROXY_X'; W = '' }
+    )
+    foreach ($c in $families) {
+        $why = @(foreach ($n in $c.N) { [string](Test-HarnessReportEnvName $n -What 'a probe variable' -Strict) })
+        & $add "probe variable: refused, $($c.L) ($($why -join ' | '))" $true ($why.Count -eq $c.N.Count -and @($why | Where-Object { -not $_ -or $_ -cnotlike '*; a probe variable may not set it' }).Count -eq 0)
+        $reportLet = @($c.N | Where-Object { $null -ne (Test-HarnessReportEnvName $_) })
+        & $add "report variable: accepted as in the released version, $($c.L) (refused: $($reportLet -join ', '))" $false ($reportLet.Count -eq 0)
+    }
+    # One name, two answers: a report may have it, a probe variable may not
+    $sameName = @(
+        @{ N = 'NODE_REPORT'; T = "'NODE_REPORT' starts with NODE_, which REAPER, what it loads, WebView2, a runtime or the harness reads; a probe variable may not set it" }
+        @{ N = 'HTTP_REPORT_PATH'; T = "'HTTP_REPORT_PATH' starts with HTTP, which REAPER, what it loads, WebView2, a runtime or the harness reads; a probe variable may not set it" }
+        @{ N = 'MY_PROXY'; T = "'MY_PROXY' ends with _PROXY, which network libraries read; a probe variable may not set it" }
+    )
+    & $add "report variable: NODE_REPORT, HTTP_REPORT_PATH and MY_PROXY are accepted for a report" $false (@($sameName | Where-Object { $null -ne (Test-HarnessReportEnvName $_.N) }).Count -eq 0)
+    foreach ($c in $sameName) {
+        $probeWhy = Test-HarnessReportEnvName $c.N -What 'a probe variable' -Strict
+        & $add "probe variable: $($c.N) is refused, with the reason ($probeWhy)" $true ($probeWhy -ceq $c.T)
+    }
+    $strictLet = @($refused | Where-Object { $null -eq (Test-HarnessReportEnvName $_ -Strict) })
+    & $add "probe variable: every name a report may not have is refused too (let through: $($strictLet -join ', '))" $true ($strictLet.Count -eq 0)
+    & $add 'report variable: names that only contain a refused word are accepted, for a probe variable too (PROXY_X, MY_HTTP, NODEX is not NODE_)' $false (@(@('PROXY_X', 'MY_HTTP', 'NODEX', 'GITX') | Where-Object { $null -ne (Test-HarnessReportEnvName $_ -Strict) }).Count -eq 0)
+    # The same list names who would set it: a report (default), a probe variable, the harness
+    & $add 'report variable: -What names who would set it; without it every text says a report' $true (
+        (Test-HarnessReportEnvName 'APPDATA' -What 'a probe variable') -ceq "'APPDATA' is a variable Windows or a runtime reads; a probe variable may not set it" -and
+        (Test-HarnessReportEnvName 'REAPER_X' -What 'the harness') -clike "*starts with REAPER_, *; the harness may not set it" -and
+        (Test-HarnessReportEnvName 'APPDATA') -ceq "'APPDATA' is a variable Windows or a runtime reads; a report may not set it")
+    & $add 'report variable: a name with a line break after it is refused (the pattern holds for the whole text)' $true ((Test-HarnessReportEnvName "FIXTURE_REPORT_JSON`n") -clike '*must match*')
     # The plan of one step: only plugins of the layout that declare a report
     $rep = { param($Env, [string[]]$Fields, $PidField = 'pid') [pscustomobject]@{ Env = $Env; Fields = $Fields; PidField = $PidField; PeriodMs = 250 } }
     $plugins = [ordered]@{ rec = [pscustomobject]@{ Report = (& $rep 'REC_JSON' @('blocks', 'opens')) }; mon = [pscustomobject]@{ Report = $null }; spare = [pscustomobject]@{ Report = (& $rep 'SPARE_JSON' @('x') '') } }
@@ -2103,7 +4428,7 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
         foreach ($k in $Set.get_Keys()) { $v[$k] = $Set[$k] }
         [pscustomobject]$v
     }
-    $win = [pscustomobject]@{ Plugin = 'rec'; Count = 20; MaxBlockDiff = 4; Fx = 1 }
+    $win = [pscustomobject]@{ Plugin = 'rec'; Count = 20; HoldMs = 0; MaxBlockDiff = 4; Fx = 1 }
     $okWin = Test-HarnessTransportState -State (& $st $win) -Row (& $rowOf)
     & $add "windows: 20 of 20 opened and closed, the chain ran with the device: PASS ($($okWin.Line))" $false ($okWin.Status -ceq 'PASS' -and $okWin.Line -clike '* windows=20/20 of 20')
     & $add 'windows: a chain 4 blocks behind the device is within the tolerance' $false ((Test-HarnessTransportState -State (& $st $win) -Row (& $rowOf @{ blocks = 6 })).Status -ceq 'PASS')
@@ -2121,6 +4446,96 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     }
     $noCount = Test-HarnessTransportState -State (& $st $win) -Row (& $rowOf @{ win_open = $null })
     & $add 'windows: no window counts from the driver is no evidence' $true ($noCount.Status -ceq 'INCOMPLETE' -and $noCount.Line -clike '*no evidence: the driver reported no window counts')
+    # A window held open (holdMs): the shortest hold the driver reports is judged against it
+    $winHeld = [pscustomobject]@{ Plugin = 'rec'; Count = 20; HoldMs = 5000; MaxBlockDiff = 4; Fx = 1 }
+    $heldOk = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = 5003 })
+    $heldJust = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = 5000 })
+    & $add "windows held: a hold of at least holdMs passes, and the line says how long right after the window counts ($($heldOk.Line))" $false (
+        $heldOk.Status -ceq 'PASS' -and $heldOk.Line -clike '* windows=20/20 of 20 held=5003/5000ms' -and $heldJust.Status -ceq 'PASS')
+    $heldShort = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = 4999 })
+    & $add "windows held: a hold 1 ms short fails, for that alone ($($heldShort.Line))" $true (
+        $heldShort.Status -ceq 'FAIL' -and @($heldShort.Problems).Count -eq 1 -and $heldShort.Problems[0] -ceq 'the window of rec was held 4999 of 5000 ms')
+    $heldNone = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = $null })
+    $heldUnread = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf)
+    & $add "windows held: no hold time from the driver is no evidence ($($heldNone.Line))" $true (
+        @($heldNone, $heldUnread | Where-Object { $_.Status -ceq 'INCOMPLETE' -and @($_.Problems).Count -eq 1 -and $_.Line -clike '* windows=20/20 of 20 held=/5000ms; no evidence: the driver reported no hold time' }).Count -eq 2)
+    $sent = @((Test-HarnessTransportState -State (& $st $win) -Row (& $rowOf @{ win_held = 1 })), (Test-HarnessTransportState -State (& $st $win) -Row (& $rowOf @{ win_held = $null })))
+    & $add "windows held: without holdMs a win_held the driver sent is not looked at, and the line has no held= ($($sent[0].Line))" $false (
+        @($sent | Where-Object { $_.Status -ceq 'PASS' -and $_.Line -cnotlike '*held=*' }).Count -eq 2)
+    $winOlder = [pscustomobject]@{ Plugin = 'rec'; Count = 20; MaxBlockDiff = 4; Fx = 1 }
+    & $add 'windows held: the windows of an older caller or an extension, without HoldMs, are judged, timed and given to the driver as without a hold, and nothing throws' $false (& $holds {
+            $olderJudged = Test-HarnessTransportState -State (& $st $winOlder) -Row (& $rowOf @{ win_held = 1 })
+            $olderTimed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $winOlder }) }
+            $zeroTimed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $win }) }
+            $olderJob = Get-HarnessTransportJob -Scenario ([pscustomobject]@{ track = 'Voice'; sr = 48000; settleSamples = $null; feed = $null; states = @(& $st $winOlder) }) -Layout ([pscustomobject]@{ Tracks = @([pscustomobject]@{ Name = 'Voice' }) }) `
+                -Tools @{ 'harness-block-probe' = 'JS:p'; 'harness-feed' = 'JS:f' } -RecordDir 'R'
+            $olderJudged.Status -ceq 'PASS' -and $olderJudged.Line -cnotlike '*held=*' -and (Get-HarnessTransportTimeout -Scenario $olderTimed -LuaTimeoutSec 60) -eq (Get-HarnessTransportTimeout -Scenario $zeroTimed -LuaTimeoutSec 60) -and
+            (@($olderJob.states[0].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx' })
+    # The shortest hold as the driver writes it: read for a state that holds its windows, and only then
+    $heldFacts = @{ st1_win_open = '20'; st1_win_closed = '20'; st1_win_held = '5003.0' }
+    foreach ($k in 'clock', 'clock_samples', 'blocks', 'samples', 'silent', 'signal', 'left', 'right', 'equal', 'fed', 'fed_samples', 'playstate', 'arm', 'monitor', 'monitoring') { $heldFacts["st1_$k"] = '3' }
+    $heldRow = Read-HarnessTransportRow $heldFacts 1 -Held
+    $plainRow = Read-HarnessTransportRow $heldFacts 1
+    & $add 'windows held: the shortest hold is read from st<n>_win_held for a state that holds its windows' $false (& $holds { $heldRow.win_held -eq 5003 -and $heldRow.win_open -eq 20 })
+    & $add 'windows held: for a state without holdMs a win_held the driver sent is not read, so its facts have none' $false (& $holds { $null -ne $plainRow -and $null -eq $plainRow.PSObject.Properties['win_held'] -and $plainRow.win_open -eq 20 })
+    # Shots of a held window (windows.capture): a state is judged by whether each was taken, never by what is in it
+    $winShots = [pscustomobject]@{ Plugin = 'rec'; Count = 20; HoldMs = 5000; MaxBlockDiff = 4; Fx = 1; Capture = [int[]]@(0, 300, 5000) }
+    $shotsOf = {
+        param([hashtable]$NotTaken = @{})
+        , @(foreach ($ms in 0, 300, 5000) {
+                $listed = [ordered]@{ at = $ms; held = $ms + 2; wallMs = $ms + 5; name = "s-$ms.png"; taken = $true; problem = $null; path = $null; bytes = $null; sha256 = $null; width = 640; height = 427; view = $null; dpi = 96 }
+                if ($NotTaken.Contains($ms)) { $listed.taken = $false; $listed.problem = $NotTaken[$ms]; $listed.width = $null; $listed.height = $null; $listed.dpi = $null }
+                $listed
+            })
+    }
+    $shotsAll = Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_held = 5003 }) -Shots (& $shotsOf)
+    & $add "shots: three shots taken: PASS, the line says how many right after the hold ($($shotsAll.Line))" $false (
+        $shotsAll.Status -ceq 'PASS' -and @($shotsAll.Problems).Count -eq 0 -and $shotsAll.Line -clike '* windows=20/20 of 20 held=5003/5000ms shots=3/3')
+    $shotLate = Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_held = 5003 }) -Shots (& $shotsOf @{ 5000 = 'no answer within 10 s' })
+    & $add "shots: a shot not taken makes a passing state INCOMPLETE, with its reason as the only problem ($($shotLate.Line))" $true (
+        $shotLate.Status -ceq 'INCOMPLETE' -and @($shotLate.Problems).Count -eq 1 -and $shotLate.Problems[0] -ceq 'shot s-5000.png not taken: no answer within 10 s' -and
+        $shotLate.Line.EndsWith(' held=5003/5000ms shots=2/3; not taken: s-5000.png (no answer within 10 s)', [StringComparison]::Ordinal))
+    $never = 'it was never asked for: the window did not open, or the request could not be written'
+    $shotFail = Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_open = 0; win_closed = 0; win_held = 0 }) -Shots (& $shotsOf @{ 0 = $never; 300 = $never; 5000 = $never })
+    & $add "shots: a failing state with shots not taken stays FAIL and lists both ($($shotFail.Line))" $true (
+        $shotFail.Status -ceq 'FAIL' -and $shotFail.Problems -ccontains 'the window of rec opened 0 of 20 times' -and $shotFail.Problems -ccontains "shot s-300.png not taken: $never" -and
+        $shotFail.Line -clike "* shots=0/3; failed: *; not taken: s-0.png ($never), s-300.png ($never), s-5000.png ($never)")
+    $shotGap = Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_held = $null }) -Shots (& $shotsOf @{ 300 = 'the window was gone before the shot was taken' })
+    & $add "shots: a state without evidence stays INCOMPLETE and lists the shot not taken after the gap ($($shotGap.Line))" $true (
+        $shotGap.Status -ceq 'INCOMPLETE' -and @($shotGap.Problems).Count -eq 2 -and $shotGap.Problems[1] -ceq 'shot s-300.png not taken: the window was gone before the shot was taken' -and
+        $shotGap.Line.EndsWith('; no evidence: the driver reported no hold time; not taken: s-300.png (the window was gone before the shot was taken)', [StringComparison]::Ordinal))
+    $noAsk = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = 5003 })
+    $shotRow = Read-HarnessTransportRow ($heldFacts + @{ st1_shot1 = 'done'; st1_shot1_held = '2'; st1_shot1_wall = '5' }) 1 -Held
+    & $add "shots: a state without capture has nothing about shots in its line or its row, whatever the driver sent ($($noAsk.Line))" $false (& $holds {
+            $noAsk.Status -ceq 'PASS' -and $noAsk.Line -cnotlike '*shot*' -and $null -ne $shotRow -and @($shotRow.PSObject.Properties | Where-Object { $_.Name -clike '*shot*' }).Count -eq 0 })
+    $unlisted = @((Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_held = 5003 })), (Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_held = 5003 }) -Shots @((& $shotsOf)[0])))
+    $unlistedFail = Test-HarnessTransportState -State (& $st $winShots) -Row (& $rowOf @{ win_open = 19; win_held = 5003 })
+    & $add "shots: asked for and not listed, or fewer listed than asked, is INCOMPLETE; a FAIL stays FAIL ($($unlisted[0].Line))" $true (
+        @($unlisted | Where-Object { $_.Status -ceq 'INCOMPLETE' -and @($_.Problems).Count -eq 1 -and $_.Problems[0] -ceq 'shots were asked for and not reported' -and $_.Line -clike '*; not taken: shots were asked for and not reported' }).Count -eq 2 -and
+        $unlistedFail.Status -ceq 'FAIL' -and $unlistedFail.Problems -ccontains 'shots were asked for and not reported')
+    $nothing = 'the driver reported nothing about it'
+    $unseenShots = Test-HarnessTransportState -State (& $st $winShots) -Row $null -Shots (& $shotsOf @{ 0 = $nothing; 300 = $nothing; 5000 = $nothing })
+    & $add "shots: a state not observed lists its shots as not taken ($($unseenShots.Line))" $true (
+        $unseenShots.Status -ceq 'INCOMPLETE' -and @($unseenShots.Problems).Count -eq 4 -and $unseenShots.Line -ceq "s: not observed; not taken: s-0.png ($nothing), s-300.png ($nothing), s-5000.png ($nothing)")
+    & $add 'shots: held windows of an older caller or an extension, without Capture, are judged and given to the driver without shots, and nothing throws' $false (& $holds {
+            $olderHeld = Test-HarnessTransportState -State (& $st $winHeld) -Row (& $rowOf @{ win_held = 5003 }) -Shots $null
+            $olderPlan = Get-HarnessCapturePlan -Scenario ([pscustomobject]@{ id = 'old'; states = @(& $st $winHeld) }) -Work $Tmp
+            $olderHeldJob = Get-HarnessTransportJob -Scenario ([pscustomobject]@{ track = 'Voice'; sr = 48000; settleSamples = $null; feed = $null; states = @(& $st $winHeld) }) -Layout ([pscustomobject]@{ Tracks = @([pscustomobject]@{ Name = 'Voice' }) }) `
+                -Tools @{ 'harness-block-probe' = 'JS:p'; 'harness-feed' = 'JS:f' } -RecordDir 'R' -Capture $olderPlan
+            $olderHeld.Status -ceq 'PASS' -and $olderHeld.Line -cnotlike '*shots=*' -and $null -eq $olderPlan -and @(Get-HarnessTransportCapture $winHeld).Count -eq 0 -and @(Get-HarnessTransportCapture $null).Count -eq 0 -and
+            (@($olderHeldJob.states[0].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx,hold' })
+    # The driver is never sent an offset past the hold, nor shots for a window without one: a hand-built state's others
+    # are then not taken
+    $pastHold = & $st ([pscustomobject]@{ Plugin = 'rec'; Count = 1; HoldMs = 1000; MaxBlockDiff = 4; Fx = 1; Capture = [int[]]@(500, 2000) })
+    $noHoldShots = & $st ([pscustomobject]@{ Plugin = 'rec'; Count = 1; HoldMs = 0; MaxBlockDiff = 4; Fx = 1; Capture = [int[]]@(0) })
+    $noHoldShots.Name = 't'
+    $handScenario = [pscustomobject]@{ id = 'hand'; track = 'Voice'; sr = 48000; settleSamples = $null; feed = $null; states = @($pastHold, $noHoldShots) }
+    $handPlan = Get-HarnessCapturePlan -Scenario $handScenario -Work $Tmp
+    $handJob = Get-HarnessTransportJob -Scenario $handScenario -Layout ([pscustomobject]@{ Tracks = @([pscustomobject]@{ Name = 'Voice' }) }) -Tools @{ 'harness-block-probe' = 'JS:p'; 'harness-feed' = 'JS:f' } -RecordDir 'R' -Capture $handPlan
+    $handJudged = Test-HarnessTransportState -State $pastHold -Row (& $rowOf @{ win_open = 1; win_closed = 1; win_held = 1003 }) -Shots (Get-HarnessShotFacts -Plan $handPlan -Facts @{ st1_shot1 = 'gone' } -StateNo 1)
+    & $add "shots: the driver is sent only the offsets up to the hold, and none for a window without a hold; a hand-built state's shot past its hold is not taken ($($handJudged.Line))" $true (& $holds {
+            @($handJob.states[0].windows.capture).Count -eq 1 -and $handJob.states[0].windows.capture[0].at -eq 500 -and (@($handJob.states[1].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx' -and
+            $handJudged.Status -ceq 'INCOMPLETE' -and $handJudged.Problems -ccontains "shot s-2000.png not taken: $nothing" -and $handJudged.Problems -ccontains 'shot s-500.png not taken: the window was gone before the shot was taken' })
     $readings = { param($Start, $End) @{ Start = $Start; End = $End } }
     $repOk = Test-HarnessTransportState -State (& $st $win $crit) -Row (& $rowOf) -Readings (& $readings (& $val 100 3) (& $val 150 23))
     & $add "state report: criteria met with the windows: PASS, the line says what the plugin reported ($($repOk.Line))" $false ($repOk.Status -ceq 'PASS' -and $repOk.Line -clike '* windows=20/20 of 20 report rec.opens=23 (+20) rec.blocks=150 (+50)')
@@ -2150,10 +4565,26 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'render files: a stem that is not there is a gap, and it is named' $true ((Get-HarnessRenderGap $wavFile @($stemFile)) -ceq 'the render produced no stem file gap-stem.wav')
     [IO.File]::WriteAllText($stemFile, 'x')
     & $add 'render files: all of them there is no gap' $false ($null -eq (Get-HarnessRenderGap $wavFile @($stemFile)))
+    # With a tail every file must have exactly the frames asked for
+    $gapWav = { param([string]$GapLeaf, [int]$GapFrames) $p = Join-Path $Tmp $GapLeaf; [HarnessWav]::Write($p, 48000, 2, 'float32', $false, [double[]]::new(2 * $GapFrames)); $p }
+    $gapMaster = & $gapWav 'gap-m.wav' 10; $gapStem = & $gapWav 'gap-s.wav' 10; $gapShort = & $gapWav 'gap-short.wav' 9
+    & $add 'render files: with a tail, files of exactly the frames asked for are no gap' $false ($null -eq (Get-HarnessRenderGap $gapMaster @($gapStem) 10))
+    & $add 'render files: with a tail, a master one frame short is a gap, named with its frames' $true ((Get-HarnessRenderGap $gapShort @($gapStem) 10) -ceq 'the render gap-short.wav has 9 frames, not 10: the tail was not rendered as asked')
+    & $add 'render files: with a tail, a stem one frame short is a gap, and it is named' $true ((Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 10) -ceq 'the render gap-short.wav has 9 frames, not 10: the tail was not rendered as asked')
+    & $add 'render files: with a tail, a file whose header cannot be read is a gap; without one no header is read' $true (
+        (Get-HarnessRenderGap $wavFile @() 10) -clike 'the render gap.wav cannot be read: WAV: *' -and $null -eq (Get-HarnessRenderGap $wavFile @($stemFile) 0))
     # The time the step gets, and what the driver is told
     $timed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $win }, [pscustomobject]@{ Samples = 9600; Windows = $null }) }
-    & $add 'transport timeout: 20 s more for every window opened and closed, 60 s a state with reports' $false (
-        [Math]::Abs((Get-HarnessTransportTimeout -Scenario $timed -LuaTimeoutSec 60) - 501.5) -lt 1e-9 -and [Math]::Abs((Get-HarnessTransportTimeout -Scenario $timed -LuaTimeoutSec 60 -Reports) - 621.5) -lt 1e-9)
+    & $add 'transport timeout: 20 s more for every window opened and closed, 60 s a state with reports' $false (& $holds {
+        [Math]::Abs((Get-HarnessTransportTimeout -Scenario $timed -LuaTimeoutSec 60) - 501.5) -lt 1e-9 -and [Math]::Abs((Get-HarnessTransportTimeout -Scenario $timed -LuaTimeoutSec 60 -Reports) - 621.5) -lt 1e-9 })
+    $heldTimed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = [pscustomobject]@{ Plugin = 'rec'; Count = 2; HoldMs = 5000; MaxBlockDiff = 4; Fx = 1 } }) }
+    $unwindowed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $null }) }
+    & $add 'transport timeout: 2 windows held 5000 ms each add 2 x (20 + 3 x 5) s' $false (& $holds {
+        [Math]::Abs((Get-HarnessTransportTimeout -Scenario $heldTimed -LuaTimeoutSec 60) - (Get-HarnessTransportTimeout -Scenario $unwindowed -LuaTimeoutSec 60) - 70) -lt 1e-9 })
+    $shotTimed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = [pscustomobject]@{ Plugin = 'rec'; Count = 2; HoldMs = 5000; MaxBlockDiff = 4; Fx = 1; Capture = [int[]]@(0, 300, 5000) } }) }
+    & $add 'transport timeout: three shots add 10 s each, on top of 2 x (20 + 3 x 5) s for the two windows held 5000 ms; held windows without Capture add none' $false (& $holds {
+        [Math]::Abs((Get-HarnessTransportTimeout -Scenario $shotTimed -LuaTimeoutSec 60) - (Get-HarnessTransportTimeout -Scenario $unwindowed -LuaTimeoutSec 60) - 100) -lt 1e-9 -and
+        [Math]::Abs((Get-HarnessTransportTimeout -Scenario $shotTimed -LuaTimeoutSec 60) - (Get-HarnessTransportTimeout -Scenario $heldTimed -LuaTimeoutSec 60) - 30) -lt 1e-9 })
     # What a configuration makes of reports and windows
     $cfgText = @'
 { "schema": 1, "name": "t",
@@ -2161,7 +4592,7 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
   "layouts": { "one": { "tracks": [ { "name": "Voice", "source": true, "fx": [ { "plugin": "mon" }, { "plugin": "rec" } ] } ] } },
   "scenarios": [
     { "id": "t1", "kind": "transport", "layout": "one", "states": [
-      { "name": "p", "transport": "play", "arm": false, "monitor": "off", "windows": { "plugin": "rec", "count": 20 }, "expect": { "report": { "rec": { "editorOpens": { "delta": 20 }, "blocksRealtime": { "delta": { "min": 1 } } } } } },
+      { "name": "p", "transport": "play", "arm": false, "monitor": "off", "windows": { "plugin": "rec", "count": 20, "holdMs": 5000, "capture": [0, 300, 5000] }, "expect": { "report": { "rec": { "editorOpens": { "delta": 20 }, "blocksRealtime": { "delta": { "min": 1 } } } } } },
       { "name": "q", "transport": "play", "arm": false, "monitor": "off", "windows": { "plugin": "mon", "count": 3, "maxBlockDiff": 9 } } ] },
     { "id": "r1", "kind": "render", "layout": "one", "host": { "runFxWhenStopped": false, "informOfflineState": false }, "report": { "rec": { "blocksRealtime": { "value": 0 } } } } ] }
 '@
@@ -2170,10 +4601,14 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     & $add "configuration: windows by the plugin's place on the tested track, tolerance 4 unless given; criteria per plugin and field; a state with windows only is judged ($(@($cfgRes.Problems) -join ' | '))" $false (& $holds {
             @($cfgRes.Problems).Count -eq 0 -and $t1.states[0].Windows.Fx -eq 1 -and $t1.states[0].Windows.MaxBlockDiff -eq 4 -and $t1.states[1].Windows.Fx -eq 0 -and $t1.states[1].Windows.MaxBlockDiff -eq 9 -and
             $cfgRes.Config.Plugins['rec'].Report.PeriodMs -eq 250 })
+    & $add 'configuration: holdMs is kept, and 0 unless given' $false (& $holds { $t1.states[0].Windows.HoldMs -eq 5000 -and $t1.states[1].Windows.HoldMs -eq 0 })
+    $tenMinutes = $cfgText.Replace('"count": 20, "holdMs": 5000', '"count": 10, "holdMs": 60000')
+    $tenRes = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $tenMinutes)
+    & $add "configuration: 10 windows held 60000 ms each, exactly ten minutes of holding, are accepted ($(@($tenRes.Problems) -join ' | '))" $false ($tenMinutes -cne $cfgText -and @($tenRes.Problems).Count -eq 0)
     & $add 'configuration: the criteria of a state are kept per plugin and field' $false (& $holds {
             $t1.states[0].Report['rec']['editorOpens'].Delta.Exact -eq 20 -and $t1.states[0].Report['rec']['blocksRealtime'].Delta.Min -eq 1 -and $null -eq $t1.states[0].Report['rec']['blocksRealtime'].Value })
     & $add 'configuration: the criteria of a render are kept per plugin and field' $false (& $holds { $cfgRes.Config.Scenarios[1].report['rec']['blocksRealtime'].Value.Exact -eq 0 })
-    & $add 'configuration: the offline-state preference is on unless a scenario turns it off' $false ($t1.host.InformOfflineState -eq $true -and $cfgRes.Config.Scenarios[1].host.InformOfflineState -eq $false)
+    & $add 'configuration: the offline-state preference is on unless a scenario turns it off' $false (& $holds { $t1.host.InformOfflineState -eq $true -and $cfgRes.Config.Scenarios[1].host.InformOfflineState -eq $false })
     $noPeriod = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $cfgText.Replace(', "periodMs": 250', ''))
     & $add 'configuration: a report writes every 500 ms unless it says otherwise' $false (@($noPeriod.Problems).Count -eq 0 -and $noPeriod.Config.Plugins['rec'].Report.PeriodMs -eq 500)
     $upTo = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $cfgText.Replace('{ "min": 1 }', '{ "max": 7 }'))
@@ -2183,6 +4618,60 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     if ($t1) {
         $job = Get-HarnessTransportJob -Scenario $t1 -Layout $cfgRes.Config.Layouts['one'] -Tools @{ 'harness-block-probe' = 'JS:p'; 'harness-feed' = 'JS:f' } -RecordDir 'R'
         & $add 'transport job: the window''s FX counts the block probe in front of the chain' $false ($job.states[0].windows.fx -eq 2 -and $job.states[0].windows.count -eq 20 -and $job.states[1].windows.fx -eq 1)
+        & $add 'transport job: a window held open gives the driver its hold in ms' $false (& $holds { $job.states[0].windows.hold -eq 5000 })
+        & $add 'transport job: a state without holdMs gives the driver exactly fx and count under windows, as before' $false ((@($job.states[1].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx')
+    }
+    # Shots (windows.capture): kept as integers in order, and only a held window with shots sends the driver their files
+    $capWork = Join-Path $Tmp 'capture-work'
+    $jobTools = @{ 'harness-block-probe' = 'JS:p'; 'harness-feed' = 'JS:f' }
+    if ($t1) {
+        $capJob = Get-HarnessTransportJob -Scenario $t1 -Layout $cfgRes.Config.Layouts['one'] -Tools $jobTools -RecordDir 'R' -Capture (Get-HarnessCapturePlan -Scenario $t1 -Work $capWork)
+        $noShotsT = (Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $cfgText.Replace(', "capture": [0, 300, 5000]', ''))).Config.Scenarios[0]
+        $heldJob = Get-HarnessTransportJob -Scenario $noShotsT -Layout $cfgRes.Config.Layouts['one'] -Tools $jobTools -RecordDir 'R' -Capture (Get-HarnessCapturePlan -Scenario $noShotsT -Work $capWork)
+        $shotDir = [IO.Path]::GetFullPath((Join-Path $capWork 't1.shots'))
+        $pWin = $capJob.states[0].windows
+        & $add 'configuration: capture is kept as integers in order; without it, an empty list' $false (& $holds {
+                $t1.states[0].Windows.Capture -is [int[]] -and ($t1.states[0].Windows.Capture -join ',') -ceq '0,300,5000' -and $t1.states[1].Windows.Capture -is [int[]] -and $t1.states[1].Windows.Capture.Count -eq 0 })
+        & $add 'transport job: a held window with shots gives the driver exactly capture, count, fx and hold, each shot exactly at, done, err and req in <work>\<id>.shots; the others keep their keys' $false (& $holds {
+                (@($pWin.get_Keys() | Sort-Object) -join ',') -ceq 'capture,count,fx,hold' -and @($pWin.capture).Count -eq 3 -and
+                @($pWin.capture | Where-Object { (@($_.get_Keys() | Sort-Object) -join ',') -cne 'at,done,err,req' }).Count -eq 0 -and (@($pWin.capture | ForEach-Object { $_.at }) -join ',') -ceq '0,300,5000' -and
+                $pWin.capture[1].req -ceq (Join-Path $shotDir 'p-300.req') -and $pWin.capture[1].done -ceq (Join-Path $shotDir 'p-300.done') -and $pWin.capture[1].err -ceq (Join-Path $shotDir 'p-300.err') -and
+                (@($capJob.states[1].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx' -and (@($heldJob.states[0].windows.get_Keys() | Sort-Object) -join ',') -ceq 'count,fx,hold' })
+        $oneShot = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $cfgText.Replace('[0, 300, 5000]', '[300]'))
+        $oneShotT = $oneShot.Config ? $oneShot.Config.Scenarios[0] : $null
+        $oneShotJob = $oneShotT ? (Get-HarnessTransportJob -Scenario $oneShotT -Layout $cfgRes.Config.Layouts['one'] -Tools $jobTools -RecordDir 'R' -Capture (Get-HarnessCapturePlan -Scenario $oneShotT -Work $capWork)) : $null
+        & $add 'configuration: a single shot stays a list, in the configuration and in what the driver is sent' $false (& $holds {
+                @($oneShot.Problems).Count -eq 0 -and $oneShotT.states[0].Windows.Capture -is [int[]] -and $oneShotT.states[0].Windows.Capture.Count -eq 1 -and
+                $oneShotJob.states[0].windows.capture -is [array] -and $oneShotJob.states[0].windows.capture.Count -eq 1 -and (ConvertTo-HarnessLuaTable $oneShotJob.states[0].windows) -cmatch '\["capture"\]=\{\{\["at"\]=300,\["done"\]="' })
+    }
+    $eight = '[0, 1, 2, 3, 4, 5, 6, 7]'
+    $qEnd = '"count": 3, "maxBlockDiff": 9 } }'
+    $heldState = { param([string]$name, [string]$List) ", { ""name"": ""$name"", ""transport"": ""play"", ""arm"": false, ""monitor"": ""off"", ""windows"": { ""plugin"": ""rec"", ""count"": 1, ""holdMs"": 5000, ""capture"": $List } }" }
+    $thirtyTwo = $cfgText.Replace('[0, 300, 5000]', $eight).Replace($qEnd, $qEnd + (& $heldState 'x1' $eight) + (& $heldState 'x2' $eight) + (& $heldState 'x3' $eight))
+    $negShots = $cfgText.TrimEnd().TrimEnd('}') + ', "negative": [ { "id": "n1", "kind": "transport", "layout": "one", "expect": "FAIL", "expectDetail": "x", "states": [ { "name": "p", "transport": "play", "arm": false, "monitor": "off", "windows": { "plugin": "rec", "count": 1, "holdMs": 5000, "capture": [0] } } ] } ] }'
+    $holdNeeded = 'config.scenarios[0].states[0].windows.capture: shots are taken while the window is held open: it needs holdMs above 0'
+    $capBad = @(
+        @{ L = 'shots without holdMs'; J = $cfgText.Replace('"holdMs": 5000, "capture"', '"capture"'); W = $holdNeeded }
+        @{ L = 'shots with holdMs 0'; J = $cfgText.Replace('"holdMs": 5000, "capture"', '"holdMs": 0, "capture"'); W = $holdNeeded }
+        @{ L = 'offsets that fall'; J = $cfgText.Replace('[0, 300, 5000]', '[2000, 300]'); W = 'config.scenarios[0].states[0].windows.capture: the offsets must rise: 300 comes after 2000' }
+        @{ L = 'an offset after the hold'; J = $cfgText.Replace('[0, 300, 5000]', '[0, 300, 5001]'); W = 'config.scenarios[0].states[0].windows.capture: 5001 ms is after the hold of 5000 ms' }
+        @{ L = '33 shots in a scenario'; J = $thirtyTwo.Replace($qEnd, $qEnd + (& $heldState 'x4' '[0]')); W = 'config.scenarios[0].states: 33 shots in one scenario, more than 32' }
+        @{ L = 'shots in a negative case'; J = $negShots; W = 'config.negative[0].states[0].windows.capture: no shots in a negative case' }
+    )
+    foreach ($c in $capBad) {
+        $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $c.J)
+        & $add "configuration: $($c.L) is refused, for that alone ($(@($res.Problems) -join ' | '))" $true ($c.J -cne $cfgText -and @($res.Problems).Count -eq 1 -and $res.Problems[0] -ceq $c.W)
+    }
+    $capFine = @(
+        @{ L = 'a shot at 0'; J = $cfgText.Replace('[0, 300, 5000]', '[0]') }
+        @{ L = 'a shot at the end of the hold'; J = $cfgText.Replace('[0, 300, 5000]', '[5000]') }
+        @{ L = '8 shots in a state'; J = $cfgText.Replace('[0, 300, 5000]', $eight) }
+        @{ L = 'exactly 32 shots in a scenario'; J = $thirtyTwo }
+        @{ L = 'shots in the first of 20 windows'; J = $cfgText }
+    )
+    foreach ($c in $capFine) {
+        $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $c.J)
+        & $add "configuration: $($c.L) is accepted ($(@($res.Problems) -join ' | '))" $false ($c.J.Contains('"capture"') -and @($res.Problems).Count -eq 0)
     }
     $cfgBad = @(
         @{ L = 'a report variable REAPER reads'; F = '"REC_PROBE_JSON"'; T = '"REAPER_X"'; W = "config.plugins.rec.report.env: 'REAPER_X' starts with REAPER_*" }
@@ -2195,17 +4684,42 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a judged plugin twice in the layout'; F = '{ "plugin": "rec" } ]'; T = '{ "plugin": "rec" }, { "plugin": "rec" } ]'; W = "*.expect.report.rec: the layout uses 'rec' 2 times; a judged report needs exactly one instance"; N = 3 }
         @{ L = 'a judged render with Run FX when stopped on'; F = '"runFxWhenStopped": false, '; T = ''; W = 'config.scenarios[[]1[]].report: judging a render by a report needs host.runFxWhenStopped false: *' }
         @{ L = 'a window of a plugin that is not on the tested track'; F = '"plugin": "mon", "count": 3'; T = '"plugin": "ghost", "count": 3'; W = "*.windows.plugin: 'ghost' is on the tested track 0 times; its window needs exactly one" }
+        @{ L = 'a repeat that reports its residual and judges plugin reports'; F = '"report": { "rec": { "blocksRealtime": { "value": 0 } } }'; T = '"report": { "rec": { "blocksRealtime": { "value": 0 } } }, "compare": "repeat", "maxDiffDb": "report"'; W = 'config.scenarios[[]1[]].report: a repeat that reports its residual cannot judge plugin reports as well*' }
+        @{ L = 'a repeat with a stem that reports its residual and plugin reports judged'; F = '"report": { "rec": { "blocksRealtime": { "value": 0 } } }'; T = '"report": { "rec": { "blocksRealtime": { "value": 0 } } }, "compare": "repeat", "stems": [ { "track": "Voice", "maxDiffDb": "report" } ]'; W = 'config.scenarios[[]1[]].report: a repeat that reports its residual cannot judge plugin reports as well*' }
         @{ L = 'a window of a plugin twice on the tested track'; F = '{ "plugin": "mon" },'; T = '{ "plugin": "mon" }, { "plugin": "mon" },'; W = "*.windows.plugin: 'mon' is on the tested track 2 times; its window needs exactly one" }
+        @{ L = 'windows held 1 ms more than ten minutes in one state'; F = '"count": 20, "holdMs": 5000'; T = '"count": 19, "holdMs": 31579'; W = 'config.scenarios[[]0[]].states[[]0[]].windows: 19 windows held 31579 ms each is 600001 ms of holding, more than 600000 in one state' }
     )
     foreach ($c in $cfgBad) {
         if (-not $cfgText.Contains($c.F)) { & $add "configuration: $($c.L) (the sample to change is gone)" $true $false; continue }
         $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson ($cfgText.Replace($c.F, $c.T)))
         & $add "configuration: $($c.L) is refused ($(@($res.Problems) -join ' | '))" $true (@($res.Problems).Count -eq ($c['N'] ?? 1) -and @($res.Problems | Where-Object { $_ -clike $c.W }).Count -eq 1)
     }
+    foreach ($fine in '"compare": "repeat"', '"maxDiffDb": "report"') {
+        $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson ($cfgText.Replace('"report": { "rec": { "blocksRealtime": { "value": 0 } } }', '"report": { "rec": { "blocksRealtime": { "value": 0 } } }, ' + $fine)))
+        & $add "configuration: plugin reports go with a repeat that judges its residual, and with a residual reported against dry ($fine$(@($res.Problems | ForEach-Object { ": $_" }) -join ''))" $false (@($res.Problems).Count -eq 0)
+    }
     # The schema refuses the empty objects the validator refuses, so that an editor does not pass what a run will not
     $schemaText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'schema/config.schema.json'))
     $agree = { param([string]$Json, [bool]$Accepted) $schemaOk = try { Test-Json -Json $Json -Schema $schemaText -ErrorAction Stop } catch { $false }; $schemaOk -eq $Accepted }
-    & $add 'schema: Test-Json accepts the configuration with reports and windows, like the validator' $false (& $agree $cfgText $true)
+    & $add 'schema: Test-Json accepts the configuration with reports and windows (one held open), like the validator' $false ((& $agree $cfgText $true) -and (& $agree $tenMinutes $true))
+    $overHold = $cfgText.Replace('"holdMs": 5000', '"holdMs": 60001')
+    $overRes = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $overHold)
+    & $add "schema: holdMs 60001 is refused by Test-Json, like the validator ($(@($overRes.Problems) -join ' | '))" $true (
+        $overHold -cne $cfgText -and @($overRes.Problems).Count -eq 1 -and $overRes.Problems[0] -ceq 'config.scenarios[0].states[0].windows.holdMs: must be between 0 and 60000' -and (& $agree $overHold $false))
+    & $add 'schema: Test-Json accepts shots, 8 in a state and 32 in a scenario, like the validator' $false ((& $agree $cfgText $true) -and (& $agree $thirtyTwo $true) -and $cfgText.Contains('"capture": [0, 300, 5000]'))
+    $capStruct = @(
+        @{ L = '9 offsets'; T = '[0, 1, 2, 3, 4, 5, 6, 7, 8]' }
+        @{ L = 'an offset of 60001'; T = '[0, 60001]' }
+        @{ L = 'an offset as text'; T = '["300"]' }
+        @{ L = 'no offsets'; T = '[]' }
+        @{ L = 'an offset twice'; T = '[300, 300]' }
+    )
+    foreach ($c in $capStruct) {
+        $structJson = $cfgText.Replace('[0, 300, 5000]', $c.T)
+        $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $structJson)
+        & $add "schema: Test-Json refuses $($c.L) in capture, like the validator ($(@($res.Problems) -join ' | '))" $true (
+            $structJson -cne $cfgText -and @($res.Problems).Count -eq 1 -and $res.Problems[0] -clike 'config.scenarios[[]0[]].states[[]0[]].windows.capture*' -and (& $agree $structJson $false))
+    }
     $empties = @(
         @{ L = 'an empty range'; F = '{ "min": 1 }'; T = '{ }' }
         @{ L = 'an empty criterion'; F = '"editorOpens": { "delta": 20 }'; T = '"editorOpens": { }' }
@@ -2216,6 +4730,319 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
         $res = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson $emptyJson)
         & $add "schema: Test-Json rejects $($c.L), like the validator ($(@($res.Problems) -join ' | '))" $true ($emptyJson -cne $cfgText -and @($res.Problems).Count -eq 1 -and (& $agree $emptyJson $false))
     }
+    $cases
+}
+
+# ---------------------------------------------------------------- shots of a held window
+function Get-CaptureCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $holds = { param([scriptblock]$Condition) try { [bool](& $Condition) } catch { $false } }
+    $capRoot = Join-Path $Tmp 'capture cases'
+    $null = New-Item -ItemType Directory -Path $capRoot
+    $winOf = { param([int[]]$Offsets, [int]$hold = 5000) [pscustomobject]@{ Plugin = 'rec'; Count = 1; HoldMs = $hold; MaxBlockDiff = 4; Fx = 1; Capture = $Offsets } }
+    $stateNamed = { param([string]$name, $Windows) [pscustomobject]@{ Name = $name; Transport = 'play'; Arm = $false; Monitor = 'off'; Samples = 4800; Windows = $Windows; Report = [ordered]@{}; Expect = $null } }
+    $pngHead = {
+        param([string]$Path, [int]$Width, [int]$Height)
+        $b = [byte[]](0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52) + [byte[]]::new(17)
+        foreach ($pair in @(@(16, $Width), @(20, $Height))) { for ($i = 0; $i -lt 4; $i++) { $b[$pair[0] + $i] = [byte](($pair[1] -shr (24 - 8 * $i)) -band 0xFF) } }
+        [IO.File]::WriteAllBytes($Path, $b)
+    }
+    $goodDone = "width=640`nheight=427`nview=0,27,640,400`ndpi=96`n"
+
+    # The plan: the one builder of the shot files
+    $planned = [pscustomobject]@{ id = 'shots'; states = @((& $stateNamed 'a-1' (& $winOf @(300))), (& $stateNamed 'plain' $null), (& $stateNamed 'a' (& $winOf @(1300, 2000)))) }
+    $shotPlan = Get-HarnessCapturePlan -Scenario $planned -Work $capRoot
+    $shotDir = [IO.Path]::GetFullPath((Join-Path $capRoot 'shots.shots'))
+    & $add "shot plan: one entry a shot in state, then offset order, named <state>-<ms>.png, numbered from 1, its files full paths in <work>\<id>.shots ($(@($shotPlan.Shots | ForEach-Object { $_.Name }) -join ', '))" $false (& $holds {
+            $shotPlan.Dir -ceq $shotDir -and (@($shotPlan.Shots | ForEach-Object { "$($_.State)/$($_.StateNo)/$($_.K)/$($_.At)/$($_.Name)" }) -join ',') -ceq 'a-1/1/1/300/a-1-300.png,a/3/1/1300/a-1300.png,a/3/2/2000/a-2000.png' -and
+            $shotPlan.Shots[1].Png -ceq (Join-Path $shotDir 'a-1300.png') -and $shotPlan.Shots[1].Req -ceq (Join-Path $shotDir 'a-1300.req') -and $shotPlan.Shots[1].Done -ceq (Join-Path $shotDir 'a-1300.done') -and
+            $shotPlan.Shots[1].Err -ceq (Join-Path $shotDir 'a-1300.err') })
+    & $add 'shot plan: none for a scenario without shots, nor for one without states' $true (& $holds {
+            $null -eq (Get-HarnessCapturePlan -Scenario ([pscustomobject]@{ id = 'x'; states = @((& $stateNamed 'p' $null), (& $stateNamed 'q' (& $winOf @()))) }) -Work $capRoot) -and
+            $null -eq (Get-HarnessCapturePlan -Scenario ([pscustomobject]@{ id = 'x' }) -Work $capRoot) })
+
+    # The answers, read strictly; an err's own text is never shown
+    $ansDir = Join-Path $capRoot 'answers'
+    $null = New-Item -ItemType Directory -Path $ansDir
+    $answerOf = {
+        param([string]$leaf, $Content, [string]$kind = 'done')
+        $f = Join-Path $ansDir $leaf
+        if ($Content -is [byte[]]) { [IO.File]::WriteAllBytes($f, $Content) } else { [IO.File]::WriteAllText($f, [string]$Content) }
+        Read-HarnessShotAnswer -Path $f -Kind $kind
+    }
+    $good = & $answerOf 'good.done' $goodDone
+    $noView = & $answerOf 'noview.done' "width=640`nheight=427`nview=none`ndpi=144`n"
+    $justFits = & $answerOf 'fits.done' ($goodDone + ("`n" * (1024 - $goodDone.Length)))
+    & $add 'shot answer: a done file gives the size, the view in image coordinates and the DPI; view=none is no view; 1024 bytes are read' $false (& $holds {
+            $good.Width -eq 640 -and $good.Height -eq 427 -and $good.Dpi -eq 96 -and $good.View.x -eq 0 -and $good.View.y -eq 27 -and $good.View.w -eq 640 -and $good.View.h -eq 400 -and
+            $null -eq $noView.View -and $noView.Dpi -eq 144 -and $justFits.Width -eq 640 })
+    $doneBad = @(
+        @{ L = 'a key missing'; C = "width=640`nheight=427`nview=none`n" }
+        @{ L = 'a key too many'; C = $goodDone + "extra=1`n" }
+        @{ L = 'a key twice'; C = "width=640`n" + $goodDone }
+        @{ L = 'width 0'; C = $goodDone.Replace('width=640', 'width=0') }
+        @{ L = 'width 4097'; C = $goodDone.Replace('width=640', 'width=4097') }
+        @{ L = 'a DPI that is no number'; C = $goodDone.Replace('dpi=96', 'dpi=x') }
+        @{ L = 'a view of three numbers'; C = $goodDone.Replace('view=0,27,640,400', 'view=1,2,3') }
+        @{ L = '1025 bytes'; C = $goodDone + ("`n" * (1025 - $goodDone.Length)) }
+        @{ L = 'a byte that is not ASCII'; C = [byte[]]([Text.Encoding]::ASCII.GetBytes($goodDone.Replace('view=0,27,640,400', 'view=none')) + [byte[]](0xE9, 0x0A)) }
+    )
+    foreach ($c in $doneBad) { & $add "shot answer: a done file with $($c.L) is not read" $true ($null -eq (& $answerOf 'bad.done' $c.C)) }
+    $errWant = [ordered]@{
+        nowindow = 'no plugin window of this REAPER was visible'; empty = 'the window had no client area'; toolarge = 'its client area is larger than 4096 x 4096'; printfailed = 'PrintWindow failed'
+        exists = 'its file was there already and is never overwritten'
+        'windows 2' = '2 plugin windows of this REAPER were visible: which one is meant cannot be told'; 'failed IOException' = 'the capture failed (IOException)'
+    }
+    $errGot = @(foreach ($k in $errWant.get_Keys()) { if ((& $answerOf 'one.err' "reason=$k`n" 'err') -cne $errWant[$k]) { $k } })
+    & $add "shot answer: every reason of the table gives its own text ($($errGot -join ', '))" $false ($errGot.Count -eq 0)
+    # link is no reason: the service writes nothing through a link, so an err that says link is no answer of its own
+    $errOdd = @(@(foreach ($r in 'failed a/b', 'boom', 'windows 1', 'windows 1000', 'NOWINDOW', 'link') { & $answerOf 'odd.err' "reason=$r`n" 'err' }) | Where-Object { $null -ne $_ })
+    & $add "shot answer: a reason not in the table is not read, so its text is never shown ($($errOdd -join ' | '))" $true ($errOdd.Count -eq 0 -and $null -eq (& $answerOf 'two.err' "reason=nowindow`nother=1`n" 'err'))
+
+    # A state's shots as its facts list them, from the driver's word and the files
+    $factDir = Join-Path $capRoot 'f.shots'
+    $null = New-Item -ItemType Directory -Path $factDir
+    $factScen = [pscustomobject]@{ id = 'f'; states = @(& $stateNamed 's' (& $winOf @(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) 60000)) }
+    $factPlan = Get-HarnessCapturePlan -Scenario $factScen -Work $capRoot
+    $fp = { param([int]$k) $factPlan.Shots[$k - 1] }
+    & $pngHead (& $fp 1).Png 640 427; [IO.File]::WriteAllText((& $fp 1).Done, $goodDone)
+    & $pngHead (& $fp 2).Png 640 427
+    & $pngHead (& $fp 3).Png 641 427; [IO.File]::WriteAllText((& $fp 3).Done, $goodDone)
+    [IO.File]::WriteAllBytes((& $fp 4).Png, [byte[]]@()); [IO.File]::WriteAllText((& $fp 4).Done, $goodDone)
+    [IO.File]::WriteAllText((& $fp 5).Err, "reason=nowindow`n")
+    $driverSaid = @{ st1_shot1 = 'done'; st1_shot1_held = '302.4'; st1_shot1_wall = '310'; st1_shot2 = 'done'; st1_shot3 = 'done'; st1_shot4 = 'done'; st1_shot5 = 'err'; st1_shot6 = 'late'; st1_shot7 = 'gone'; st1_shot8 = 'none'; st1_shot10 = 'weird' }
+    $facts = Get-HarnessShotFacts -Plan $factPlan -Facts $driverSaid -StateNo 1
+    $first = $facts[0]
+    & $add "shot facts: a done answer with a matching image is taken, with its size, view, DPI, the hold time and the wall-clock time; path, bytes and hash wait for the move ($($first.problem))" $false (& $holds {
+            $first.taken -and $first.width -eq 640 -and $first.height -eq 427 -and $first.view.y -eq 27 -and $first.dpi -eq 96 -and $first.held -eq 302 -and $first.wallMs -eq 310 -and $first.at -eq 1 -and
+            $first.name -ceq 's-1.png' -and $null -eq $first.path -and $null -eq $first.bytes -and $null -eq $first.sha256 -and $null -eq $first.problem -and
+            (@($first.get_Keys()) -join ',') -ceq 'at,held,wallMs,name,taken,problem,path,bytes,sha256,width,height,view,dpi' })
+    $factWant = @(
+        @{ K = 2; W = 'the driver saw an answer, but there is no answer file' }; @{ K = 3; W = 'the image does not match its answer' }; @{ K = 4; W = 'the image does not match its answer' }
+        @{ K = 5; W = 'no plugin window of this REAPER was visible' }; @{ K = 6; W = 'no answer within 10 s' }; @{ K = 7; W = 'the window was gone before the shot was taken' }
+        @{ K = 8; W = 'it was never asked for: the window did not open, or the request could not be written' }; @{ K = 9; W = 'the driver reported nothing about it' }
+        @{ K = 10; W = 'the driver reported an unknown state for it' }
+    )
+    foreach ($c in $factWant) {
+        $one = $facts[$c.K - 1]
+        & $add "shot facts: shot $($c.K) ($($driverSaid["st1_shot$($c.K)"] ?? 'nothing')) is not taken: $($c.W) ($($one.problem))" $true (& $holds {
+                -not $one.taken -and $one.problem -ceq $c.W -and $null -eq $one.width -and $null -eq $one.dpi -and $one.problem -cnotlike '*weird*' })
+    }
+    $notStopped = Get-HarnessShotFacts -Plan $factPlan -Facts $driverSaid -StateNo 1 -Stopped $false
+    & $add 'shot facts: a capture service that did not stop in time leaves every shot of the launch not taken' $true (@($notStopped | Where-Object { -not $_.taken -and $_.problem -ceq 'the capture service did not stop in time' }).Count -eq 10)
+    $singleScen = [pscustomobject]@{ id = 'g'; states = @(& $stateNamed 's' (& $winOf @(300))) }
+    $single = Get-HarnessShotFacts -Plan (Get-HarnessCapturePlan -Scenario $singleScen -Work $capRoot) -Facts @{ st1_shot1 = 'late' } -StateNo 1
+    & $add 'shot facts: a state with one shot lists an array of one' $false (& $holds { $single -is [array] -and $single.Count -eq 1 -and (ConvertTo-HarnessJsonText ([ordered]@{ shots = $single })) -cmatch '^\{"shots":\[\{"at":300,' })
+
+    # The rules the service and the watchdog share, and the service itself
+    $hostModule = (Get-Command Invoke-HarnessHost).Module
+    $watchRule = & $hostModule { $script:PluginWindow }
+    $shotRule = & $hostModule { $script:PluginOnlyWindow }
+    $shotRegex = [regex]::new($shotRule, [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+    $shotYes = @('VST3: x', 'VST3i: x', 'VST: x', 'VSTi: x', 'CLAP: x', 'CLAPi: x', 'JS: x' | Where-Object { -not $shotRegex.IsMatch($_) })
+    $shotNo = @('FX: Track 1', 'vst3: x', 'VST3:x', 'Fake VST3: x', 'FX: Master Track' | Where-Object { $shotRegex.IsMatch($_) })
+    & $add "shot rule: the watchdog's window rule is unchanged; a shot is of a plugin's window only, never of a chain's (missed: $($shotYes -join ', '); wrongly: $($shotNo -join ', '))" $true (
+        $watchRule -ceq '^(?:VST3i?|VSTi?|CLAPi?|JS|FX): ' -and $shotYes.Count -eq 0 -and $shotNo.Count -eq 0)
+    $built = try { Initialize-HarnessCapture; Initialize-HarnessCapture; 'HarnessCapture' -as [type] } catch { $_.Exception.Message }
+    & $add "capture service: it compiles here with the default references, and a second time is nothing ($built)" $false ($built -is [type])
+    & $add 'capture service: its largest side is the one the answers are read with' $false (& $holds { [HarnessCapture]::MaxSide -eq (& (Get-Command Get-HarnessCapturePlan).Module { $script:ShotMaxSide }) -and [HarnessCapture]::MaxSide -eq 4096 })
+
+    # Every launch's shot files: full paths inside the work directory, each once, all in one directory
+    $launchWork = Join-Path $capRoot 'launch work'
+    $in = { param([string]$leaf, [string]$Sub = 'w.shots') Join-Path $launchWork "$Sub\$leaf" }
+    $entry = { param([string]$base, [string]$Sub = 'w.shots') [pscustomobject]@{ Req = (& $in "$base.req" $Sub); Png = (& $in "$base.png" $Sub); Done = (& $in "$base.done" $Sub); Err = (& $in "$base.err" $Sub) } }
+    $with = { param([string]$part, [string]$Value) $e = & $entry 'a'; $e.$part = $Value; $e }
+    & $add 'launch shots: shot files inside the work directory pass, and so does a launch without shots' $false (
+        $null -eq (Test-HarnessLaunchCaptures @((& $entry 'a'), (& $entry 'b')) $launchWork) -and $null -eq (Test-HarnessLaunchCaptures @() $launchWork))
+    $outsideWant = 'a shot file is not a path inside the work directory'
+    $launchBad = @(
+        @{ L = 'an image outside the work directory'; E = @(& $with 'Png' (Join-Path $Tmp 'outside.png')); W = $outsideWant }
+        @{ L = 'a relative path'; E = @(& $with 'Done' 'w.shots\a.done'); W = $outsideWant }
+        @{ L = 'the work directory itself'; E = @(& $with 'Err' $launchWork); W = $outsideWant }
+        @{ L = 'a path that climbs out'; E = @(& $with 'Req' (Join-Path $launchWork '..\x.req')); W = $outsideWant }
+        @{ L = 'an entry without its error file'; E = @([pscustomobject]@{ Req = (& $in 'a.req'); Png = (& $in 'a.png'); Done = (& $in 'a.done') }); W = 'a shot lacks one of its files' }
+        @{ L = 'an empty image path'; E = @(& $with 'Png' ''); W = 'a shot lacks one of its files' }
+        @{ L = 'an answer file that is the request'; E = @(& $with 'Done' (& $in 'a.req')); W = 'two shot files have the same path' }
+        @{ L = 'two shots with the same image, differing in case'; E = @((& $entry 'a'), [pscustomobject]@{ Req = (& $in 'b.req'); Png = (& $in 'A.PNG'); Done = (& $in 'b.done'); Err = (& $in 'b.err') }); W = 'two shot files have the same path' }
+        @{ L = 'shots in two directories'; E = @((& $entry 'a'), (& $entry 'b' 'v.shots')); W = 'the shot files are not all in one directory' }
+    )
+    foreach ($c in $launchBad) {
+        $why = Test-HarnessLaunchCaptures $c.E $launchWork
+        & $add "launch shots: $($c.L) is refused ($why)" $true ($why -ceq $c.W)
+    }
+
+    # The transport scenario with a hand-built context, the driver step stubbed: the shot directory, the work files, the
+    # job and the launch come from the plan; a row that ends before its states are judged has no facts
+    $scenarioModule = (Get-Command Test-HarnessLaunchCaptures).Module
+    $sceneCfg = Test-HarnessConfigData -Raw (ConvertFrom-HarnessJson @'
+{ "schema": 1, "name": "c", "plugins": { "rec": { "bundle": "R.vst3" } },
+  "layouts": { "one": { "tracks": [ { "name": "Voice", "source": true, "fx": [ { "plugin": "rec" } ] } ] } },
+  "scenarios": [ { "id": "t1", "kind": "transport", "layout": "one", "states": [
+    { "name": "p", "transport": "play", "arm": false, "monitor": "off", "windows": { "plugin": "rec", "count": 1, "holdMs": 1000, "capture": [0, 500] } } ] } ] }
+'@)
+    $sceneOf = { param([string]$work) @{ Work = $work; ToolJsfx = @{ 'harness-block-probe' = @{ AddName = 'JS:p'; Ident = 'p' }; 'harness-feed' = @{ AddName = 'JS:f'; Ident = 'f' } }; Config = $sceneCfg.Config
+            Files = [Collections.Generic.List[string]]::new(); Dirs = [Collections.Generic.List[string]]::new(); Limits = @{ luaTimeoutSec = 60 }; StillRunning = $null } }
+    $luaSeen = @{}
+    $luaStub = { param($ctx, $name, $step, $job, $timeoutSec, $reportEnv, $copies, $captures, $Outputs) $luaSeen.Captures = @($captures); $luaSeen.Outputs = @($Outputs); $luaSeen.Job = $job
+        [pscustomobject]@{ Run = [pscustomobject]@{ Pid = 7 }; Result = @{}; Why = 'stopped by the case' } }.GetNewClosure()
+    $runStub = { param($ctx, $name) [pscustomobject]@{ Project = (Join-Path $ctx.Work "$name.rpp") } }
+    $runScene = { param($ctx) Invoke-WithModuleStub 'Test-HarnessLaunchCaptures' 'New-HarnessRun' $runStub { Invoke-WithModuleStub 'Test-HarnessLaunchCaptures' 'Invoke-HarnessLuaStep' $luaStub { & $scenarioModule { param($c, $s) Invoke-HarnessTransportScenario $c $s } $ctx $sceneCfg.Config.Scenarios[0] } } }
+    $sceneWork = Join-Path $capRoot 'scene'
+    $null = New-Item -ItemType Directory -Path $sceneWork
+    $sceneCtx = & $sceneOf $sceneWork
+    $scene = & $runScene $sceneCtx
+    $sceneDir = [IO.Path]::GetFullPath((Join-Path $sceneWork 't1.shots'))
+    $sceneFiles = @($sceneCtx.Files | Where-Object { $_ -clike "$sceneDir\*" } | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object)
+    & $add "transport scenario: the shot directory is made empty and listed; requests and answers are work files, the images not; the launch gets the plan and the directory; a row that ends early has no facts ($($scene.Status): $($scene.Detail); $($sceneFiles -join ', '))" $false (& $holds {
+            $scene.Status -ceq 'INCOMPLETE' -and $scene.Detail -ceq 'stopped by the case' -and $null -eq $scene.PSObject.Properties['Facts'] -and $sceneCtx.Dirs.Contains($sceneDir) -and
+            @(Get-ChildItem -LiteralPath $sceneDir -Force).Count -eq 0 -and ($sceneFiles -join ',') -ceq 'p-0.done,p-0.err,p-0.req,p-500.done,p-500.err,p-500.req' -and
+            (@($luaSeen.Captures | ForEach-Object { Split-Path -Leaf $_.Png }) -join ',') -ceq 'p-0.png,p-500.png' -and ($luaSeen.Outputs -join ',') -ceq $sceneDir -and
+            @($luaSeen.Job.states[0].windows.capture).Count -eq 2 })
+    $sceneAgain = & $runScene $sceneCtx
+    & $add "transport scenario: a shot directory that is there already is not used again ($($sceneAgain.Detail))" $true ($sceneAgain.Status -ceq 'INCOMPLETE' -and $sceneAgain.Detail -ceq 'the shot directory t1.shots is there already')
+    $longCtx = & $sceneOf (Join-Path $sceneWork ('w' * 240))
+    $sceneLong = & $runScene $longCtx
+    & $add "transport scenario: shot files with paths longer than 259 characters start nothing ($($sceneLong.Detail))" $true (
+        $sceneLong.Status -ceq 'INCOMPLETE' -and $sceneLong.Detail -ceq 'the shot files would have paths longer than 259 characters, too long for REAPER to write them' -and $longCtx.Dirs.Count -eq 0)
+
+    # Collection (Save-HarnessShots) with a hand-made Keep and Ctx: the images of the shots taken move out of the work
+    # directory, nothing else does
+    $saveRes = Join-Path $capRoot 'results'
+    $null = New-Item -ItemType Directory -Path $saveRes
+    $saveScen = [pscustomobject]@{ id = 'sv'; kind = 'transport'; states = @(& $stateNamed 's' (& $winOf @(0, 300))) }
+    $made = {
+        param([string]$WorkName)
+        $w = Join-Path $capRoot $WorkName
+        $null = New-Item -ItemType Directory -Path $w
+        $c = @{ Work = $w; Dirs = [Collections.Generic.List[string]]::new(); Files = [Collections.Generic.List[string]]::new(); StillRunning = $null }
+        $p = Get-HarnessCapturePlan -Scenario $saveScen -Work $w
+        $null = New-Item -ItemType Directory -Path $p.Dir
+        $c.Dirs.Add($p.Dir)
+        & $pngHead $p.Shots[0].Png 640 427; [IO.File]::WriteAllText($p.Shots[0].Done, $goodDone)
+        & $pngHead $p.Shots[1].Png 640 427; [IO.File]::WriteAllText($p.Shots[1].Err, "reason=nowindow`n")
+        $judgedShots = Get-HarnessShotFacts -Plan $p -Facts @{ st1_shot1 = 'done'; st1_shot1_held = '2'; st1_shot2 = 'late' } -StateNo 1
+        @{ Ctx = $c; Plan = $p; Seen = [ordered]@{ track = 'Voice'; states = @([ordered]@{ name = 's'; status = 'PASS'; shots = $judgedShots }) } }
+    }
+    $saved = { param($m, [string]$stamp, [string]$verdict = 'PASS', $given = 'given') Save-HarnessShots -Keep (New-HarnessKeep -ResultDir $saveRes -Stamp $stamp) -Ctx $m.Ctx -Scenario $saveScen -Round 1 -Status $verdict -Detail 'ok' -Seen (($given -ceq 'given') ? $m.Seen : $given) }
+    # What a collection said, for a label: nothing is said when it gave nothing
+    $toldBy = { param($r) try { "$($r.Status): $($r.Detail)" } catch { 'nothing' } }
+    $m1 = & $made 'save1'
+    $r1 = & $saved $m1 'c1'
+    $kept1 = Join-Path $saveRes 'renders/c1/run1/sv.shots/s-0.png'
+    $shot1 = try { $r1.Seen.states[0].shots[0] } catch { $null }
+    & $add "shot collection: a shot taken moves to run1/<id>.shots/<name>, with the moved file's path, size and hash; one not taken stays ($(& $toldBy $r1))" $false (& $holds {
+            $r1.Status -ceq 'PASS' -and $r1.Detail -ceq 'ok' -and (Test-Path -LiteralPath $kept1) -and -not (Test-Path -LiteralPath $m1.Plan.Shots[0].Png) -and
+            $shot1.path -ceq 'renders/c1/run1/sv.shots/s-0.png' -and $shot1.sha256 -ceq (Get-HarnessSha256 $kept1) -and $shot1.bytes -eq ([IO.FileInfo]::new($kept1)).Length -and
+            (Test-Path -LiteralPath $m1.Plan.Shots[1].Png) -and -not (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c1/run1/sv.shots/s-300.png')) -and $null -eq $r1.Seen.states[0].shots[1].path })
+    $m2 = & $made 'save2'
+    $r2 = & $saved $m2 'c1'
+    & $add "shot collection: a run directory another run claimed moves nothing ($(& $toldBy $r2))" $true (& $holds {
+        $r2.Status -ceq 'INCOMPLETE' -and $r2.Detail -ceq 'ok; shots: not kept: renders/c1/manifest.jsonl is there already (a run started in the same second)' -and (Test-Path -LiteralPath $m2.Plan.Shots[0].Png) })
+    $r2f = & $saved $m2 'c1' 'FAIL'
+    & $add "shot collection: a FAIL stays FAIL, with the reason added ($(& $toldBy $r2f))" $true (& $holds { $r2f.Status -ceq 'FAIL' -and $r2f.Detail -clike 'ok; shots: not kept: *' })
+    $m3 = & $made 'save3'
+    $m3.Ctx.StillRunning = [pscustomobject]@{ Pid = 1; Label = 'x'; Lock = $null }
+    $r3 = & $saved $m3 'c3'
+    & $add "shot collection: with a REAPER of the round still running nothing is moved ($(& $toldBy $r3))" $true (& $holds {
+        $r3.Status -ceq 'INCOMPLETE' -and $r3.Detail -ceq 'ok; shots: nothing collected: a REAPER of this round could not be ended' -and (Test-Path -LiteralPath $m3.Plan.Shots[0].Png) })
+    # A shot taken and not moved says why in its own entry as well, whatever kept it from being moved; a shot not taken
+    # keeps its own reason
+    $why2 = try { $r2.Seen.states[0].shots[0].problem } catch { $null }
+    $why3 = try { $r3.Seen.states[0].shots[0].problem } catch { $null }
+    & $add "shot collection: a shot taken and not moved says why in its entry: a claimed run directory, a REAPER still running ($why2 | $why3)" $true (& $holds {
+        $why2 -ceq 'could not be kept: renders/c1/manifest.jsonl is there already (a run started in the same second)' -and $why3 -ceq 'could not be kept: a REAPER of this round could not be ended' -and
+        $r3.Seen.states[0].shots[0].taken -and $null -eq $r3.Seen.states[0].shots[0].path -and $r3.Seen.states[0].shots[1].problem -ceq 'no answer within 10 s' })
+    $m4 = & $made 'save4'
+    $taken4 = Join-Path $saveRes 'renders/c4/run1/sv.shots/s-0.png'
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $taken4)
+    [IO.File]::WriteAllText($taken4, 'there first')
+    $r4 = & $saved $m4 'c4'
+    & $add "shot collection: a place already taken is never overwritten; that shot has no path and the row is INCOMPLETE ($(& $toldBy $r4))" $true (& $holds {
+            $r4.Status -ceq 'INCOMPLETE' -and $r4.Detail -ceq 'ok; shots: not kept: s-0.png is there already and is never overwritten' -and [IO.File]::ReadAllText($taken4) -ceq 'there first' -and
+            $null -eq $r4.Seen.states[0].shots[0].path -and $r4.Seen.states[0].shots[0].problem -ceq 'could not be kept: s-0.png is there already and is never overwritten' -and (Test-Path -LiteralPath $m4.Plan.Shots[0].Png) })
+    $m5 = & $made 'save5'
+    $big = [IO.File]::Open($m5.Plan.Shots[0].Png, [IO.FileMode]::Open); try { $big.SetLength(64MB + 1) } finally { $big.Dispose() }
+    $r5 = & $saved $m5 'c5'
+    & $add "shot collection: an image larger than 64 MiB is not moved ($(& $toldBy $r5))" $true (& $holds { $r5.Status -ceq 'INCOMPLETE' -and $r5.Detail -ceq "ok; shots: not kept: s-0.png is larger than $(64MB) bytes" -and (Test-Path -LiteralPath $m5.Plan.Shots[0].Png) })
+    Remove-Item -LiteralPath $m5.Plan.Shots[0].Png -Force
+    # The shot directory replaced by a junction to another directory with an image and an answer of its own
+    $m6 = & $made 'save6'
+    $elsewhere = Join-Path $capRoot 'elsewhere'
+    $null = New-Item -ItemType Directory -Path $elsewhere
+    Get-ChildItem -LiteralPath $m6.Plan.Dir -Force | Move-Item -Destination $elsewhere
+    Remove-Item -LiteralPath $m6.Plan.Dir -Force
+    $junctionMade = try { $null = New-Item -ItemType Junction -Path $m6.Plan.Dir -Target $elsewhere; $true } catch { $false }
+    $r6 = & $saved $m6 'c6'
+    & $add "shot collection: a shot directory replaced by a junction gives nothing, and the files behind it stay ($(& $toldBy $r6))" $true (& $holds {
+        $junctionMade -and $r6.Status -ceq 'INCOMPLETE' -and $r6.Detail -ceq 'ok; shots: nothing collected: the shot directory was replaced by a link or junction' -and (Test-Path -LiteralPath (Join-Path $elsewhere 's-0.png')) -and
+        -not (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c6/run1')) })
+    $why6 = try { $r6.Seen.states[0].shots[0].problem } catch { $null }
+    & $add "shot collection: a shot taken in a directory replaced by a junction says why in its entry ($why6)" $true (& $holds {
+        $junctionMade -and $why6 -ceq 'could not be kept: the shot directory was replaced by a link or junction' -and $null -eq $r6.Seen.states[0].shots[0].path -and
+        $r6.Seen.states[0].shots[1].problem -ceq 'no answer within 10 s' })
+    if ($junctionMade) { [IO.Directory]::Delete($m6.Plan.Dir) }
+    # A launch that failed as a whole (no facts): every image whose answer checks out is moved and listed all the same
+    $m7 = & $made 'save7'
+    $r7 = & $saved $m7 'c7' 'INCOMPLETE' $null
+    $shot7 = @(@(try { $r7.Seen.shots } catch { $null }) | Where-Object { $_ })
+    & $add "shot collection: a launch without facts still has every image whose answer checks out moved and listed, without the driver's times ($(& $toldBy $r7))" $false (& $holds {
+            $r7.Status -ceq 'INCOMPLETE' -and $r7.Detail -ceq 'ok' -and $shot7.Count -eq 1 -and $shot7[0].state -ceq 's' -and $shot7[0].name -ceq 's-0.png' -and $shot7[0].taken -and $null -eq $shot7[0].held -and
+            $null -eq $shot7[0].wallMs -and $shot7[0].path -ceq 'renders/c7/run1/sv.shots/s-0.png' -and $shot7[0].width -eq 640 -and $shot7[0].view.y -eq 27 -and
+            $shot7[0].sha256 -ceq (Get-HarnessSha256 (Join-Path $saveRes 'renders/c7/run1/sv.shots/s-0.png')) -and (Test-Path -LiteralPath $m7.Plan.Shots[1].Png) })
+    $m8 = & $made 'save8'
+    Remove-Item -LiteralPath $m8.Plan.Shots[0].Done -Force
+    $r8 = & $saved $m8 'c8' 'INCOMPLETE' $null
+    $m8.Ctx.Dirs.Clear()
+    $r8b = & $saved $m8 'c8b' 'PASS'
+    & $add 'shot collection: nothing to say without an image that checks out, for a directory this round did not make, or for a scenario without shots' $true (
+        $null -eq $r8 -and $null -eq $r8b -and $null -eq (Save-HarnessShots -Keep (New-HarnessKeep -ResultDir $saveRes -Stamp 'c9') -Ctx $m8.Ctx -Scenario ([pscustomobject]@{ id = 'n'; states = @() }) -Status 'PASS'))
+    # An image that is a symbolic link stays: moved, the link would go along and the hash be of the file it leads to. A
+    # symbolic link needs a privilege most sessions do not have (runners do)
+    $m10 = & $made 'save10'
+    $outsideImage = Join-Path $capRoot 'outside10.png'
+    & $pngHead $outsideImage 640 427
+    Remove-Item -LiteralPath $m10.Plan.Shots[0].Png -Force
+    $imageLinked = try { $null = New-Item -ItemType SymbolicLink -Path $m10.Plan.Shots[0].Png -Target $outsideImage -ErrorAction Stop; $true } catch { $false }
+    $noImageLink = $imageLinked ? '' : ' (symbolic links cannot be made in this session; not run for real)'
+    $r10 = & $saved $m10 'c10'
+    & $add "shot collection: an image that is a symbolic link is not moved, and the file it leads to is never hashed$noImageLink ($(& $toldBy $r10))" $true ((-not $imageLinked) -or (& $holds {
+                $r10.Status -ceq 'INCOMPLETE' -and $r10.Detail -ceq 'ok; shots: not kept: s-0.png is not a plain file' -and ([IO.File]::GetAttributes($m10.Plan.Shots[0].Png) -band [IO.FileAttributes]::ReparsePoint) -and
+                -not (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c10/run1/sv.shots/s-0.png')) -and $null -eq $r10.Seen.states[0].shots[0].sha256 -and $null -eq $r10.Seen.states[0].shots[0].path }))
+    if ($imageLinked) { [IO.File]::Delete($m10.Plan.Shots[0].Png) }
+    # A moved image that cannot be read for its hash (held open by another, sharing only its deletion): kept and listed
+    # with its path and no hash, and the row is INCOMPLETE
+    $m11 = & $made 'save11'
+    $imageHeld = [IO.File]::Open($m11.Plan.Shots[0].Png, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Delete)
+    try { $r11 = & $saved $m11 'c11' } finally { $imageHeld.Dispose() }
+    $shot11 = try { $r11.Seen.states[0].shots[0] } catch { $null }
+    & $add "shot collection: a moved image that cannot be read is kept and listed without its hash, and the row is INCOMPLETE ($(& $toldBy $r11))" $true (& $holds {
+            $r11.Status -ceq 'INCOMPLETE' -and $r11.Detail -ceq 'ok; shots: not kept: s-0.png was kept, but it could not be read' -and (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c11/run1/sv.shots/s-0.png')) -and
+            $shot11.path -ceq 'renders/c11/run1/sv.shots/s-0.png' -and $null -eq $shot11.sha256 -and $null -eq $shot11.bytes -and $shot11.problem -clike 'kept, but it could not be read: *' })
+    # Nothing is read from a directory whose capture service did not stop in time (Ctx.CaptureLeft, without regard to
+    # case), not even for a launch without facts: the answer and the image that checks out stay where they are. Every
+    # other collection case has a context without CaptureLeft, like one built by hand
+    $m12 = & $made 'save12'
+    $m12.Ctx.CaptureLeft = [Collections.Generic.List[string]]::new()
+    $m12.Ctx.CaptureLeft.Add($m12.Plan.Dir.ToUpperInvariant())
+    $r12 = & $saved $m12 'c12' 'INCOMPLETE' $null
+    & $add "shot collection: nothing is read from a shot directory whose capture service did not stop in time, not even for a launch without facts ($(& $toldBy $r12))" $true (& $holds {
+            $r12.Status -ceq 'INCOMPLETE' -and $r12.Detail -ceq 'ok; shots: nothing collected: the capture service did not stop in time' -and $null -eq $r12.Seen -and
+            (Test-Path -LiteralPath $m12.Plan.Shots[0].Png) -and (Test-Path -LiteralPath $m12.Plan.Shots[0].Done) -and -not (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c12')) })
+    # A judged row whose shots were all late, its directory replaced by a junction: nothing to move, and it says why
+    $m13 = & $made 'save13'
+    $m13.Seen.states[0].shots = Get-HarnessShotFacts -Plan $m13.Plan -Facts @{ st1_shot1 = 'late'; st1_shot2 = 'late' } -StateNo 1
+    $elsewhere13 = Join-Path $capRoot 'elsewhere13'
+    $null = New-Item -ItemType Directory -Path $elsewhere13
+    Get-ChildItem -LiteralPath $m13.Plan.Dir -Force | Move-Item -Destination $elsewhere13
+    Remove-Item -LiteralPath $m13.Plan.Dir -Force
+    $junction13 = try { $null = New-Item -ItemType Junction -Path $m13.Plan.Dir -Target $elsewhere13; $true } catch { $false }
+    $r13 = & $saved $m13 'c13'
+    & $add "shot collection: a shot directory replaced by a junction is named when no shot was taken as well ($(& $toldBy $r13))" $true (& $holds {
+            $junction13 -and $r13.Status -ceq 'INCOMPLETE' -and $r13.Detail -ceq 'ok; shots: nothing collected: the shot directory was replaced by a link or junction' -and
+            (Test-Path -LiteralPath (Join-Path $elsewhere13 's-0.png')) -and -not (Test-Path -LiteralPath (Join-Path $saveRes 'renders/c13')) })
+    if ($junction13) { [IO.Directory]::Delete($m13.Plan.Dir) }
+    $null = $RepoRoot
     $cases
 }
 
@@ -2238,6 +5065,49 @@ function Get-WiringCases([string]$RepoRoot) {
         (& $at $suite 'Read-HarnessStates')[0] -lt (& $at $suite 'Get-HarnessPreflight')[0] -and (& $at $suite 'Get-HarnessPreflight')[0] -lt (& $at $suite 'Assert-HarnessStateIdentity')[0] -and
         (& $at $suite 'Assert-HarnessStateIdentity')[0] -lt (& $at $suite 'Install-HarnessPlugins')[0] -and (& $at $suite 'Assert-HarnessStateIdentity')[0] -lt (& $at $suite 'Install-HarnessJsfx')[0])
     & $add 'wiring: Invoke-HarnessSuite lists the default resource directory before and after every round' $false (@(& $at $suite 'Get-HarnessDefaultCfgSnapshot').Count -eq 2 -and 'Compare-HarnessDefaultCfgSnapshot' -in $suite.Name)
+    # The class listing launch runs within limits.learnTimeoutSec, as USAGE.md says (the stand-in REAPER keeps no time)
+    $learnTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Learn.psm1'), [ref]$null, [ref]$null)
+    $classLaunch = @($learnTree.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessClassListing' }, $true).FindAll(
+            { param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-HarnessLuaStep' }, $true))
+    $timeoutArg = @(foreach ($launchCall in $classLaunch) {
+            $els = $launchCall.CommandElements
+            for ($k = 0; $k -lt $els.Count - 1; $k++) { if ($els[$k] -is [System.Management.Automation.Language.CommandParameterAst] -and $els[$k].ParameterName -eq 'TimeoutSec') { $els[$k + 1].Extent.Text } }
+        })
+    & $add "wiring: the class listing launch runs within limits.learnTimeoutSec ($($timeoutArg -join ', '))" $false ($classLaunch.Count -eq 1 -and ($timeoutArg -join '|') -ceq '([double]$Ctx.Limits.learnTimeoutSec)')
+    # A parameter listing is read in the one learn launch of a guarded round, and nowhere else: the listing and the
+    # learn launch are called only by Invoke-HarnessSuite, between its two listings of the default resource directory;
+    # run.ps1 and doctor.ps1 start nothing themselves
+    $callers = { param([string[]]$Names) @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+                $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+                foreach ($c in $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in $Names }, $true)) {
+                    $fn = $c.Parent
+                    while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                    "$($c.GetCommandName())<-$($f.Name):$($fn ? $fn.Name : 'top')"
+                }
+            }) }
+    $listCallers = & $callers @('Get-HarnessParamListing', 'Invoke-HarnessLearn')
+    $snaps = & $at $suite 'Get-HarnessDefaultCfgSnapshot'
+    $inRound = @(foreach ($n in 'Get-HarnessParamListing', 'Invoke-HarnessLearn') { foreach ($pos in (& $at $suite $n)) { $pos -gt $snaps[0] -and $pos -lt $snaps[1] } })
+    & $add "wiring: the listing and the learn launch are called only by Invoke-HarnessSuite, inside the round ($(@($listCallers | Sort-Object -Unique) -join ', '))" $false (
+        (@($listCallers | Sort-Object -Unique) -join ',') -ceq 'Get-HarnessParamListing<-Suite.psm1:Invoke-HarnessSuite,Invoke-HarnessLearn<-Suite.psm1:Invoke-HarnessSuite' -and
+        $snaps.Count -eq 2 -and $inRound.Count -eq 3 -and $inRound -notcontains $false)
+    $classCallers = @(& $callers @('Invoke-HarnessClassListing', 'Get-HarnessClassListing', 'Read-HarnessClassListing') | Sort-Object -Unique)
+    $classInRound = @(foreach ($n in 'Invoke-HarnessClassListing', 'Get-HarnessClassListing') { foreach ($pos in (& $at $suite $n)) { $pos -gt $snaps[0] -and $pos -lt $snaps[1] } })
+    & $add "wiring: the class listing launch is started only by Invoke-HarnessSuite, inside the round ($($classCallers -join ', '))" $false (
+        ($classCallers -join ',') -ceq 'Get-HarnessClassListing<-Learn.psm1:Invoke-HarnessClassListing,Get-HarnessClassListing<-Suite.psm1:Invoke-HarnessSuite,Invoke-HarnessClassListing<-Suite.psm1:Invoke-HarnessSuite,Read-HarnessClassListing<-Learn.psm1:Invoke-HarnessClassListing' -and
+        $classInRound.Count -eq 2 -and $classInRound -notcontains $false)
+    $suiteText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1'))
+    & $add 'wiring: only a class listing lets a plugin without a known class through the preflight and the install (AnyClass)' $true (
+        $suiteText -cmatch '\$classList = \$List -and \$List\.Kind -ceq ''classes''' -and $suiteText -cmatch 'Get-HarnessPreflight [^\r\n]*-AnyClass:\$classList\r?\n' -and
+        $suiteText -cmatch 'Install-HarnessPlugins [^\r\n]*-AnyClass:\$classList\r?\n' -and @([regex]::Matches($suiteText, '-AnyClass\b')).Count -eq 2)
+    # The block hash of a kept render's manifest and of a listing is computed in one place, so the two cannot drift apart
+    $shaCallers = @(& $callers @('Get-HarnessBlockTextSha') | Sort-Object -Unique)
+    $ownHash = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1' | Where-Object { $_.Name -cne 'Rpp.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch 'HashData\([^\r\n]*Get-HarnessBlockText\b' } | ForEach-Object { $_.Name })
+    & $add "wiring: a kept render's manifest and a listing take the block hash from one helper, Get-HarnessBlockTextSha ($($shaCallers -join ', '))" $false (
+        ($shaCallers -join ',') -ceq 'Get-HarnessBlockTextSha<-Learn.psm1:Get-HarnessParamListing,Get-HarnessBlockTextSha<-Renders.psm1:Get-HarnessFxFacts' -and $ownHash.Count -eq 0)
+    $scriptStarts = & $callers @('Invoke-HarnessLuaStep', 'Invoke-HarnessLaunch', 'Invoke-HarnessLaunchOnce', 'Invoke-HarnessHost', 'Invoke-HarnessLearn')
+    & $add "wiring: run.ps1 and doctor.ps1 start no REAPER and no step themselves ($(@($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor)\.ps1:' }) -join ', '))" $false (
+        @($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor)\.ps1:' }).Count -eq 0)
     $launch = & $callsIn (Join-Path $RepoRoot 'src/Scenarios.psm1') 'Invoke-HarnessLaunchOnce'
     & $add 'wiring: every launch takes the GUI locks before starting REAPER and checks the skip marker again while holding them' $false (
         (& $at $launch 'Enter-HarnessLocks')[0] -lt (& $at $launch 'Invoke-HarnessHost')[0] -and @(& $at $launch 'Get-HarnessSkipMarkerHit').Count -eq 2 -and (& $at $launch 'Get-HarnessSkipMarkerHit')[1] -lt (& $at $launch 'Invoke-HarnessHost')[0])
@@ -2255,6 +5125,141 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add "wiring: a retried launch starts REAPER only through the guarded launch, at most twice; nothing else calls it or the host ($($hostCallers -join ', '))" $false (
         @(& $at $retry 'Invoke-HarnessLaunchOnce').Count -eq 2 -and 'Invoke-HarnessHost' -notin $retry.Name -and 'Enter-HarnessLocks' -notin $retry.Name -and
         (@($hostCallers | Sort-Object) -join ',') -ceq 'Invoke-HarnessHost<-Invoke-HarnessLaunchOnce,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch')
+    # Probe variables reach only the scenario's own render: exactly these three calls give -ProbeEnv (by name, one by one)
+    $probeEnvCalls = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+            $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            $given = $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and
+                    @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'ProbeEnv' }).Count }, $true)
+            foreach ($c in $given) {
+                $fn = $c.Parent
+                while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                $what = ($c.GetCommandName() -ceq 'Invoke-HarnessRender') ? "Invoke-HarnessRender($($c.CommandElements[2].Extent.Text))" : $c.GetCommandName()
+                "$what<-$($fn ? $fn.Name : 'top')"
+            }
+        })
+    $probeEnvWant = 'Invoke-HarnessLuaStep<-Invoke-HarnessReportRender', 'Invoke-HarnessRender($r.Project)<-Invoke-HarnessRenderScenario', 'Invoke-HarnessReportRender<-Invoke-HarnessRenderScenario'
+    & $add "wiring: -ProbeEnv is given by exactly three calls: the test render (-renderproject of `$r.Project), the report render, and its driver step ($(@($probeEnvCalls | Sort-Object) -join ', '))" $false (
+        (@($probeEnvCalls | Sort-Object) -join '|') -ceq ($probeEnvWant -join '|'))
+    # No code of the harness changes its own environment (a variable set there would reach every launch)
+    $envWrites = {
+        param([System.Management.Automation.Language.Ast]$SyntaxTree)
+        $isEnvPath = { param($el) $el -isnot [System.Management.Automation.Language.CommandParameterAst] -and $el.Extent.Text -imatch '\A[''"]?env:' }
+        @($SyntaxTree.FindAll({ param($node)
+                    ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $node.Left.VariablePath.DriveName -ieq 'env') -or
+                    ($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Member.Value -ieq 'SetEnvironmentVariable') -or
+                    ($node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in 'Set-Item', 'New-Item', 'Set-Content', 'Remove-Item', 'Clear-Item', 'Add-Content', 'si', 'ni', 'sc', 'ri', 'rm', 'del', 'cli' -and
+                        @($node.CommandElements | Select-Object -Skip 1 | Where-Object { & $isEnvPath $_ }).Count)
+                }, $true) | ForEach-Object { $_.Extent.Text })
+    }
+    $envWriteOf = { param([string]$Code) @(& $envWrites ([System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$null, [ref]$null))).Count }
+    $writeSamples = '$env:X_ONE = 1', '$env:X_ONE += ''a''', '[Environment]::SetEnvironmentVariable(''X_ONE'', ''1'')', 'Set-Item Env:X_ONE 1', 'New-Item -Path Env:X_ONE -Value 1', 'Set-Content env:X_ONE 1',
+        'Remove-Item Env:\X_ONE', 'Clear-Item -LiteralPath ''Env:X_ONE''', 'function f { $env:X_ONE = 2 }'
+    $missed = @($writeSamples | Where-Object { (& $envWriteOf $_) -eq 0 })
+    & $add "wiring: the rule finds every way of setting a variable of the process environment (missed: $($missed -join ', '))" $true ($missed.Count -eq 0 -and (& $envWriteOf '$p = $env:PATH; Get-Item Env:PATH; Remove-Item -LiteralPath $envFile') -eq 0)
+    $ownWrites = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+            foreach ($w in (& $envWrites ([System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)))) { "$($f.Name): $w" }
+        })
+    & $add "wiring: no file of src/, run.ps1 or doctor.ps1 sets a variable of its own environment ($($ownWrites -join ', '))" $false ($ownWrites.Count -eq 0)
+    # Every launch checks the environment it is given before it takes anything, and takes the plugin variables out of what it inherits
+    $onceAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessLaunchOnce' }, $true)
+    $unsetGiven = @($onceAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true) | Where-Object {
+            @($_.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -ceq 'Unset' -and $_.Item2.Extent.Text -clike '*PluginEnvNames*' }).Count })
+    $envCheck = @(& $at $launch 'Test-HarnessLaunchEnvironment')
+    & $add "wiring: Invoke-HarnessLaunchOnce checks the environment first (before the skip marker, the locks and the host), and gives the host the names to unset ($($envCheck -join ','); $(@($launch | ForEach-Object { $_.Name }) -join ','))" $false (
+        $envCheck.Count -eq 1 -and $envCheck[0] -lt (& $at $launch 'Get-HarnessSkipMarkerHit')[0] -and $envCheck[0] -lt (& $at $launch 'Enter-HarnessLocks')[0] -and $envCheck[0] -lt (& $at $launch 'Invoke-HarnessHost')[0] -and
+        $unsetGiven.Count -eq 1)
+    # Shots of a held window: the service is made, started and stopped by the host alone, around the process it started
+    $hostFnText = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Host.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessHost' }, $true).Extent.Text
+    $procAt = $hostFnText.IndexOf('$proc = $Launcher ?')
+    $watchAt = $hostFnText.IndexOf("`n    try {", [Math]::Max(0, $procAt))
+    $newAt = $hostFnText.IndexOf('[HarnessCapture]::new(')
+    $startAt = $hostFnText.IndexOf('$service.Start()')
+    $killAt = $hostFnText.IndexOf('$stillRunning = -not $proc.WaitForExit(5000)')
+    $stopAt = $hostFnText.IndexOf('$captureStopped = $service.Stop(5000)')
+    $doneAt = $hostFnText.IndexOf('CaptureStopped = $captureStopped')
+    $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1')))
+    $printers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName).Contains('PrintWindow(') } | ForEach-Object { $_.Name })
+    $makers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch '\[HarnessCapture\]::new|\.Start\(\)' } | ForEach-Object { $_.Name })
+    & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, inside its watch after the process start, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
+        $procAt -gt 0 -and $procAt -lt $watchAt -and $watchAt -lt $newAt -and $newAt -lt $startAt -and $startAt -lt $killAt -and $killAt -lt $stopAt -and $stopAt -lt $doneAt -and
+        $hostFnText.Substring($killAt, $stopAt - $killAt) -cmatch '\} finally \{' -and @([regex]::Matches($hostFnText, '\[HarnessCapture\]::new\(')).Count -eq 1 -and
+        ($makers -join ',') -ceq 'Host.psm1' -and $printers.Count -eq 0)
+    $serviceArgs = '[HarnessCapture]::new([uint32]$ownPid, [long]($startUtc ? $startUtc.ToFileTimeUtc() : 0), $script:PluginOnlyWindow, [string[]]@($Captures.Req), [string[]]@($Captures.Png),' +
+        ' [string[]]@($Captures.Done), [string[]]@($Captures.Err), [int](($TimeoutSec + 30) * 1000))'
+    & $add "wiring: the host hands the service the PID it started and that process's start time, the shot rule (a plugin's window, never a chain's), the plan's files and the launch's time limit plus 30 s" $true (
+        ($hostFnText -replace '\s+', ' ').Contains($serviceArgs))
+    $captureGiven = @(foreach ($f in $ownFiles) {
+            $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($c in $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'Captures' }).Count }, $true)) {
+                $fn = $c.Parent
+                while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                "$($c.GetCommandName())<-$($fn ? $fn.Name : 'top')"
+            }
+        })
+    $luaStepText = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessLuaStep' }, $true).Extent.Text
+    & $add "wiring: -Captures is given by exactly one call, the transport scenario's driver step, which hands it to the host as HostArgs.Captures only when there are shots ($($captureGiven -join ', '))" $true (
+        ($captureGiven -join ',') -ceq 'Invoke-HarnessLuaStep<-Invoke-HarnessTransportScenario' -and $luaStepText -cmatch '\n\s*if \(\$Captures\.Count\) \{ \$launchHost\.Captures = \$Captures \}\n' -and
+        @([regex]::Matches($luaStepText, '\$Captures\b')).Count -eq 3 -and $luaStepText -cmatch '-HostArgs \$launchHost\b')
+    $compileAt = @(& $at $launch 'Initialize-HarnessCapture')
+    $shotCheckAt = @(& $at $launch 'Test-HarnessLaunchCaptures')
+    & $add "wiring: every launch checks its shot files and builds the capture service before the skip marker, the locks and the host ($($shotCheckAt -join ','); $($compileAt -join ','))" $true (
+        $shotCheckAt.Count -eq 1 -and $compileAt.Count -eq 1 -and $envCheck[0] -lt $shotCheckAt[0] -and $shotCheckAt[0] -lt $compileAt[0] -and $compileAt[0] -lt (& $at $launch 'Get-HarnessSkipMarkerHit')[0] -and
+        $compileAt[0] -lt (& $at $launch 'Enter-HarnessLocks')[0] -and $compileAt[0] -lt (& $at $launch 'Invoke-HarnessHost')[0])
+    # A capture service that did not stop in time may still write: the launch names its shot directory for collection,
+    # which then reads nothing there; only then, and only once the host has returned. Every round's context has the list
+    $onceFlat = $onceAst.Extent.Text -replace '\s+', ' '
+    $leftAdd = 'if ($shotDir -and $null -ne $Ctx[''CaptureLeft''] -and $Run.PSObject.Properties[''CaptureStopped''] -and $false -eq $Run.CaptureStopped) { $Ctx.CaptureLeft.Add($shotDir) }'
+    # A host that throws counts as a service that did not stop, and the error goes on to the caller
+    $leftThrow = 'try { $Run = Invoke-HarnessHost -ReaperExe $Ctx.Exe -WorkDir $Ctx.Work -Lock $lock @HostArgs @extra } catch { if ($shotDir -and $null -ne $Ctx[''CaptureLeft'']) { $Ctx.CaptureLeft.Add($shotDir) }; throw }'
+    $shotDirSet = '$shotDir = $shotFiles.Count ? [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath([string]$shotFiles[0].Png)) : $null'
+    $ctxText = $onceAst.Parent.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'New-HarnessContext' }, $true).Extent.Text
+    $hostAt = $onceFlat.IndexOf('$Run = Invoke-HarnessHost ')
+    & $add "wiring: a launch whose capture service did not stop in time, or whose host threw, names its shot directory in Ctx.CaptureLeft, only then and after the host call, and a host's error goes on; every round's context has that list" $true (
+        $hostAt -gt 0 -and $onceFlat.IndexOf($leftAdd) -gt $hostAt -and @([regex]::Matches($onceFlat, 'CaptureLeft')).Count -eq 4 -and $onceFlat.Contains($leftThrow) -and
+        $onceFlat.IndexOf($shotDirSet) -gt 0 -and $onceFlat.IndexOf($shotDirSet) -lt $hostAt -and @([regex]::Matches($onceFlat, '\$shotDir\b')).Count -eq 5 -and
+        $ctxText -cmatch '\n *CaptureLeft = \[Collections\.Generic\.List\[string\]\]::new\(\) #')
+    $shotCallers = @(& $callers @('Save-HarnessShots', 'Get-HarnessCapturePlan', 'Get-HarnessShotFacts') | Sort-Object)
+    & $add "wiring: shots are planned by the transport scenario and collection only, judged by the scenario, collected by the suite alone, after the probe files ($($shotCallers -join ', '))" $true (
+        ($shotCallers -join ',') -ceq 'Get-HarnessCapturePlan<-Renders.psm1:Save-HarnessShots,Get-HarnessCapturePlan<-Scenarios.psm1:Invoke-HarnessTransportScenario,Get-HarnessShotFacts<-Scenarios.psm1:Invoke-HarnessTransportScenario,Save-HarnessShots<-Suite.psm1:Invoke-HarnessSuite' -and
+        (& $at $suite 'Save-HarnessProbeFiles')[0] -lt (& $at $suite 'Save-HarnessShots')[0])
+    # The C# of the service: the calls it may make, and the rules only a real window shows
+    $cs = & (Get-Command Get-HarnessCapturePlan).Module { $script:ServiceSource }
+    $imported = @([regex]::Matches($cs, '\[DllImport\("(?:user32|kernel32|gdi32)"(?:, CharSet = CharSet\.Unicode)?\)\] static extern \w+ (\w+)\(') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+    $allowed = @('CloseHandle', 'CreateCompatibleDC', 'CreateDIBSection', 'DeleteDC', 'DeleteObject', 'EnumChildWindows', 'EnumWindows', 'GdiFlush', 'GetClassName', 'GetClientRect', 'GetDpiForWindow', 'GetProcessTimes', 'GetWindowRect',
+        'GetWindowText', 'GetWindowThreadProcessId', 'IsWindow', 'IsWindowVisible', 'OpenProcess', 'PrintWindow', 'ScreenToClient', 'SelectObject', 'SetThreadDpiAwarenessContext', 'WaitForSingleObject' | Sort-Object)
+    $denied = @('BitBlt', 'GetDC(', 'GetWindowDC', 'GetDesktopWindow', 'CopyFromScreen', 'SetForegroundWindow', 'ShowWindow', 'MoveWindow', 'SetWindowPos', 'SendMessage', 'PostMessage', 'System.Drawing', 'SetFocus', 'BringWindowToTop' | Where-Object { $cs.Contains($_) })
+    & $add "capture service: it imports exactly the window, process and GDI calls it needs, prints the client area with flag 3 once, from a memory DC of its own, and calls nothing that touches a window ($(@($imported) -join ','); denied: $($denied -join ', '))" $true (
+        ($imported -join ',') -ceq ($allowed -join ',') -and @([regex]::Matches($cs, 'DllImport')).Count -eq $allowed.Count -and $denied.Count -eq 0 -and @([regex]::Matches($cs, 'PrintWindow\(')).Count -eq 2 -and
+        $cs -cmatch '\(!PrintWindow\(hwnd, dc, 3\)\) return null; // PW_CLIENTONLY \| PW_RENDERFULLCONTENT' -and @([regex]::Matches($cs, 'CreateCompatibleDC\(')).Count -eq 2 -and $cs.Contains('CreateCompatibleDC(IntPtr.Zero)') -and
+        $cs.Contains('IsBackground = true'))
+    $csPins = [ordered]@{
+        'the PID is tested first among top-level windows'   = $cs -cmatch 'EnumWindows\(\(h, l\) =>\s*\{\s*uint owner;\s*GetWindowThreadProcessId\(h, out owner\);\s*if \(owner != pid \|\| !IsWindowVisible\(h\)\) return true;\s*text\.Clear\(\); GetClassName'
+        'the PID is tested first among child windows'       = $cs -cmatch 'EnumChildWindows\(top, \(h, l\) =>\s*\{\s*uint owner;\s*GetWindowThreadProcessId\(h, out owner\);\s*if \(owner != pid\) return true;\s*text\.Clear\(\); GetClassName'
+        'the first view found ends the search'              = $cs -cmatch 'if \(text\.ToString\(\) != ViewClass\) return true;\s*hit = h;\s*return false;'
+        'the window is checked again right before the shot' = $cs -cmatch 'GetWindowThreadProcessId\(hwnd, out owner\);\s*if \(!IsWindow\(hwnd\) \|\| owner != pid\) return null;\s*if \(!PrintWindow\('
+        'nothing escapes the thread'                        = $cs -cmatch 'void Run\(\)\s*\{\s*//[^\n]*\n\s*try\s*\{' -and $cs -cmatch 'finally \{ CloseHandle\(process\); \}\s*\}\s*catch \(Exception\) \{ \}\s*\}\s*void Answer'
+        'an answer that throws is failed <Type>'            = $cs -cmatch 'try \{ reason = Shoot\(i\); \}\s*catch \(Exception e\) \{ reason = "failed " \+ e\.GetType\(\)\.Name; \}'
+        'an err that cannot be written is no answer'        = $cs -cmatch 'try \{ Put\(err\[i\], [^\n]*\); \} catch \(Exception\) \{ \}'
+        'every file through .part, never over another'      = $cs -cmatch 'string part = path \+ "\.part";\s*using \(var fs = new FileStream\(part, FileMode\.CreateNew, FileAccess\.Write, FileShare\.None\)\)[^\n]*\n\s*File\.Move\(part, path, false\);' -and
+            @([regex]::Matches($cs, 'FileStream\(|File\.Write|File\.Create|File\.Move')).Count -eq 2
+        'every file looks at its directory first'          = $cs -cmatch 'static void Put\(string path, byte\[\] data\)\s*\{\s*if \(\(File\.GetAttributes\(Path\.GetDirectoryName\(path\)\) & FileAttributes\.ReparsePoint\) != 0\) throw new IOException\([^
+]*\);\s*string part = path \+ "\.part";'
+        'the image before its answer'                       = $cs.IndexOf('Put(png[i], ') -gt 0 -and $cs.IndexOf('Put(png[i], ') -lt $cs.IndexOf('Put(done[i], ') -and @([regex]::Matches($cs, 'Put\((png|done|err)\[i\]')).Count -eq 3
+        'only the process the host started'                 = $cs -cmatch '\|\| Math\.Abs\(created - started\) > 10000\) return;' -and $cs -cmatch 'WaitForSingleObject\(process, 0\) == 258\)'
+    }
+    $csMissing = @($csPins.get_Keys() | Where-Object { -not $csPins[$_] })
+    & $add "capture service: its rules are as pinned (not as pinned: $($csMissing -join ' | '))" $true ($csMissing.Count -eq 0)
+    # The probe run is made after every reference render, right before the scenario's own render; collection is the suite's
+    $renderSc = & $callsIn (Join-Path $RepoRoot 'src/Scenarios.psm1') 'Invoke-HarnessRenderScenario'
+    $runAt = @(& $at $renderSc 'New-HarnessProbeRun')
+    $probeCallers = @(& $callers @('New-HarnessProbeRun', 'Save-HarnessProbeFiles') | Sort-Object)
+    $firstRun = $runAt.Count ? $runAt[0] : -1
+    $refsBefore = @(@(& $at $renderSc 'New-HarnessRun') + @(& $at $renderSc 'Get-HarnessReference') | Where-Object { $_ -gt $firstRun })
+    & $add "wiring: New-HarnessProbeRun is called once, by Invoke-HarnessRenderScenario after every run it makes and every reference render; Save-HarnessProbeFiles only by Invoke-HarnessSuite ($($probeCallers -join ', '))" $false (
+        ($probeCallers -join ',') -ceq 'New-HarnessProbeRun<-Scenarios.psm1:Invoke-HarnessRenderScenario,Save-HarnessProbeFiles<-Suite.psm1:Invoke-HarnessSuite' -and $runAt.Count -eq 1 -and $refsBefore.Count -eq 0 -and
+        @(& $at $renderSc 'Invoke-HarnessRender' | Where-Object { $_ -gt $firstRun }).Count -eq 1 -and @(& $at $renderSc 'Invoke-HarnessRender' | Where-Object { $_ -lt $firstRun }).Count -eq 2 -and
+        (& $at $renderSc 'Invoke-HarnessReportRender')[0] -gt $firstRun)
+    & $add 'wiring: the suite collects before it keeps, so the manifest line has the status after collection' $false ((& $at $suite 'Save-HarnessProbeFiles')[0] -lt (& $at $suite 'Save-HarnessKeptRender')[0])
     # The learn project and the check of what REAPER saved must agree on the track names, so both get the same list
     $learnAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Learn.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessLearn' }, $true)
     $namesArg = {
@@ -2268,6 +5273,29 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'wiring: Invoke-HarnessLearn names the learn tracks once and gives the same names to the learn project and to the check of the saved one' $false (
         @(& $at $learnCalls 'Get-HarnessLearnTrackNames').Count -eq 1 -and (& $at $learnCalls 'Get-HarnessLearnTrackNames')[0] -lt (& $at $learnCalls 'New-HarnessLearnProjectText')[0] -and
         ((& $namesArg 'New-HarnessLearnProjectText') -join ',') -ceq '$learnNames' -and ((& $namesArg 'Test-HarnessLearnReport') -join ',') -ceq '$learnNames')
+    # expectPdc is an integer or the word "report", and its type says which: an equality with the word would only hold
+    # because PowerShell takes a word that does not convert to an integer as unequal, so no source compares with it.
+    # The one exception is maxDiffDb: criteria built by hand (an extension's Judge) are not validated, so only the exact
+    # word may mean a reported residual, and Test-HarnessResidualReported compares it, after testing its type
+    $wordHelper = 'Test-HarnessResidualReported'
+    $reportWord = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1')) {
+            $fileAst = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            $fileAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Ieq', 'Ceq', 'Ine', 'Cne' -and
+                    @(@($node.Left, $node.Right) | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0
+                }, $true) | Where-Object {
+                    $up = $_.Parent
+                    while ($up -and $up -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $up = $up.Parent }
+                    -not ($f.Name -ceq 'Config.psm1' -and $up -and $up.Name -ceq $wordHelper)
+                } | ForEach-Object { "$($f.Name): $($_.Extent.Text)" }
+        })
+    $fxReportAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-HarnessFxReport' }, $true)
+    $typeTests = @($fxReportAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Is', 'IsNot' -and $node.Right.Extent.Text -ceq '[string]' }, $true))
+    $wordAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Config.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $wordHelper }, $true)
+    $wordBody = $wordAst ? $wordAst.Body.Extent.Text : ''
+    & $add "wiring: whether a latency is only reported is told by the type of expectPdc (Test-HarnessFxReport tests it); no source compares with the word 'report' but $wordHelper, which tests the type first and then the exact word ($($reportWord -join ' | '))" $false (
+        $reportWord.Count -eq 0 -and $typeTests.Count -eq 1 -and $wordBody -cmatch "^\{ \`$\w+\.maxDiffDb -is \[string\] -and \`$\w+\.maxDiffDb -ceq 'report' \}`$")
     $hostCalls = & $callsIn (Join-Path $RepoRoot 'src/Host.psm1') 'Invoke-HarnessHost'
     & $add 'wiring: Invoke-HarnessHost builds the command line from Get-HarnessCfgArgument (which checks the directory again)' $false ('Get-HarnessCfgArgument' -in $hostCalls.Name)
     # REAPER cannot run here, so only the text of the driver can be looked at: the sampler waits for this mark, and with
@@ -2290,6 +5318,47 @@ function Get-WiringCases([string]$RepoRoot) {
         $readBody -cmatch 'coroutine\.yield\(\)\r?\n\s*if check then check\(\) end\r?\n' -and @([regex]::Matches($readBody, 'coroutine\.yield\(\)')).Count -eq 1)
     & $add 'driver: a window opens and closes as often as asked, the editor gets ten turns of the message loop, and every wait for it checks the record bit' $true (
         $driverText -cmatch 'for _ = 1, w\.count do' -and $driverText -cmatch 'for _ = 1, 10 do coroutine\.yield\(\) noRecord\(\) end' -and $driverText -cmatch 'noRecord\(\)\s+if reaper\.time_precise\(\) > limit then return false end')
+    # A hold (windows.hold) decides PASS or FAIL and only real REAPER runs it, so its rules are pinned in the text: it
+    # starts once the window is seen and lasts while the window is shown, at least ten turns and until hold ms of the
+    # message loop have counted, a turn at most 100 ms; the shortest hold of the windows that opened (0 when none did) is
+    # sent rounded to the nearest ms, and only for a state with a hold; without a hold the editor gets ten turns as before
+    $driverLf = $driverText.Replace("`r`n", "`n")
+    $winBody = [regex]::Match($driverLf, '(?s)\n( *)local function windows\(w\)\n.*?\n\1end\n').Value
+    $holdAt = [regex]::Match($winBody, '(?s)\n *if until10\(shown\) then\n *opened = opened \+ 1\n( *)if w\.hold then\n(.*?)\n\1else\n(.*?)\n\1end\n *reaper\.TrackFX_Show\(tested, w\.fx, 2\)\n')
+    $holdText = $holdAt.Groups[2].Value
+    $holdPins = [ordered]@{
+        'it lasts while shown, ten turns and hold ms'      = $holdText -cmatch '^ *local shots = \(opened == 1 and w\.capture\) and \{ list = w\.capture, k = 1, at = \{\}, wall = \{\}, got = \{\}, seen = reaper\.time_precise\(\) \} or nil\n *local more = shots ~= nil\n *local turns, loop, last = 0, 0, reaper\.time_precise\(\)\n *while \(turns < 10 or loop \* 1000 < w\.hold or more\) and shown\(\) do\n'
+        'a turn checks the record bit and counts <= 100 ms' = $holdText -cmatch ' do\n *if shots then more = shoot\(shots, loop \* 1000, w\) end\n *coroutine\.yield\(\)\n *noRecord\(\)\n *turns = turns \+ 1\n *local now = reaper\.time_precise\(\)\n *loop = loop \+ math\.min\(now - last, 0\.1\)\n *last = now\n *end\n' -and @([regex]::Matches($holdText, 'coroutine\.yield\(\)')).Count -eq 1
+        'the shortest hold is kept'                         = $holdText -cmatch '\n *end\n *held = math\.min\(held or math\.huge, loop \* 1000\)\n *if shots then\n(?: *--[^\n]*\n)+ *if shots\.since then shoot\(shots, 0, w\) end\n *for k = shots\.k, #shots\.list do shots\.got\[k\] = "gone" end\n *cap = shots\n *end$'
+        'ten turns without a hold'                          = $holdAt.Groups[3].Value -cmatch '^ *for _ = 1, 10 do coroutine\.yield\(\) noRecord\(\) end$'
+        '0 when none opened'                                = $winBody -cmatch '\n *local opened, closed, held, cap = 0, 0, nil, nil\n' -and $winBody -cmatch '\n *return opened, closed, held or 0, cap\n'
+        'sent only with a hold, rounded'                    = $driverLf -cmatch '\n *local o, c, h, cap = windows\(st\.windows\)\n *put\(p \.\. "win_open", o\)\n *put\(p \.\. "win_closed", c\)\n *if st\.windows\.hold then put\(p \.\. "win_held", int\(h\)\) end\n' -and
+            $driverLf -cmatch '\n *local function int\(x\) return math\.floor\(x \+ 0\.5\) end\n' -and @([regex]::Matches($driverLf, 'function int\b')).Count -eq 1
+    }
+    $holdMissing = @($holdPins.get_Keys() | Where-Object { -not $holdPins[$_] })
+    & $add "driver: a window is held while it is shown, at least ten turns and until hold ms of the message loop have counted (a turn at most 100 ms); the shortest hold of the windows that opened, 0 when none did, is sent rounded and only for a state with a hold; without a hold the editor gets ten turns as before (found the hold: $($holdAt.Success); not as pinned: $($holdMissing -join ' | '))" $true (
+        $holdAt.Success -and $holdMissing.Count -eq 0)
+    # The shots of a held window (windows.capture) only real REAPER takes, so the driver's part is pinned in the text as
+    # well: in the first window that opened, a request when the hold time reaches its offset (never later than the hold),
+    # one at a time, answered by the done or the err file within 10 s of wall-clock time, the hold running on meanwhile
+    $shootBody = [regex]::Match($driverLf, '(?s)\n( *)local function shoot\(cap, ms, w\)\n.*?\n\1end\n').Value
+    $existsBody = [regex]::Match($driverLf, '(?s)\n( *)local function exists\(path\)\n.*?\n\1end\n').Value
+    $shotPins = [ordered]@{
+        'shots only in the first window that opened'        = $holdText -cmatch 'local shots = \(opened == 1 and w\.capture\) and '
+        'an answer is a file that opens for reading'         = $existsBody -cmatch '\n *local f = io\.open\(path, "rb"\)\n *if f then f:close\(\) return true end\n *return false\n'
+        'one at a time: a pending request is answered first' = $shootBody -cmatch '\n *local s = cap\.list\[cap\.k\]\n *if not s then return false end\n *if cap\.since then\n'
+        'the done or the err file, or late after 10 s'       = $shootBody -cmatch '\n *if exists\(s\.done\) then cap\.got\[cap\.k\] = "done"\n *elseif exists\(s\.err\) then cap\.got\[cap\.k\] = "err"\n *elseif reaper\.time_precise\(\) - cap\.since > 10 then cap\.got\[cap\.k\] = "late"\n *else return true end\n *cap\.k, cap\.since = cap\.k \+ 1, nil\n *return cap\.list\[cap\.k\] ~= nil\n *end\n'
+        'a request when the hold reaches it, never later'   = $shootBody -cmatch '\n *end\n *if ms >= math\.min\(s\.at, w\.hold\) then\n'
+        'a request that cannot be written is skipped'       = $shootBody -cmatch '\n *local f = io\.open\(s\.req, "w"\)\n *if not f then cap\.k = cap\.k \+ 1 return cap\.list\[cap\.k\] ~= nil end\n *f:write\("1"\)\n *f:close\(\)\n' -and $shootBody -cnotmatch 'assert'
+        'the hold and the wall clock at the request'         = $shootBody -cmatch '\n *local now = reaper\.time_precise\(\)\n *cap\.at\[cap\.k\], cap\.wall\[cap\.k\], cap\.since = int\(ms\), int\(\(now - cap\.seen\) \* 1000\), now\n *end\n *return true\n *end\n$'
+        'the hold runs on while a shot is pending or to come' = $holdText -cmatch 'while \(turns < 10 or loop \* 1000 < w\.hold or more\) and shown\(\) do'
+        'a pending shot answered when the window went counts, the rest is gone' = $holdText -cmatch '\n *if shots\.since then shoot\(shots, 0, w\) end\n *for k = shots\.k, #shots\.list do shots\.got\[k\] = "gone" end\n' -and
+            @([regex]::Matches($holdText, 'shoot\(')).Count -eq 2
+        'every shot is put, none when never asked'          = $driverLf -cmatch 'if st\.windows\.hold then put\(p \.\. "win_held", int\(h\)\) end\n *for k in ipairs\(st\.windows\.capture or \{\}\) do\n *put\(p \.\. "shot" \.\. k, cap and cap\.got\[k\] or "none"\)\n *if cap and cap\.at\[k\] then put\(p \.\. "shot" \.\. k \.\. "_held", cap\.at\[k\]\) end\n *if cap and cap\.wall\[k\] then put\(p \.\. "shot" \.\. k \.\. "_wall", cap\.wall\[k\]\) end\n *end\n'
+    }
+    $shotMissing = @($shotPins.get_Keys() | Where-Object { -not $shotPins[$_] })
+    & $add "driver: shots are taken in the first window that opened, one at a time when the hold time reaches each offset, never past the hold, answered within 10 s of wall-clock time, a pending one whose answer is there when the window goes counts, and each is reported (not as pinned: $($shotMissing -join ' | '))" $true (
+        $shootBody.Length -gt 0 -and $shotMissing.Count -eq 0)
     # Every project with plugins and every read-back carries the preference: a scenario cannot lose it on the way (the
     # dry reference has no plugin to tell)
     $scenarioTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)
@@ -2348,6 +5417,9 @@ function Get-WiringCases([string]$RepoRoot) {
     $transportCalls = & $callsIn (Join-Path $RepoRoot 'src/Scenarios.psm1') 'Invoke-HarnessTransportScenario'
     & $add 'wiring: the transport scenario gives the Lua step the time Get-HarnessTransportTimeout works out' $true (
         'Get-HarnessTransportTimeout' -in $transportCalls.Name -and ([IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Scenarios.psm1'))) -cmatch 'Step transport -Job \$Job -TimeoutSec \(Get-HarnessTransportTimeout ')
+    & $add 'wiring: the transport scenario reads the shortest hold only for windows held open, through Get-HarnessTransportHoldMs (windows without HoldMs: 0)' $true (
+        'Get-HarnessTransportHoldMs' -in $transportCalls.Name -and ([IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Scenarios.psm1'))) -cmatch '-Held:\(\(Get-HarnessTransportHoldMs \$st\.Windows\) -gt 0\)' -and
+        (Get-HarnessTransportHoldMs ([pscustomobject]@{ Count = 1 })) -eq 0 -and (Get-HarnessTransportHoldMs $null) -eq 0 -and (Get-HarnessTransportHoldMs ([pscustomobject]@{ HoldMs = 5000 })) -eq 5000)
     & $add 'driver: every state reports the blocks and frames the feed played in its window' $true (
         $transportStep -cmatch 'f0 = snap\(CLOCK\), snap\(TESTED\), snap\(FEED\)' -and $transportStep -cmatch 'f1 = snap\(CLOCK\), snap\(TESTED\), snap\(FEED\)' -and
         $transportStep -cmatch 'put\(p \.\. "fed", int\(f1\[0\] - f0\[0\]\)\)' -and $transportStep -cmatch 'put\(p \.\. "fed_samples", int\(f1\[1\] - f0\[1\]\)\)')
@@ -2374,6 +5446,13 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'wiring: Invoke-HarnessSuite reads the feed files with the states, before the preflight and before installing anything' $false (
         'Read-HarnessFeeds' -in $suite.Name -and 'Install-HarnessToolJsfx' -in $suite.Name -and (& $at $suite 'Read-HarnessFeeds')[0] -gt (& $at $suite 'Read-HarnessStates')[0] -and (& $at $suite 'Read-HarnessFeeds')[0] -lt (& $at $suite 'Get-HarnessPreflight')[0] -and
         (& $at $suite 'Install-HarnessToolJsfx')[0] -gt (& $at $suite 'Assert-HarnessStateIdentity')[0])
+    $sourcesAt = @(& $at $suite 'Read-HarnessSourceFiles')
+    & $add 'wiring: Invoke-HarnessSuite reads the source files once, after picking the scenarios and reading the feeds, before the preflight, the plugin install and the scan shield' $false (
+        $sourcesAt.Count -eq 1 -and $sourcesAt[0] -gt (& $at $suite 'Select-HarnessScenarios')[0] -and $sourcesAt[0] -gt (& $at $suite 'Read-HarnessFeeds')[0] -and
+        $sourcesAt[0] -lt (& $at $suite 'Get-HarnessPreflight')[0] -and $sourcesAt[0] -lt (& $at $suite 'Install-HarnessPlugins')[0] -and $sourcesAt[0] -lt (& $at $suite 'Update-HarnessScanCache')[0])
+    $suiteText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1'))
+    & $add 'wiring: the manifest names the configuration by the hash of the bytes Read-HarnessConfig parsed; Invoke-HarnessSuite hashes no file of its own' $false (
+        'Get-HarnessSha256' -notin $suite.Name -and $suiteText -cmatch 'config = \[ordered\]@\{ name = \(Split-Path -Leaf \$Config\); sha256 = \$conf\.FileSha256 \}')
     # Below 7.4 the real path resolution meets members that do not exist; both entry points say so up front
     foreach ($script in 'run.ps1', 'doctor.ps1') {
         $wanted = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot $script), [ref]$null, [ref]$null)).ScriptRequirements.RequiredPSVersion
@@ -2411,9 +5490,13 @@ function Get-ChildCases([string]$Tmp, [string]$RepoRoot, [string[]]$ExtraGuiLock
     # The real message box cases may only be missing where this session really has no desktop, and then the child has
     # to say so: a run that left them out by mistake must not look green
     $dialogs = @($cases | Where-Object { $_.Label -like 'dialog:*' }).Count
-    $skipLines = @($cases | Where-Object { $_.Label -clike '(no interactive desktop in this session:*' }).Count
+    $skipLines = @($cases | Where-Object { $_.Label -clike '(no interactive desktop in this session: the real message box cases*' }).Count
     $desktop = [Environment]::UserInteractive
     $cases.Add([pscustomobject]@{ Label = "child: the real message box cases ran whenever this session has a desktop; without one the child said they did not run (desktop: $desktop, cases: $dialogs, skip lines: $skipLines)"; Bad = $false; Passed = ($desktop ? $dialogs -ge 5 : $skipLines -eq 1) })
+    # The real capture cases likewise
+    $shotCases = @($cases | Where-Object { $_.Label -clike 'capture:*' }).Count
+    $shotSkips = @($cases | Where-Object { $_.Label -clike '(no interactive desktop in this session: the real capture cases*' }).Count
+    $cases.Add([pscustomobject]@{ Label = "child: the real capture cases ran whenever this session has a desktop; without one the child said they did not run (desktop: $desktop, cases: $shotCases, skip lines: $shotSkips)"; Bad = $false; Passed = ($desktop ? $shotCases -ge 10 : $shotSkips -eq 1) })
     $cases
 }
 
@@ -2461,8 +5544,8 @@ function Invoke-HarnessSelfTest {
         $env:APPDATA = $fakeRoam # from here on every "default resource directory" is the fake one; the child inherits it
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample },
-            { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot },
-            { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-SummaryCases },
+            { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
+            { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-SummaryCases },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($group in $groups) {

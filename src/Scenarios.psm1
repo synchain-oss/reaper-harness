@@ -7,7 +7,8 @@
 # Built-in kinds (handlers in $script:Handlers):
 #   render      render a layout (and the stems asked for) and compare with the same layout without FX (dry), the
 #               same render again (repeat) or another variant (layout / block / mode / bypass), or judge it on its
-#               own (none)
+#               own (none); the residual may be reported instead of judged (maxDiffDb "report"), and every render of
+#               it may run past the end of its sources (tailSeconds)
 #   device      device block size, sample rate and anticipative FX setting read back; every FX reports the
 #               configured latency; FX with a named state are saved back unchanged
 #   savereopen  FX state survives save and reopen (cycles times); the reopened project renders bit-identical to the
@@ -27,9 +28,12 @@ Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Wav.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Capture.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Plugins.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Transport.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Report.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Sources.psm1') -ErrorAction Stop
 
 function New-HarnessOutcome([string]$Status, [string]$Detail = '', $Facts = $null) {
     $o = [ordered]@{ Status = $Status; Detail = $Detail }
@@ -96,8 +100,18 @@ function New-HarnessContext {
         Locks = $Locks; LockWaitSec = [double]$Config.Limits.lockWaitSec; SkipMarkers = $SkipMarkers; LuaExtensions = $LuaExtensions; Kinds = $Kinds
         Installed = $byId; Jsfx = $jsById; States = ($States ?? [ordered]@{}); Blocks = @{}; Names = @{}; AddNames = @{}; Launches = 0; LaunchLog = [Collections.Generic.List[object]]::new()
         Signals = @{}; Refs = @{}; Files = [Collections.Generic.List[string]]::new(); ToolJsfx = $ToolJsfx
+        SourceCopies = @{} # file key -> the checked copy of this round (Copy-HarnessSourceFiles)
+        LearnReads = @{} # variant key -> what the learn launch read back (Invoke-HarnessLearn)
+        Listing = @{} # variant key -> what a parameter listing read of it (Invoke-HarnessLearn -WithListing)
+        LearnBatchOf = @{}; LearnBatchCount = 0 # variant key -> the learn batch planned to learn it, and how many there are
         Retries = [Collections.Generic.List[object]]::new() # launches started once more (see Invoke-HarnessLaunch)
         Started = [Collections.Generic.List[object]]::new() # every process started: Pid, StartUtc
+        PluginEnvNames = @(Get-HarnessPluginEnvNames $Config) # removed from what every launch inherits, unless it sets them
+        ReportEnvNames = @(Get-HarnessPluginEnvNames $Config -OnlyReports) # held to the released deny list at launch
+        ProbeFiles = @{} # probe file key -> the file checked before the start (Read-HarnessProbeFiles)
+        ProbeRuns = @{} # scenario id -> @{ From }: its probe run was made, after From processes had been started
+        Dirs = [Collections.Generic.List[string]]::new() # probe and shot directories made in the work directory
+        CaptureLeft = [Collections.Generic.List[string]]::new() # shot directories whose capture service did not stop in time, or whose host threw
         StillRunning = $null # set when the watchdog could not end a process: Pid, Label, Lock
         Launcher = $null; ModuleSampler = $null; Stopper = $null # self-test only
         Api = $null # filled in below
@@ -159,12 +173,20 @@ $script:KeptLocks = [Collections.Generic.List[object]]::new()
 # every guard again (skip marker, locks, the configuration directory), after deleting Outputs (the files the launch
 # is to write, so that nothing the first attempt left counts for the second). Only once, never after StillRunning; a
 # second reminder ends the launch like any stuck dialog. Each retry is listed in Ctx.Retries (the result has them).
+# A directory among Outputs (a probe directory) stays and must be empty. A launch that is not started again because of
+# what the first one left says why in NotRetried, which the reason of its row repeats (Get-HarnessHostFailure).
 function Invoke-HarnessLaunch {
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '', [string[]]$Outputs = @())
     $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label
     if ($Run.Status -ceq 'Modal' -and $Run.Modal -ceq 'license-nag' -and -not $Run.StillRunning) {
         # What the first launch left behind must not be read as the second one's: when it cannot be removed, no retry
-        foreach ($f in $Outputs) { if (Test-Path -LiteralPath $f) { try { Remove-Item -LiteralPath $f -Force } catch { return $Run } } }
+        # An output that is a directory (a probe directory) stays, and must be empty: the plugin is told its path again
+        $skip = { param([string]$Because) $Run | Add-Member -NotePropertyName NotRetried -NotePropertyValue $Because -Force -PassThru }
+        foreach ($f in $Outputs) {
+            $leaf = Split-Path -Leaf $f
+            if (Test-Path -LiteralPath $f -PathType Container) { if (@(Get-ChildItem -LiteralPath $f -Force).Count) { return & $skip "the first launch wrote into $leaf" }; continue }
+            if (Test-Path -LiteralPath $f) { try { Remove-Item -LiteralPath $f -Force } catch { return & $skip "$leaf of the first launch could not be deleted" } }
+        }
         $Ctx.Retries.Add([pscustomobject]@{ Label = $Label; Reason = 'license-nag' })
         Write-Host "  [retry] $Label`: the evaluation licence reminder ended the launch; starting it once more"
         $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label
@@ -172,8 +194,64 @@ function Invoke-HarnessLaunch {
     $Run
 }
 
+# Every value a launch sets in the environment of REAPER must be a full path strictly inside the work directory, under a
+# name that passes the deny list (the job variable aside), whoever asks for it (an extension too). A declared report name
+# (ReportNames, exact) is held to the list of a report, every other name to the strict one (Test-HarnessReportEnvName
+# -Strict). The first problem, or $null. Pure.
+function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [string[]]$ReportNames = @()) {
+    if ($null -eq $LaunchEnv) { return $null }
+    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    foreach ($k in $LaunchEnv.get_Keys()) {
+        $varName = [string]$k
+        if ($varName -cne 'REAPER_HARNESS_JOB') { $why = Test-HarnessReportEnvName $varName -What 'the harness' -Strict:($varName -cnotin $ReportNames); if ($why) { return $why } }
+        $where = Get-HarnessWorkPathProblem ([string]$LaunchEnv[$k]) $root
+        if ($where) { return "the value of $varName is $where" }
+    }
+    $null
+}
+
+# What keeps a value from being a full path strictly inside the work directory (Inside: its full path, no separator at
+# the end), or ''. Pure. The values of the environment and the shot files of a launch are held to it.
+function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
+    if (-not [IO.Path]::IsPathFullyQualified($Value)) { return 'not a full path' }
+    $full = [IO.Path]::GetFullPath($Value).TrimEnd('\', '/')
+    if (-not (Test-HarnessUnder $full $Inside) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
+    ''
+}
+
+# The shot files of a launch (Captures: entries of a capture plan, Capture.psm1), whoever asks (an extension too):
+# every entry has Req, Png, Done and Err, each a full path strictly inside the work directory, no two the same, all in
+# one directory. The first problem, or $null. Pure.
+function Test-HarnessLaunchCaptures([object[]]$Captures, [string]$Work) {
+    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($c in $Captures) {
+        foreach ($part in 'Req', 'Png', 'Done', 'Err') {
+            $given = ($c -and $c.PSObject.Properties[$part]) ? [string]$c.$part : ''
+            if (-not $given) { return 'a shot lacks one of its files' }
+            if (Get-HarnessWorkPathProblem $given $root) { return 'a shot file is not a path inside the work directory' }
+            $given = [IO.Path]::GetFullPath($given)
+            if (-not $named.Add($given)) { return 'two shot files have the same path' }
+            $null = $parents.Add([IO.Path]::GetDirectoryName($given))
+        }
+    }
+    if ($parents.Count -gt 1) { return 'the shot files are not all in one directory' }
+    $null
+}
+
 function Invoke-HarnessLaunchOnce {
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '')
+    # Before anything is taken, so nothing has to be released; the scenario is INCOMPLETE through its caller's catch
+    $why = Test-HarnessLaunchEnvironment ($HostArgs['Environment'] ?? @{}) $Ctx.Work @($Ctx['ReportEnvNames'] | Where-Object { $_ })
+    if ($why) { throw "REAPER was not started: $why" }
+    # The shot files likewise; the capture service is built here too, so a failure leaves nothing to release
+    $shotFiles = @($HostArgs['Captures'] | Where-Object { $_ })
+    $why = Test-HarnessLaunchCaptures $shotFiles $Ctx.Work
+    if ($why) { throw "REAPER was not started: $why" }
+    if ($shotFiles.Count) { Initialize-HarnessCapture }
+    # All the launch's shot files are in one directory (Test-HarnessLaunchCaptures sees to that)
+    $shotDir = $shotFiles.Count ? [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath([string]$shotFiles[0].Png)) : $null
     $none = { param($s) [pscustomobject]@{ Status = $s; ExitCode = $null; Seconds = 0; Pid = 0; Modal = $null; Dismissed = @(); Windows = @(); Marks = @{}; SampleLost = @(); Modules = @{}; ModuleScans = 0; PluginModules = @(); StillRunning = $false } }
     if ($Ctx.StillRunning) { return & $none 'Blocked' }
     if (Get-HarnessSkipMarkerHit $Ctx.SkipMarkers) { return & $none 'SkipMarker' }
@@ -190,12 +268,17 @@ function Invoke-HarnessLaunchOnce {
         # was and no notification comes; without it the notification shows within about 2 s.
         $null = Set-HarnessIniValue -Section REAPER -Key verchk -Value 0
         $Watch = @($Ctx.Installed.get_Values() | ForEach-Object { $_.BinaryLeaf })
-        $extra = @{ WatchModules = $Watch; StartedList = $Ctx.Started }
+        # The plugin variables of the configuration reach no launch from the environment this process inherited
+        $extra = @{ WatchModules = $Watch; StartedList = $Ctx.Started; Unset = @($Ctx['PluginEnvNames'] | Where-Object { $_ }) }
         if ($Ctx.Launcher) { $extra.Launcher = $Ctx.Launcher }
         if ($Ctx.ModuleSampler) { $extra.ModuleSampler = $Ctx.ModuleSampler }
         if ($Ctx.Stopper) { $extra.Stopper = $Ctx.Stopper }
-        $Run = Invoke-HarnessHost -ReaperExe $Ctx.Exe -WorkDir $Ctx.Work -Lock $lock @HostArgs @extra
+        # A capture service that did not stop may still write: collection reads nothing from its directory. A host that
+        # threw counts as one: whether its service stopped is not known
+        try { $Run = Invoke-HarnessHost -ReaperExe $Ctx.Exe -WorkDir $Ctx.Work -Lock $lock @HostArgs @extra }
+        catch { if ($shotDir -and $null -ne $Ctx['CaptureLeft']) { $Ctx.CaptureLeft.Add($shotDir) }; throw }
         $Ctx.LaunchLog.Add([pscustomobject]@{ Label = $Label; Status = $Run.Status; Modules = $Run.Modules; PluginModules = @($Run.PluginModules) })
+        if ($shotDir -and $null -ne $Ctx['CaptureLeft'] -and $Run.PSObject.Properties['CaptureStopped'] -and $false -eq $Run.CaptureStopped) { $Ctx.CaptureLeft.Add($shotDir) }
         if ($Run.StillRunning) {
             $keepLock = $true
             $script:KeptLocks.Add($lock)
@@ -215,7 +298,7 @@ function Get-HarnessHostFailure($Run) {
         'SkipMarker' { return 'a skip marker appeared; REAPER was not started' }
         'Timeout' { return "timed out after $($Run.Seconds) s and was ended" }
         'Killed' { return "killed at the deadline ($($Run.Seconds) s)" }
-        'Modal' { return "stuck on dialog $($Run.Modal) (seen: $($Run.Windows -join ', ')), ended" }
+        'Modal' { return "stuck on dialog $($Run.Modal) (seen: $($Run.Windows -join ', ')), ended" + ($Run.PSObject.Properties['NotRetried'] ? "; not retried: $($Run.NotRetried)" : '') }
         'Error' { return "watching the process failed and it was ended: $($Run.Error)" }
     }
     if ($Run.ExitCode -ne 0) { return "exit code $($Run.ExitCode)" }
@@ -245,6 +328,15 @@ function Get-HarnessSignal {
 
 function Get-HarnessLayout($Ctx, [string]$Id) { ($Id -ceq '@dry') ? (Get-HarnessDryLayout) : $Ctx.Config.Layouts[$Id] }
 
+# The layout a scenario renders: the one of its variant (its layout with the variant on top) when it has one, else its
+# layout as Get-HarnessLayout gives it; $null without a layout
+function Get-HarnessScenarioLayout([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Scenario) {
+    $p = $Scenario.PSObject.Properties
+    if ($p['variantLayout'] -and $Scenario.variantLayout) { return $Scenario.variantLayout }
+    if (-not ($p['layout'] -and $Scenario.layout -is [string])) { return $null }
+    ($Scenario.layout -ceq '@dry') ? (Get-HarnessDryLayout) : $Config.Layouts[$Scenario.layout]
+}
+
 # The files of one render in the work directory (pure): Project, Wav (the master) and Stems (track name -> file).
 # With stems REAPER writes <Name>-stem-<track>.wav per stem and <Name>-stem-Master.wav for the master (the render
 # pattern of New-HarnessProjectText), so a stem never takes the name of another render of the scenario
@@ -257,39 +349,75 @@ function Get-HarnessRunFiles([string]$Work, [string]$Name, [string[]]$Stems = @(
 }
 
 # Writes the project and sets the audio configuration; returns the project path, the path of its (master) render and
-# Stems (track name -> path of its stem), named as Get-HarnessRunFiles says.
+# Stems (track name -> path of its stem), named as Get-HarnessRunFiles says. A track with a file plays the round's
+# checked copy; a file at another rate than -Sr, or with more channels than -Channels, throws before the project is written.
+# TailFrames: every item is that many frames longer than its source and plays it once (LOOP 0); Frames is then the
+# length the render must have (the longest source and the tail), 0 without a tail or without items.
 function New-HarnessRun {
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)]$Layout, [int]$Sr = 48000, [int]$Block = 512,
           [string]$Mode = 'offline', [int]$Channels = 2, [string[]]$Bypass = @(), [double]$VolumeScale = 1.0, [int]$OffsetSamples = 0, [switch]$NoFx,
-          [hashtable]$Blocks = $null, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [bool]$InformOfflineState = $true, [switch]$NoItems)
+          [hashtable]$Blocks = $null, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [bool]$InformOfflineState = $true, [switch]$NoItems,
+          [long]$TailFrames = 0)
     $files = Get-HarnessRunFiles $Ctx.Work $Name $Stems
     $Project = $files.Project
     $Wav = $files.Wav
     $stemFiles = $files.Stems
     foreach ($f in @($Wav) + @($stemFiles.get_Values())) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f } }
     $sources = @{}
-    foreach ($t in $Layout.Tracks) { if ($t.Source -and $null -ne $t.Signal) { $sources[$t.Name] = Get-HarnessSignal $Ctx $Sr $Channels $OffsetSamples -Spec $t.Signal } }
-    $Text = New-HarnessProjectText -Layout $Layout -Blocks ($Blocks ?? $Ctx.Blocks) -SourceWav (Get-HarnessSignal $Ctx $Sr $Channels $OffsetSamples) -Sources $sources -RenderDir $Ctx.Work -RenderName $Name `
-        -SampleRate $Sr -Channels $Channels -Mode $Mode -Bypass $Bypass -Seconds $Ctx.Signal.Seconds -VolumeScale $VolumeScale -Stems $Stems -NoFx:$NoFx -NoItems:$NoItems
+    $lengths = @{}
+    $tailed = $TailFrames -gt 0 -and -not $NoItems
+    # The frames of the test signal as its writer counts them (round half to even); an offset does not change them
+    $sigFrames = [long][Math]::Round([double]$Ctx.Signal.Seconds * $Sr)
+    $longest = [long]0
+    foreach ($t in $Layout.Tracks) {
+        $file = Get-HarnessTrackFile $t
+        # A file plays as it is, in place of the test signal: never shifted (OffsetSamples), checked copy only, and for
+        # every caller (kinds of extensions too) never resampled or mixed down
+        if ($t.Source -and $file -and -not $NoItems) {
+            $copy = Get-HarnessSourceCopy -Ctx $Ctx -File $file
+            if ($copy.File.Rate -ne $Sr) { throw "source $($copy.File.Rel) is at $($copy.File.Rate) Hz and the render runs at $Sr Hz: nothing is resampled" }
+            if ($copy.File.Channels -gt $Channels) { throw "source $($copy.File.Rel) has $($copy.File.Channels) channels and the render $($Channels): nothing is mixed down" }
+            $sources[$t.Name] = $copy.Path; $lengths[$t.Name] = $copy.Length
+            if ($tailed) { $lengths[$t.Name] = Get-HarnessItemLength ($copy.File.Frames + $TailFrames) $Sr; $longest = [Math]::Max($longest, $copy.File.Frames + $TailFrames) }
+        }
+        elseif ($t.Source -and $null -ne $t.Signal) { $sources[$t.Name] = Get-HarnessSignal $Ctx $Sr $Channels $OffsetSamples -Spec $t.Signal }
+        if ($tailed -and $t.Source -and -not $file) { $lengths[$t.Name] = Get-HarnessItemLength ($sigFrames + $TailFrames) $Sr; $longest = [Math]::Max($longest, $sigFrames + $TailFrames) }
+    }
+    $Text = New-HarnessProjectText -Layout $Layout -Blocks ($Blocks ?? $Ctx.Blocks) -SourceWav (Get-HarnessSignal $Ctx $Sr $Channels $OffsetSamples) -Sources $sources -Lengths $lengths -RenderDir $Ctx.Work -RenderName $Name `
+        -SampleRate $Sr -Channels $Channels -Mode $Mode -Bypass $Bypass -Seconds $Ctx.Signal.Seconds -VolumeScale $VolumeScale -Stems $Stems -NoFx:$NoFx -NoItems:$NoItems -NoLoop:$tailed
     Write-HarnessText -Path $Project -Text $Text
     Set-HarnessAudioConfig -Sr $Sr -Block $Block -AnticipativeFx $AnticipativeFx -RunFxWhenStopped $RunFxWhenStopped -InformOfflineState $InformOfflineState
     $Ctx.Files.Add($Project); $Ctx.Files.Add($Wav); foreach ($f in $stemFiles.get_Values()) { $Ctx.Files.Add($f) }
-    [pscustomobject]@{ Project = $Project; Wav = $Wav; Stems = $stemFiles }
+    [pscustomobject]@{ Project = $Project; Wav = $Wav; Stems = $stemFiles; Frames = ($tailed ? $longest : [long]0) }
 }
 
-# What a render left undone: its file or a further file (a stem) is not there. $null when they all are.
-function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @()) {
+# What a render left undone: its file or a further file (a stem) is not there, or (Frames above 0: a render with a
+# tail) one of them has not exactly Frames frames. $null when nothing is missing. Files are named by their leaf.
+function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames = 0) {
     if (-not (Test-Path -LiteralPath $Wav)) { return 'the render produced no file' }
     $missing = @($Also | Where-Object { -not (Test-Path -LiteralPath $_) } | ForEach-Object { Split-Path -Leaf $_ })
     if ($missing.Count) { return "the render produced no stem file $($missing -join ', ')" }
+    if ($Frames -gt 0) {
+        foreach ($out in @($Wav) + $Also) {
+            $leaf = Split-Path -Leaf $out
+            try { $n = (Read-HarnessWavHeader $out).Frames } catch { return "the render $leaf cannot be read: $($_.Exception.Message)" }
+            if ($n -ne $Frames) { return "the render $leaf has $n frames, not ${Frames}: the tail was not rendered as asked" }
+        }
+    }
     $null
 }
 
-# Renders a project. Also: further files the render must produce (stems).
-function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Label = 'render', [string[]]$Also = @()) {
-    $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs @{ ReaperArgs = @('-renderproject', $Project); TimeoutSec = [double]$Ctx.Limits.renderTimeoutSec } -Outputs (@($Wav) + $Also)
+# The directories among the values of probe variables: outputs a retry keeps, empty (Invoke-HarnessLaunch).
+function Get-HarnessEnvDirs([hashtable]$Values) { @($Values.get_Values() | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) }
+
+# Renders a project. Also: further files the render must produce (stems). Frames: the length they must have (a tail).
+# ProbeEnv: the probe variables of the scenario's own render (New-HarnessProbeRun), set for this REAPER only.
+function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Label = 'render', [string[]]$Also = @(), [long]$Frames = 0, [hashtable]$ProbeEnv = @{}) {
+    $launchArgs = @{ ReaperArgs = @('-renderproject', $Project); TimeoutSec = [double]$Ctx.Limits.renderTimeoutSec }
+    if ($ProbeEnv.Count) { $launchArgs.Environment = $ProbeEnv }
+    $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs $launchArgs -Outputs (@($Wav) + $Also + (Get-HarnessEnvDirs $ProbeEnv))
     $why = Get-HarnessHostFailure $Run
-    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also }
+    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames }
     [pscustomobject]@{ Run = $Run; Why = $why }
 }
 
@@ -298,24 +426,31 @@ function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Lab
 # the files are deleted before the start, like the result. Copies: the copies of those files the driver may write
 # (Get-HarnessReportCopies), deleted before the start and before a retry; the caller deletes them once read, and this
 # function when the launch throws (then nobody reads them). Outputs: further files the step writes, for the retry after
-# a licence reminder. Result: the key=value lines as a hashtable.
+# a licence reminder. Label: what the launch is called in Ctx.LaunchLog and Ctx.Retries (default: Step). ProbeEnv: as for
+# Invoke-HarnessRender (never deleted before the start: the copy is the plugin's input). Captures: the shots of the
+# step's held windows (Capture.psm1), the harness's own; their directory is among Outputs. Result: the key=value lines
+# as a hashtable.
 function Invoke-HarnessLuaStep {
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Step, [hashtable]$Job = @{}, [hashtable]$Watch = @{},
-          [double]$TimeoutSec = 0, [double]$KillAfterSec = 0, [hashtable]$ReportEnv = @{}, [string[]]$Copies = @(), [string[]]$Outputs = @())
+          [double]$TimeoutSec = 0, [double]$KillAfterSec = 0, [hashtable]$ReportEnv = @{}, [string[]]$Copies = @(), [string[]]$Outputs = @(), [string]$Label = '', [hashtable]$ProbeEnv = @{},
+          [object[]]$Captures = @())
     $jobFile = Join-Path $Ctx.Work "$Name.job.lua"
     $resultFile = Join-Path $Ctx.Work "$Name.result"
     $environment = @{ REAPER_HARNESS_JOB = $jobFile }
     foreach ($k in $ReportEnv.get_Keys()) { if ($environment.ContainsKey($k)) { throw "the report variable $k is taken" }; $environment[$k] = $ReportEnv[$k] }
+    foreach ($k in $ProbeEnv.get_Keys()) { if ($environment.ContainsKey($k)) { throw "the variable $k is taken" }; $environment[$k] = $ProbeEnv[$k] }
     foreach ($f in @($resultFile) + @($Watch.get_Values()) + @($ReportEnv.get_Values()) + $Copies) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
     $Ctx.Files.Add($jobFile); $Ctx.Files.Add($resultFile); foreach ($f in @($Watch.get_Values()) + @($ReportEnv.get_Values())) { $Ctx.Files.Add($f) }
     $full = @{ step = $Step; result = $resultFile; extensions = @($Ctx.LuaExtensions) }
     foreach ($k in $Job.get_Keys()) { $full[$k] = $Job[$k] }
     Write-HarnessText -Path $jobFile -Text (ConvertTo-HarnessLuaTable $full)
+    $launchHost = @{
+        ReaperArgs = @($Ctx.Driver); Environment = $environment; WatchFiles = $Watch
+        TimeoutSec = ($TimeoutSec -gt 0 ? $TimeoutSec : [double]$Ctx.Limits.luaTimeoutSec); KillAfterSec = $KillAfterSec
+    }
+    if ($Captures.Count) { $launchHost.Captures = $Captures }
     try {
-        $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Step -Outputs (@($resultFile) + @($Watch.get_Values()) + @($ReportEnv.get_Values()) + $Copies + @($Job['saveAs'] | Where-Object { $_ }) + $Outputs) -HostArgs @{
-            ReaperArgs = @($Ctx.Driver); Environment = $environment; WatchFiles = $Watch
-            TimeoutSec = ($TimeoutSec -gt 0 ? $TimeoutSec : [double]$Ctx.Limits.luaTimeoutSec); KillAfterSec = $KillAfterSec
-        }
+        $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label ($Label ? $Label : $Step) -Outputs (@($resultFile) + @($Watch.get_Values()) + @($ReportEnv.get_Values()) + $Copies + @($Job['saveAs'] | Where-Object { $_ }) + $Outputs + (Get-HarnessEnvDirs $ProbeEnv)) -HostArgs $launchHost
     } catch {
         # The error that ended the launch is what the caller gets, not one about a copy that could not be deleted
         foreach ($f in $Copies) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
@@ -361,9 +496,12 @@ function Test-HarnessParamValue([string]$Read, [string]$Display, $Want) {
 
 # Pure function: the driver's report of one project (prefix '' / before_ / after_) against the layout. Checks the
 # track and FX counts, the learned names, the bypass states, the latency (pdc == expectPdc), that no FX is
-# offline, and the configured parameters. Bypass: plugin ids bypassed on top of the layout ('*' = all).
+# offline, and the configured parameters. Bypass: plugin ids bypassed on top of the layout ('*' = all). The latency of a
+# plugin with expectPdc "report" is not compared: a reading that is not there goes into Gaps (no evidence); without
+# Gaps it throws.
 function Test-HarnessFxReport {
-    param([Parameter(Mandatory)][hashtable]$Facts, [string]$Prefix = '', [Parameter(Mandatory)]$Layout, [hashtable]$Names = @{}, $Plugins, [string[]]$Bypass = @(), [object[]]$Reads = @())
+    param([Parameter(Mandatory)][hashtable]$Facts, [string]$Prefix = '', [Parameter(Mandatory)]$Layout, [hashtable]$Names = @{}, $Plugins, [string[]]$Bypass = @(), [object[]]$Reads = @(),
+          [Collections.Generic.List[string]]$Gaps = $null)
     $bad = [Collections.Generic.List[string]]::new()
     $p = $Prefix
     if ($Facts["${p}tracks"] -ne "$($Layout.Tracks.Count)") { $bad.Add("${p}tracks=$($Facts["${p}tracks"]), expected $($Layout.Tracks.Count)") }
@@ -377,7 +515,16 @@ function Test-HarnessFxReport {
             $Want = $Names[$fx.Plugin]
             if ($Want -and $Facts["${q}name"] -cne $Want) { $bad.Add("${q}name='$($Facts["${q}name"])', expected '$Want'") }
             $pdc = $Plugins[$fx.Plugin].ExpectPdc
-            if ($Facts["${q}pdc"] -ne "$pdc") { $bad.Add("${q}pdc=$($Facts["${q}pdc"]), expected $pdc") }
+            # An integer or the word "report": the type says which (an integer -eq the word is merely false)
+            if ($pdc -is [string]) {
+                if ([string]$Facts["${q}pdc"] -cnotmatch '\A[0-9]{1,9}\z') {
+                    $unread = "${q}pdc was not read (the latency of $($fx.Plugin) is only reported)"
+                    # A caller without Gaps could not tell: no evidence never passes, so it throws (that scenario is INCOMPLETE)
+                    if ($null -eq $Gaps) { throw "$unread, and the caller took no -Gaps" }
+                    $Gaps.Add($unread)
+                }
+            }
+            elseif ($Facts["${q}pdc"] -ne "$pdc") { $bad.Add("${q}pdc=$($Facts["${q}pdc"]), expected $pdc") }
             $off = ($fx.Bypass -or ('*' -cin $Bypass) -or ($fx.Plugin -cin $Bypass)) ? 'true' : 'false'
             if ($Facts["${q}bypassed"] -ne $off) { $bad.Add("${q}bypassed=$($Facts["${q}bypassed"]), expected $off") }
             if ($Facts["${q}offline"] -ne 'false') { $bad.Add("${q}offline=$($Facts["${q}offline"]) (the plugin did not load)") }
@@ -390,6 +537,19 @@ function Test-HarnessFxReport {
         if ($why) { $bad.Add("${q}parameter '$($r.name)' $why") }
     }
     , $bad.ToArray()
+}
+
+# Pure function: the latency each FX of a plugin with expectPdc "report" reported (prefix as above): track, index,
+# plugin, pdc (null when it was not read)
+function Get-HarnessPdcFacts([Parameter(Mandatory)][hashtable]$Facts, [string]$Prefix = '', [Parameter(Mandatory)]$Layout, $Plugins) {
+    , @(for ($t = 0; $t -lt $Layout.Tracks.Count; $t++) {
+            $fxs = @($Layout.Tracks[$t].Fx)
+            for ($f = 0; $f -lt $fxs.Count; $f++) {
+                if ($Plugins[$fxs[$f].Plugin].ExpectPdc -isnot [string]) { continue }
+                $v = [string]$Facts["${Prefix}t${t}_fx${f}_pdc"]
+                [ordered]@{ track = $Layout.Tracks[$t].Name; index = $f; plugin = $fxs[$f].Plugin; pdc = (($v -cmatch '\A[0-9]{1,9}\z') ? [int]$v : $null) }
+            }
+        })
 }
 
 # Pure function: the FX of the layout that run with a named state, against a project REAPER saved with them loaded
@@ -459,47 +619,75 @@ function Test-HarnessReopenFacts([Parameter(Mandatory)][hashtable]$Facts, [int]$
 
 # -------- kinds --------
 
-# The name of a dry reference render (pure); it starts with '_' (see Get-HarnessRunFiles).
-function Get-HarnessReferenceName([string]$LayoutId, [int]$Sr, [int]$Block, [string]$Mode, [int]$Channels, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true) {
+# The name of a dry reference render (pure); it starts with '_' (see Get-HarnessRunFiles). A reference with a tail
+# is another render than one without: its name ends in -tail<frames>.
+function Get-HarnessReferenceName([string]$LayoutId, [int]$Sr, [int]$Block, [string]$Mode, [int]$Channels, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [long]$TailFrames = 0) {
     $key = "_dry-$($LayoutId.TrimStart('@'))-$Sr-$Block-$Mode-$Channels" + ($AnticipativeFx ? '' : '-noaf') + ($RunFxWhenStopped ? '' : '-norfs')
     if ($Stems.Count) { $key += '-stems-' + [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Stems -join "`n"))).Substring(0, 8).ToLowerInvariant() }
+    if ($TailFrames -gt 0) { $key += "-tail$TailFrames" }
     $key
 }
 
-# The dry reference: the layout without any FX. Stems: tracks rendered as stems as well. Cached per round.
-function Get-HarnessReference($Ctx, [string]$LayoutId, [int]$Sr, [int]$Block, [string]$Mode, [int]$Channels, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true) {
-    $key = Get-HarnessReferenceName $LayoutId $Sr $Block $Mode $Channels $Stems $AnticipativeFx $RunFxWhenStopped
+# The dry reference: the layout without any FX. Stems: tracks rendered as stems as well. TailFrames: the tail of the
+# render it is compared with. Cached per round.
+function Get-HarnessReference($Ctx, [string]$LayoutId, [int]$Sr, [int]$Block, [string]$Mode, [int]$Channels, [string[]]$Stems = @(), [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [long]$TailFrames = 0) {
+    $key = Get-HarnessReferenceName $LayoutId $Sr $Block $Mode $Channels $Stems $AnticipativeFx $RunFxWhenStopped $TailFrames
     if (-not $Ctx.Refs.ContainsKey($key)) {
-        $r = New-HarnessRun -Ctx $Ctx -Name $key -Layout (Get-HarnessLayout $Ctx $LayoutId) -Sr $Sr -Block $Block -Mode $Mode -Channels $Channels -Stems $Stems -AnticipativeFx $AnticipativeFx -RunFxWhenStopped $RunFxWhenStopped -NoFx
-        $res = Invoke-HarnessRender $Ctx $r.Project $r.Wav 'reference' -Also @($r.Stems.get_Values())
+        $r = New-HarnessRun -Ctx $Ctx -Name $key -Layout (Get-HarnessLayout $Ctx $LayoutId) -Sr $Sr -Block $Block -Mode $Mode -Channels $Channels -Stems $Stems -AnticipativeFx $AnticipativeFx -RunFxWhenStopped $RunFxWhenStopped -NoFx -TailFrames $TailFrames
+        $res = Invoke-HarnessRender $Ctx $r.Project $r.Wav 'reference' -Also @($r.Stems.get_Values()) -Frames $r.Frames
         $Ctx.Refs[$key] = [pscustomobject]@{ Wav = $r.Wav; Stems = $r.Stems; Why = $res.Why }
     }
     $Ctx.Refs[$key]
 }
 
 # One render file against its criteria (the scenario's own or a stem's): with a reference compared with it, without
-# one judged on its own.
+# one judged on its own. Only the exact word "report" as maxDiffDb means a residual measured and never judged; any
+# other text is bound as a number, and one that is no number throws (no evidence: INCOMPLETE).
 function Invoke-HarnessCompare($Ctx, $s, [string]$Reference, [string]$Test) {
     $levels = @{ RmsDb = $s.rmsDb; EnergyRatioDb = $s.energyRatioDb }
     if (-not $Reference) { return Test-HarnessWavFile -Path $Test -PeakMaxDb $s.peakMaxDb -NotSilent:([bool]$s.notSilent) @levels }
-    Compare-HarnessWavFiles -A $Reference -B $Test -MaxDiffDb $s.maxDiffDb -Lag ([int]$s.lag) -LagSearch ([int]$Ctx.Limits.lagSearch) -PeakMaxDb $s.peakMaxDb `
+    $residualOnly = Test-HarnessResidualReported $s
+    Compare-HarnessWavFiles -A $Reference -B $Test -MaxDiffDb ($residualOnly ? $null : $s.maxDiffDb) -ReportResidual:$residualOnly -Lag ([int]$s.lag) -LagSearch ([int]$Ctx.Limits.lagSearch) -PeakMaxDb $s.peakMaxDb `
         -NotSilent:([bool]$s.notSilent) -HeadSeconds ([double]$Ctx.Limits.headSeconds) -RmsChangeDb $s.rmsChangeDb @levels
 }
 
 function Get-HarnessOutcomeStatus([string[]]$StatusList) { foreach ($x in 'FAIL', 'INCOMPLETE') { if ($x -cin $StatusList) { return $x } }; 'PASS' }
 
+# Pure function: the residuals of a render that reports one (its own or a stem's), the row's and the manifest's
+# comparison: against (dry, repeat or variant), master (the Residual of the master's comparison, $null when it returned
+# early) and stems, one entry per stem compared with the reference: its track, then its Residual (none when that
+# comparison returned early). StemList: { Track; Compare; Result } per stem.
+function New-HarnessComparisonFacts([string]$Against, $MasterResult, [object[]]$StemList = @()) {
+    $residualOf = { param($x) ($x -and $x.PSObject.Properties['Residual']) ? $x.Residual : $null }
+    $list = [Collections.Generic.List[object]]::new()
+    foreach ($st in $StemList) {
+        if ($st.Compare -cne 'reference') { continue }
+        $entry = [ordered]@{ track = $st.Track }
+        $got = & $residualOf $st.Result
+        if ($got) { foreach ($k in $got.get_Keys()) { $entry[$k] = $got[$k] } }
+        $list.Add($entry)
+    }
+    [ordered]@{ against = $Against; master = (& $residualOf $MasterResult); stems = $list.ToArray() }
+}
+
+# One fact of an outcome (comparison, tail, report), $null when it has none.
+function Get-HarnessOutcomeFact($Done, [string]$Name) {
+    $p = $Done.PSObject.Properties['Facts']
+    ($p -and $p.Value -is [Collections.IDictionary] -and $p.Value.Contains($Name)) ? $p.Value[$Name] : $null
+}
+
 # A render whose plugin reports are judged: the driver's render step instead of -renderproject, because the readings
 # need a moment before and after the render in one process (Report.psm1, lua/driver.lua). What was asked of the host is
 # read back. Why: why there is no render to judge. Outcome: the report criteria as a part of the row. Facts: every
-# declared field of the readings.
-function Invoke-HarnessReportRender($Ctx, $s, $r, $Layout) {
+# declared field of the readings. ProbeEnv: as for Invoke-HarnessRender.
+function Invoke-HarnessReportRender($Ctx, $s, $r, $Layout, [hashtable]$ProbeEnv = @{}) {
     $plan = Get-HarnessReportPlan -Plugins $Ctx.Config.Plugins -Layout $Layout -Work $Ctx.Work -Name $s.id
     $stemWavs = @($r.Stems.get_Values())
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step render -Job @{ project = $r.Project; wav = $r.Wav; reports = (ConvertTo-HarnessReportJob $plan) } -ReportEnv (Get-HarnessReportEnvironment $plan) `
-        -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
+        -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -ProbeEnv $ProbeEnv -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count 2 -ProcessId $lua.Run.Pid
     $why = $lua.Why
-    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs }
+    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames }
     if ($why) { return [pscustomobject]@{ Why = $why; Outcome = $null; Facts = $null } }
     $rep = Test-HarnessReportCriteria -Criteria $s.report -Start $taken[0] -End $taken[1]
     $bad = [Collections.Generic.List[string]]::new()
@@ -520,41 +708,56 @@ function Invoke-HarnessRenderScenario($Ctx, $s) {
     $af = [bool]$s.host.AnticipativeFx
     $rfs = [bool]$s.host.RunFxWhenStopped
     $inform = [bool]$s.host.InformOfflineState
-    $Layout = Get-HarnessLayout $Ctx $s.layout
+    $Layout = Get-HarnessScenarioLayout $Ctx.Config $s
     $Stems = @($s.stems)
     $refStems = @($Stems | Where-Object { $_.Compare -eq 'reference' } | ForEach-Object { $_.Track })
+    # Every render of the scenario, its references too, gets the same tail
+    $tail = $s.PSObject.Properties['tailFrames'] ? [long]$s.tailFrames : [long]0
     $c = $s.compare
     $ref = $null
     switch ($c.Kind) {
         'dry' {
-            $ref = Get-HarnessReference $Ctx $s.layout ([int]$s.sr) ([int]$s.block) $s.mode $ch -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs
+            $ref = Get-HarnessReference $Ctx $s.layout ([int]$s.sr) ([int]$s.block) $s.mode $ch -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs -TailFrames $tail
             if ($ref.Why) { return New-HarnessOutcome INCOMPLETE "the dry reference render failed: $($ref.Why)" }
         }
         'repeat' {
-            $ref = New-HarnessRun -Ctx $Ctx -Name "$($s.id)-first" -Layout $Layout -Sr $s.sr -Block $s.block -Mode $s.mode -Channels $ch -Bypass $s.bypass -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform
-            $res0 = Invoke-HarnessRender $Ctx $ref.Project $ref.Wav -Also @($ref.Stems.get_Values())
+            $ref = New-HarnessRun -Ctx $Ctx -Name "$($s.id)-first" -Layout $Layout -Sr $s.sr -Block $s.block -Mode $s.mode -Channels $ch -Bypass $s.bypass -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform -TailFrames $tail
+            $res0 = Invoke-HarnessRender $Ctx $ref.Project $ref.Wav -Also @($ref.Stems.get_Values()) -Frames $ref.Frames
             if ($res0.Why) { return New-HarnessOutcome INCOMPLETE "the first render failed: $($res0.Why)" }
         }
         'variant' {
-            $ref = New-HarnessRun -Ctx $Ctx -Name "$($s.id)-variant" -Layout (Get-HarnessLayout $Ctx $c.Layout) -Sr $s.sr -Block $c.Block -Mode $c.Mode -Channels $ch -Bypass $c.Bypass -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform
-            $res0 = Invoke-HarnessRender $Ctx $ref.Project $ref.Wav -Also @($ref.Stems.get_Values())
+            $vLayout = ($c.PSObject.Properties['SameLayout'] -and $c.SameLayout) ? $Layout : (Get-HarnessLayout $Ctx $c.Layout)
+            $ref = New-HarnessRun -Ctx $Ctx -Name "$($s.id)-variant" -Layout $vLayout -Sr $s.sr -Block $c.Block -Mode $c.Mode -Channels $ch -Bypass $c.Bypass -Stems $refStems -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform -TailFrames $tail
+            $res0 = Invoke-HarnessRender $Ctx $ref.Project $ref.Wav -Also @($ref.Stems.get_Values()) -Frames $ref.Frames
             if ($res0.Why) { return New-HarnessOutcome INCOMPLETE "the variant render failed: $($res0.Why)" }
         }
     }
     $r = New-HarnessRun -Ctx $Ctx -Name $s.id -Layout $Layout -Sr $s.sr -Block $s.block -Mode $s.mode -Channels $ch -Bypass $s.bypass -VolumeScale $vol -OffsetSamples $offset `
-        -Stems @($Stems | ForEach-Object { $_.Track }) -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform
+        -Stems @($Stems | ForEach-Object { $_.Track }) -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform -TailFrames $tail
+    # The probe's input copies and directory, made after every reference render: only this render is told their paths
+    $probeRun = New-HarnessProbeRun -Ctx $Ctx -Scenario $s
+    if ($probeRun.Why) { return New-HarnessOutcome INCOMPLETE $probeRun.Why }
     $judged = [bool]$s.report.get_Count()
-    $res = $judged ? (Invoke-HarnessReportRender $Ctx $s $r $Layout) : (Invoke-HarnessRender $Ctx $r.Project $r.Wav -Also @($r.Stems.get_Values()))
+    $res = $judged ? (Invoke-HarnessReportRender $Ctx $s $r $Layout -ProbeEnv $probeRun.Env) : (Invoke-HarnessRender $Ctx $r.Project $r.Wav -Also @($r.Stems.get_Values()) -Frames $r.Frames -ProbeEnv $probeRun.Env)
     if ($res.Why) { return New-HarnessOutcome INCOMPLETE $res.Why }
     $master = Invoke-HarnessCompare $Ctx $s ($ref ? $ref.Wav : '') $r.Wav
-    if (-not $Stems.Count -and -not $judged) { return $master }
-    # The master line first (negative cases match its start), then one part per stem, then what the plugins reported
-    $outcomes = @($master) + @(foreach ($st in $Stems) {
-            $o = Invoke-HarnessCompare $Ctx $st.Criteria (($st.Compare -eq 'reference') ? $ref.Stems[$st.Track] : '') $r.Stems[$st.Track]
-            [pscustomobject]@{ Status = $o.Status; Detail = "stem $($st.Track): $($o.Detail)" }
+    $stemRuns = @(foreach ($st in $Stems) {
+            [pscustomobject]@{ Track = $st.Track; Compare = $st.Compare; Result = (Invoke-HarnessCompare $Ctx $st.Criteria (($st.Compare -eq 'reference') ? $ref.Stems[$st.Track] : '') $r.Stems[$st.Track]) }
         })
+    # What the row carries besides its line: what the plugins reported, the residuals when one is reported (a judged
+    # render keeps the row of before), the tail and how far it decayed (recorded, never judged)
+    $rowFacts = [ordered]@{}
+    if ($judged) { $rowFacts.report = $res.Facts }
+    if ($ref -and (Test-HarnessScenarioReports $s)) { $rowFacts.comparison = New-HarnessComparisonFacts $c.Kind $master $stemRuns }
+    if ($tail -gt 0) {
+        $rowFacts.tail = [ordered]@{ seconds = [double]$s.tailSeconds; frames = $tail; renderFrames = $r.Frames; endPeakDb = (Get-HarnessEndPeakDb $r.Wav)
+            stems = @(foreach ($st in $Stems) { [ordered]@{ track = $st.Track; endPeakDb = (Get-HarnessEndPeakDb $r.Stems[$st.Track]) } }) }
+    }
+    if (-not $Stems.Count -and -not $rowFacts.Count) { return $master }
+    # The master line first (negative cases match its start), then one part per stem, then what the plugins reported
+    $outcomes = @($master) + @(foreach ($sx in $stemRuns) { [pscustomobject]@{ Status = $sx.Result.Status; Detail = "stem $($sx.Track): $($sx.Result.Detail)" } })
     if ($judged) { $outcomes += $res.Outcome }
-    New-HarnessOutcome (Get-HarnessOutcomeStatus @($outcomes | ForEach-Object { $_.Status })) (@($outcomes | ForEach-Object { $_.Detail }) -join ' | ') ($judged ? [ordered]@{ report = $res.Facts } : $null)
+    New-HarnessOutcome (Get-HarnessOutcomeStatus @($outcomes | ForEach-Object { $_.Status })) (@($outcomes | ForEach-Object { $_.Detail }) -join ' | ') ($rowFacts.Count ? $rowFacts : $null)
 }
 
 function Invoke-HarnessDeviceScenario($Ctx, $s) {
@@ -575,8 +778,9 @@ function Invoke-HarnessDeviceScenario($Ctx, $s) {
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step device -Job $Job
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
     $bad = [Collections.Generic.List[string]]::new()
+    $noEvidence = [Collections.Generic.List[string]]::new()
     foreach ($p in (Test-HarnessHostReadback -Facts $lua.Result -Block $s.block -Sr $s.sr -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform)) { $bad.Add($p) }
-    foreach ($p in (Test-HarnessFxReport -Facts $lua.Result -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Reads $Reads)) { $bad.Add($p) }
+    foreach ($p in (Test-HarnessFxReport -Facts $lua.Result -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Reads $Reads -Gaps $noEvidence)) { $bad.Add($p) }
     $proof = $null
     if ($hasStates) {
         if ($lua.Result['saved'] -ne 'true' -or -not (Test-Path -LiteralPath $Job.saveAs)) { return New-HarnessOutcome INCOMPLETE 'the copy that proves the states was not saved' }
@@ -584,10 +788,19 @@ function Invoke-HarnessDeviceScenario($Ctx, $s) {
         foreach ($p in $proof.Problems) { $bad.Add($p) }
     }
     if ($bad.Count) { return New-HarnessOutcome FAIL ($bad -join '; ') }
-    $fxCount = @($Layout.Tracks | ForEach-Object { $_.Fx }).Count
-    $summary = "block $($s.block) and rate $($s.sr) read back, anticipative FX $($af ? 'on' : 'off'); $fxCount FX report the configured latency; $($Reads.Count) parameters read back"
+    $reportOnly = Get-HarnessPdcFacts $lua.Result '' $Layout $Ctx.Config.Plugins
+    $fxCount = @($Layout.Tracks | ForEach-Object { $_.Fx }).Count - $reportOnly.Count
+    $summary = "block $($s.block) and rate $($s.sr) read back, anticipative FX $($af ? 'on' : 'off'); $fxCount FX report the configured latency$($reportOnly.Count ? ", $($reportOnly.Count) report it only" : ''); $($Reads.Count) parameters read back"
     if ($proof) { $summary += "; states saved back unchanged: $($proof.Proven -join ', ')" }
-    New-HarnessOutcome PASS $summary
+    Get-HarnessGapOutcome PASS $summary $noEvidence $reportOnly
+}
+
+# An outcome with what could not be read on top (Gaps: INCOMPLETE unless it is FAIL already), and the latency of the
+# report-only FX in its facts (only when there are any)
+function Get-HarnessGapOutcome([string]$Status, [string]$Detail, [Collections.Generic.List[string]]$Gaps, [object[]]$PdcFacts, $Facts = $null) {
+    if ($PdcFacts.Count) { if ($null -eq $Facts) { $Facts = [ordered]@{} }; $Facts['pdc'] = $PdcFacts }
+    if ($Gaps.Count) { $Status = Get-HarnessOutcomeStatus @($Status, 'INCOMPLETE'); $Detail += "; no evidence: $($Gaps -join '; ')" }
+    New-HarnessOutcome $Status $Detail $Facts
 }
 
 function Invoke-HarnessSaveReopenScenario($Ctx, $s) {
@@ -602,9 +815,10 @@ function Invoke-HarnessSaveReopenScenario($Ctx, $s) {
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step savereopen -Job @{ project = $r.Project; saveAs = $copy; reads = (ConvertTo-LuaReads $Reads); cycles = $reopens }
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
     $bad = [Collections.Generic.List[string]]::new()
+    $noEvidence = [Collections.Generic.List[string]]::new()
     $prefixes = @('before_') + @(1..$reopens | ForEach-Object { "after${_}_" })
     foreach ($Prefix in $prefixes) {
-        foreach ($p in (Test-HarnessFxReport -Facts $lua.Result -Prefix $Prefix -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Bypass $s.bypass -Reads $Reads)) { $bad.Add($p) }
+        foreach ($p in (Test-HarnessFxReport -Facts $lua.Result -Prefix $Prefix -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Bypass $s.bypass -Reads $Reads -Gaps $noEvidence)) { $bad.Add($p) }
     }
     foreach ($p in (Test-HarnessReopenFacts -Facts $lua.Result -Cycles $reopens)) { $bad.Add($p) }
     if ($lua.Result['saved'] -ne 'true') { $bad.Add('no new project file was saved') }
@@ -626,7 +840,7 @@ function Invoke-HarnessSaveReopenScenario($Ctx, $s) {
     if ($res2.Why) { return New-HarnessOutcome INCOMPLETE "the render of the reopened project failed: $($res2.Why)" }
     $cmp = Compare-HarnessWavFiles -A $reopened -B $r.Wav -LagSearch ([int]$Ctx.Limits.lagSearch) -HeadSeconds ([double]$Ctx.Limits.headSeconds)
     $stateText = $proof ? "; states saved back unchanged: $($proof.Proven -join ', ')" : ''
-    New-HarnessOutcome $cmp.Status "FX state unchanged after $reopens save and reopen cycle$($reopens -eq 1 ? '' : 's') ($($Reads.Count) parameters)$stateText; reopened render vs original: $($cmp.Detail)"
+    Get-HarnessGapOutcome $cmp.Status "FX state unchanged after $reopens save and reopen cycle$($reopens -eq 1 ? '' : 's') ($($Reads.Count) parameters)$stateText; reopened render vs original: $($cmp.Detail)" $noEvidence (Get-HarnessPdcFacts $lua.Result 'before_' $Layout $Ctx.Config.Plugins)
 }
 
 function Invoke-HarnessInstancesScenario($Ctx, $s) {
@@ -652,9 +866,11 @@ function Invoke-HarnessInstancesScenario($Ctx, $s) {
 
 # The transport kind (Transport.psm1 builds the job and judges). A readback that differs from what was asked for (the
 # device, anticipative FX, Run FX when stopped, the FX of the layout) or a file in the record directory is FAIL; a
-# setup that leaves no evidence is INCOMPLETE; otherwise the worst of the states. The project has no items: what the
+# setup that leaves no evidence is INCOMPLETE; otherwise the worst of the states, raised to INCOMPLETE (a FAIL stays
+# FAIL) when the latency of a plugin that only reports it was not read. The project has no items: what the
 # tested track gets comes through its input. The Lua step gets the time its windows need on top of luaTimeoutSec
-# (Get-HarnessTransportTimeout).
+# (Get-HarnessTransportTimeout). Shots of held windows come from the capture plan (Capture.psm1): their directory, the
+# job, the launch and each state's shots; a row that ends before its states are judged lists none of them.
 function Invoke-HarnessTransportScenario($Ctx, $s) {
     if (-not $Ctx.ToolJsfx.Count) { return New-HarnessOutcome INCOMPLETE 'the block probe and the feed JSFX were not installed' }
     $Layout = Get-HarnessLayout $Ctx $s.layout
@@ -668,41 +884,62 @@ function Invoke-HarnessTransportScenario($Ctx, $s) {
         $feed = [ordered]@{ source = ($s.feed.Wav ? $s.feed.Wav : 'test signal'); sha256 = ($s.feed.Wav ? $s.feed.Sha256 : $null); channels = $s.feed.Channels }
     }
     $recordDir = Join-Path $Ctx.Work "$($s.id)-record"
+    # The shot directory is made new and empty; the request and answer files are work files (a green round deletes them,
+    # then the directory), the images are moved by the suite or stay for inspection. REAPER's C runtime writes the
+    # requests, and the longest of these paths must stay within what it can write
+    $shotPlan = Get-HarnessCapturePlan -Scenario $s -Work $Ctx.Work
+    if ($shotPlan) {
+        $tooLong = @(foreach ($x in $shotPlan.Shots) { foreach ($shotFile in $x.Req, "$($x.Png).part", "$($x.Done).part", "$($x.Err).part") { if ($shotFile.Length -gt 259) { $shotFile } } })
+        if ($tooLong.Count) { return New-HarnessOutcome INCOMPLETE 'the shot files would have paths longer than 259 characters, too long for REAPER to write them' }
+        # Never -Force: a directory that is there already is not reused
+        try { $null = New-Item -ItemType Directory -Path $shotPlan.Dir }
+        catch { return New-HarnessOutcome INCOMPLETE ((Test-Path -LiteralPath $shotPlan.Dir) ? "the shot directory $(Split-Path -Leaf $shotPlan.Dir) is there already" : "the shot directory $(Split-Path -Leaf $shotPlan.Dir) could not be made: $($_.Exception.Message -replace '\s+', ' ')") }
+        $Ctx.Dirs.Add($shotPlan.Dir)
+        foreach ($x in $shotPlan.Shots) { $Ctx.Files.Add($x.Req); $Ctx.Files.Add($x.Done); $Ctx.Files.Add($x.Err) }
+    }
     $Reads = Get-HarnessParamReads $Layout
-    $Job = Get-HarnessTransportJob -Scenario $s -Layout $Layout -Tools @{ 'harness-block-probe' = $Ctx.ToolJsfx['harness-block-probe'].AddName; 'harness-feed' = $Ctx.ToolJsfx['harness-feed'].AddName } -RecordDir $recordDir
+    $Job = Get-HarnessTransportJob -Scenario $s -Layout $Layout -Tools @{ 'harness-block-probe' = $Ctx.ToolJsfx['harness-block-probe'].AddName; 'harness-feed' = $Ctx.ToolJsfx['harness-feed'].AddName } -RecordDir $recordDir -Capture $shotPlan
     $Job.project = $r.Project
     $Job.reads = ConvertTo-LuaReads $Reads
     $plan = Get-HarnessReportPlan -Plugins $Ctx.Config.Plugins -Layout $Layout -Work $Ctx.Work -Name $s.id
     $Job.reports = ConvertTo-HarnessReportJob $plan
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step transport -Job $Job -TimeoutSec (Get-HarnessTransportTimeout -Scenario $s -LuaTimeoutSec ([double]$Ctx.Limits.luaTimeoutSec) -Reports:([bool]$plan.Count)) `
-        -ReportEnv (Get-HarnessReportEnvironment $plan) -Copies (Get-HarnessReportCopies $plan (2 * $s.states.Count))
+        -ReportEnv (Get-HarnessReportEnvironment $plan) -Copies (Get-HarnessReportCopies $plan (2 * $s.states.Count)) -Captures @($shotPlan ? $shotPlan.Shots : @()) -Outputs @($shotPlan ? $shotPlan.Dir : @())
+    $shotsStopped = ($lua.Run -and $lua.Run.PSObject.Properties['CaptureStopped']) ? $lua.Run.CaptureStopped : $null
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count (2 * $s.states.Count) -ProcessId $lua.Run.Pid
     $recorded = @(Get-ChildItem -LiteralPath $recordDir -Recurse -File -Force -ErrorAction SilentlyContinue)
     if ($recorded.Count) { return New-HarnessOutcome FAIL "$($recorded.Count) file(s) appeared in the record directory of the project: something was recorded" }
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
     $f = $lua.Result
     $bad = [Collections.Generic.List[string]]::new()
+    $noEvidence = [Collections.Generic.List[string]]::new()
     foreach ($p in (Test-HarnessHostReadback -Facts $f -Block $s.block -Sr $s.sr -AnticipativeFx $af -RunFxWhenStopped $rfs -InformOfflineState $inform)) { $bad.Add($p) }
-    foreach ($p in (Test-HarnessFxReport -Facts $f -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Reads $Reads)) { $bad.Add($p) }
+    foreach ($p in (Test-HarnessFxReport -Facts $f -Layout $Layout -Names $Ctx.Names -Plugins $Ctx.Config.Plugins -Reads $Reads -Gaps $noEvidence)) { $bad.Add($p) }
     if ($bad.Count) { return New-HarnessOutcome FAIL ($bad -join '; ') }
     $idents = @{ 'harness-block-probe' = $Ctx.ToolJsfx['harness-block-probe'].Ident; 'harness-feed' = $Ctx.ToolJsfx['harness-feed'].Ident }
     $gap = Test-HarnessTransportSetup -Facts $f -Scenario $s -Idents $idents -FxCount @($Layout.Tracks[$Job.track].Fx).Count
-    if ($gap.Count) { return New-HarnessOutcome INCOMPLETE ($gap -join '; ') }
+    $reportOnly = Get-HarnessPdcFacts $f '' $Layout $Ctx.Config.Plugins
+    # A setup that leaves no evidence makes the readings of the states worthless; a latency only reported and not read
+    # does not, so the states are still judged and it is added at the end (a FAIL stays FAIL)
+    if ($gap.Count) { return New-HarnessOutcome INCOMPLETE ((@($gap) + @($noEvidence)) -join '; ') ($reportOnly.Count ? [ordered]@{ pdc = $reportOnly } : $null) }
     $perState = [Collections.Generic.List[object]]::new()
     $judged = for ($i = 0; $i -lt $s.states.Count; $i++) {
         $st = $s.states[$i]
-        $row = Read-HarnessTransportRow $f ($i + 1)
+        # Only a state that holds its windows open has its shortest hold read, and so in its facts
+        $row = Read-HarnessTransportRow $f ($i + 1) -Held:((Get-HarnessTransportHoldMs $st.Windows) -gt 0)
         # Readings 2i+1 and 2i+2 of the reports were taken right before and after the state's window
         $readings = $plan.Count ? @{ Start = $taken[2 * $i]; End = $taken[2 * $i + 1] } : $null
-        $j = Test-HarnessTransportState -State $st -Row $row -HasFeed:($null -ne $s.feed) -Readings $readings
+        $stateShots = ($shotPlan -and @($shotPlan.Shots | Where-Object { $_.StateNo -eq $i + 1 }).Count) ? (Get-HarnessShotFacts -Plan $shotPlan -Facts $f -StateNo ($i + 1) -Stopped $shotsStopped) : $null
+        $j = Test-HarnessTransportState -State $st -Row $row -HasFeed:($null -ne $s.feed) -Readings $readings -Shots $stateShots
         $one = [ordered]@{ name = $st.Name; transport = $st.Transport; arm = $st.Arm; monitor = $st.Monitor; windowSamples = $st.Samples; status = $j.Status; problems = @($j.Problems) }
         if ($row) { foreach ($p in $row.PSObject.Properties) { if ($null -ne $p.Value) { $one[$p.Name] = $p.Value } } }
+        if ($null -ne $stateShots) { $one.shots = $stateShots }
         if ($readings) { $one.report = (Test-HarnessReportCriteria -Start $readings.Start -End $readings.End).Facts }
         $perState.Add($one)
         $j
     }
     $seen = [ordered]@{ track = $s.track; runFxWhenStopped = $rfs; runFxAfterStopMs = $f['cfg_runafterstop']; settleSamples = $f['settle']; feed = $feed; states = $perState.ToArray() }
-    New-HarnessOutcome (Get-HarnessOutcomeStatus @($judged | ForEach-Object { $_.Status })) (@($judged | ForEach-Object { $_.Line }) -join ' | ') $seen
+    Get-HarnessGapOutcome (Get-HarnessOutcomeStatus @($judged | ForEach-Object { $_.Status })) (@($judged | ForEach-Object { $_.Line }) -join ' | ') $noEvidence $reportOnly $seen
 }
 
 # A driver step that never finishes: timeout and kill must both end as INCOMPLETE, with the process gone and every
@@ -739,7 +976,7 @@ function Get-HarnessScenarioKinds { , @($script:Handlers.get_Keys() | Sort-Objec
 function Get-HarnessApi {
     @{
         Outcome = ${function:New-HarnessOutcome}; NewRun = ${function:New-HarnessRun}; Render = ${function:Invoke-HarnessRender}; LuaStep = ${function:Invoke-HarnessLuaStep}
-        Compare = ${function:Compare-HarnessWavFiles}; HostFailure = ${function:Get-HarnessHostFailure}; Layout = ${function:Get-HarnessLayout}; Signal = ${function:Get-HarnessSignal}
+        Compare = ${function:Compare-HarnessWavFiles}; HostFailure = ${function:Get-HarnessHostFailure}; Layout = ${function:Get-HarnessLayout}; ScenarioLayout = ${function:Get-HarnessScenarioLayout}; Signal = ${function:Get-HarnessSignal}
         Reference = ${function:Get-HarnessReference}; HidePaths = ${function:Hide-HarnessPaths}; FxReport = ${function:Test-HarnessFxReport}; ParamReads = ${function:Get-HarnessParamReads}
         Judge = ${function:Invoke-HarnessCompare}; StateProof = ${function:Test-HarnessStateProof}; FxBlocks = ${function:Get-HarnessFxBlocks}
     }
@@ -755,7 +992,8 @@ function Invoke-HarnessScenario {
     if (-not $handler -and -not $ext) { $o = New-HarnessOutcome INCOMPLETE "no handler for kind $($Scenario.kind)" }
     else {
         try {
-            $o = $handler ? (& $handler $Ctx $Scenario) : (& $ext.Run $Ctx $Scenario)
+            $gap = Get-HarnessSourceGap -Ctx $Ctx -Scenario $Scenario
+            $o = $gap ? (New-HarnessOutcome INCOMPLETE $gap) : ($handler ? (& $handler $Ctx $Scenario) : (& $ext.Run $Ctx $Scenario))
             if ($null -eq $o -or $o.Status -cnotin 'PASS', 'FAIL', 'INCOMPLETE') { $o = New-HarnessOutcome INCOMPLETE "the handler of kind $($Scenario.kind) returned no valid outcome" }
         } catch { $o = New-HarnessOutcome INCOMPLETE "the scenario threw: $($_.Exception.Message -replace '\s+', ' ')" }
     }
@@ -763,6 +1001,6 @@ function Invoke-HarnessScenario {
 }
 
 Export-ModuleMember -Function New-HarnessOutcome, Hide-HarnessPaths, Hide-HarnessFacts, New-HarnessContext, Set-HarnessAudioConfig, Invoke-HarnessLaunch, Get-HarnessHostFailure, Get-HarnessSignal,
-    Get-HarnessLayout, Get-HarnessRunFiles, Get-HarnessReferenceName, New-HarnessRun, Invoke-HarnessRender, Invoke-HarnessLuaStep, Get-HarnessParamReads, Test-HarnessParamValue, Test-HarnessFxReport, Get-HarnessReference,
+    Get-HarnessLayout, Get-HarnessScenarioLayout, Get-HarnessPdcFacts, Get-HarnessRunFiles, Get-HarnessReferenceName, New-HarnessRun, Invoke-HarnessRender, Invoke-HarnessLuaStep, Get-HarnessParamReads, Test-HarnessParamValue, Test-HarnessFxReport, Get-HarnessReference,
     Get-HarnessScenarioKinds, Get-HarnessApi, Invoke-HarnessScenario, Get-HarnessSkipMarkerHit, Get-HarnessWorkrender, Test-HarnessStateProof, Invoke-HarnessCompare,
-    Test-HarnessHostReadback, Test-HarnessReopenFacts, Get-HarnessRunAllOnStop, Get-HarnessVstFullState, Get-HarnessRenderGap
+    Test-HarnessHostReadback, Test-HarnessReopenFacts, Get-HarnessRunAllOnStop, Get-HarnessVstFullState, Get-HarnessRenderGap, New-HarnessComparisonFacts, Get-HarnessOutcomeFact, Test-HarnessLaunchEnvironment, Test-HarnessLaunchCaptures

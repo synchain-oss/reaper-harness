@@ -38,9 +38,10 @@ The checked ini path is pinned into a read-only constant for the rest of the pro
 only come from it, and is checked again right before every start. A lint rule keeps the `-cfgfile` literal in
 exactly one place in the code (`src/Host.psm1`).
 
-`-ResultDir` is written during a run too, so it is refused (exit 64) when it is the default resource directory or below
-it: after expanding links, and by file identity for any other spelling. Nothing else is asked of it: unlike `-CfgDir` it
-may be elsewhere under `%APPDATA%` or on a network drive, because REAPER never runs from it.
+`-ResultDir` is written during a run too (the result file, `work/`, and `renders/` for
+[kept renders](#source-files-and-kept-renders)), so it is refused (exit 64) when it is the default resource directory
+or below it: after expanding links, and by file identity for any other spelling. Nothing else is asked of it: unlike
+`-CfgDir` it may be elsewhere under `%APPDATA%` or on a network drive, because REAPER never runs from it.
 
 Arguments reach REAPER one by one, not as one command line, so a space in a path cannot split it and the private ini
 is always the element right after `-cfgfile`. Before the start, `-ReaperArgs` holding a double quote (a caller still
@@ -118,10 +119,13 @@ only those, are classified:
 A stuck dialog ends the launch and the scenario is INCOMPLETE. The evaluation reminder shows up on some launches
 only (about one in six in our runs). A launch it ended (by its process ID, as always) is done once more, after
 deleting the files that launch was to write, so that nothing the first attempt left counts for the second: through
-every guard again (the skip marker, the locks, the configuration directory), only once, never after a process that
-could not be ended, and not at all when one of those files cannot be deleted. Each retry is listed under the round's
-`retries` ([RESULTS.md](RESULTS.md)). A second reminder ends the launch like any stuck dialog; buy a licence or run
-again.
+every guard again (the skip marker, the locks, the configuration directory), only once, and never after a process
+that could not be ended. A [probe directory](#probe-variables-and-collected-files) is not deleted: it stays, the
+plugin is told its path again, and it must still be empty. The probe input copy is reused as it is and hashed again
+after the launch. There is no retry when one of those files cannot be deleted or the first launch wrote into its
+probe directory, and the reason of the row says so (`; not retried: the first launch wrote into <id>.out`). Each
+retry is listed under the round's `retries` ([RESULTS.md](RESULTS.md)). A second reminder ends the launch like any
+stuck dialog; buy a licence or run again.
 
 REAPER also looks for a new version about once a day and shows `REAPER New Version Notification` when there is one,
 which would end that launch the same way. So every launch first writes `verchk=0` under `[REAPER]` in the private
@@ -154,11 +158,13 @@ On REAPER 7.82 with the Dummy device (which has no inputs) the record bit was ne
 editor. What keeps that contained:
 
 - the report variable is set in the environment of the REAPER that one driver step starts, and nowhere else: not in the
-  harness's own process, not for any other launch. The self-test checks both;
+  harness's own process, not for any other launch. The self-test checks both. Every other launch takes the name out of
+  the environment it inherits, so a variable of that name left in your shell reaches no REAPER;
 - a configuration cannot use it to change anything else: names Windows, the .NET and PowerShell runtimes, REAPER and
   what it loads (ReaScript's Python and Lua, Qt in a plugin), a plugin format or WebView2 read (`APPDATA`,
   `USERPROFILE`, `HOME`, `TEMP`, `TMPDIR`, `PATH`, anything starting `REAPER_`, `WEBVIEW2_`, `DOTNET_`, `COR_`, `VST3_`,
-  `PYTHON`, `LUA_`, `QT_` and the like) are refused before REAPER starts, like the two-character names and lower case;
+  `PYTHON`, `LUA_`, `QT_` and the like) are refused before REAPER starts, like the two-character names and lower case.
+  This is the list of the released version; [probe variables](#probe-variables-and-collected-files) have a longer one;
 - the path is a new file in the work directory for every step, deleted before the start;
 - the file is what a plugin wrote, so it is read as untrusted: at most 64 KiB, strict JSON, only the declared numeric
   fields. Nothing else in it reaches a result or a log. The driver's copies of it are deleted before the step starts,
@@ -170,12 +176,113 @@ editor. What keeps that contained:
 - a file with a `pid` field that is not the REAPER of this step, a missing file and a stale one are no evidence
   (INCOMPLETE), never a PASS.
 
-Opening an editor runs the plugin's own GUI code, in REAPER's process, under your account. The tool does not know what
-it writes: a plugin with a web view, for one, keeps a cache in its user data. To keep a run off that data, start the
-tool with `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` pointed at a scratch profile, and `WEBVIEW2_USER_DATA_FOLDER` at
-a directory of it. That is yours to do: the tool never sets them, and then its before-and-after check of the default
-REAPER resource directory looks at the scratch profile, not at the real one, so run the check on the real one yourself. The configuration directory comes from
-`-CfgDir` either way.
+Opening an editor runs the plugin's own GUI code, in REAPER's process, under your account. Holding the window open
+(`holdMs`) lets that code run for longer; nothing else changes. Shots of a held window are described
+[below](#shots-of-a-held-window). The tool does not know what it writes: a plugin with a
+web view, for one, keeps a cache in its user data. To keep a run off that data, start the tool with `USERPROFILE`,
+`APPDATA` and `LOCALAPPDATA` pointed at a scratch profile, and `WEBVIEW2_USER_DATA_FOLDER` at a directory of it. That
+is yours to do: the tool never sets them, and then its before-and-after check of the default REAPER resource directory
+looks at the scratch profile, not at the real one, so run the check on the real one yourself. The configuration
+directory comes from `-CfgDir` either way.
+
+## Probe variables and collected files
+
+[Probe variables](CONFIG.md#probes) give a test build of a plugin a file to read and a directory to write into. What
+keeps that contained:
+
+- **The values.** A configuration gives a probe variable no value of its own: the value is always a path the harness
+  made for that launch. It is either a copy of a file of the configuration directory or a new empty directory in the
+  work directory. The file is resolved like an extension path, is at most 1 MiB and is hashed before REAPER starts; it
+  is copied for each launch, and the copy's hash must be the checked one. No text, number or other path of the
+  configuration reaches an environment. What the file holds does come from the configuration directory, and a test
+  build runs code of its own inside REAPER anyway: the deny list is defence in depth, not a boundary.
+- **The names** follow the rules of report variables ([above](#plugin-reports-and-windows)), and no two plugin
+  variables of a configuration share a name. Their deny list is longer: the families that make a runtime or a library
+  load a file or take options are refused too, anything starting `SSL_`, `OPENSSL_`, `CURL_`, `NODE_`, `JAVA`, `JDK_`,
+  `PERL`, `RUBY`, `GIT_`, `CHROME`, `MSEDGE`, `REQUESTS_`, `HTTP` (`HTTPS_` too), `NO_PROXY` or `ALL_PROXY`, the name
+  `SSLKEYLOGFILE`, and any name ending in `_PROXY`. They matter where the content the value leads to comes from the
+  configuration: a probe file variable gets a copy of a file of the configuration directory, which could be a CA
+  bundle or a module path. A report variable's value is the path of a file the plugin itself writes, so keeping the
+  released list for it gives up nothing, and keeps released configurations valid.
+- **Which launch.** They are set for the REAPER of the launch that renders a scenario that asks for them (`probe`), and
+  nowhere else: not in the harness's own process, not for the learn launch, a reference, a negative case or another
+  kind. They ride on the existing guarded launch: there is no new way to start REAPER, and the launch path, the locks,
+  the watchdog and the module check are unchanged.
+- **Inherited variables.** Every launch takes each declared report and probe name of the configuration out of the
+  environment it inherits, unless it sets that name itself, so a variable left in your shell reaches no launch. Only
+  declared names are taken out, and only names that passed the deny list can be declared; any other variable is
+  inherited as before.
+- **The runtime check.** Extension code is PowerShell in the harness's own process, so a configuration is not the only
+  caller. Every launch, whoever asks for it, checks each environment value it is to set before it takes anything: a
+  full path strictly inside the work directory, under a name that passes the deny list (the job variable aside): the
+  list of report variables for a declared report name of the configuration (exactly that name), the longer list of
+  probe variables for every other name, a probe variable or a name an extension asks for.
+  Otherwise REAPER is not started and the row is INCOMPLETE. The self-test checks which launch gets the variables,
+  that inherited ones are taken out, and the runtime check.
+- **The licence reminder.** A launch it ended is started once more only when its probe directory is still empty
+  ([above](#dialogs)): the files of the first attempt never mix with the second's. The input copy is not made again;
+  it is hashed after the launch like any copy.
+- **Collection.**
+  - It runs after the scenario's launches have ended, and never while a REAPER of the round may still run (one the
+    watchdog could not end).
+  - It looks at the top level only, never recurses and never follows a link or junction it finds there. The directory
+    itself must not be one either (only an ancestor of the work directory may be); that is checked once, before the
+    listing. A process that outlives REAPER and swaps the directory in that moment is not guarded against: a test
+    build runs code of its own under your account anyway, and such a plugin could move the files itself.
+  - A name is used anywhere only after it passes the name check.
+  - At most 32 files, 16 MiB in all and 4 MiB each; nothing beyond is moved.
+  - A file another process holds (a sharing violation) is tried again at most three times, 200 ms apart; any other
+    error is not tried again. A file that could not be moved stays in the work directory, and one that could not be
+    read back after the move has no hash; either makes the row INCOMPLETE.
+  - The files go under the rules of kept renders ([below](#source-files-and-kept-renders)): under the result
+    directory, links resolved, never overwritten, the run directory claimed once.
+- **The files** are the plugin's and untrusted: what is in them is read only to hash it and is never printed; the
+  result has their names (only names that passed the check), sizes and hashes. The plugin runs under your account, so
+  they may hold anything it could read, paths of this machine among them: the harness does not mask what is in them.
+  Keep them out of repositories, like the work files ([INTEGRATING.md](INTEGRATING.md)).
+- **Outcomes.** A collection problem is INCOMPLETE. It never turns a FAIL into anything else.
+
+## Shots of a held window
+
+With `windows.capture` ([CONFIG.md](CONFIG.md#transport)) the harness saves images of a plugin's held window. What
+keeps that contained:
+
+- **Who and when.** The harness process takes the shots, on a thread of its own that runs only during the launch of a
+  transport scenario that asks for shots. The host starts it right after REAPER started and stops it after that REAPER
+  has exited or was ended, before the launch returns, whatever ended it; it also leaves by itself once that process is
+  gone, and at the launch's time limit plus 30 s. It is compiled on first use, so a configuration without shots never
+  loads it.
+- **Which window.** Only top-level windows of the process the harness started, by the PID it may end and the start
+  time it saw: visible, of the dialog class, with a title that starts with a plugin format's prefix (`VST3: `,
+  `VST3i: `, `VST: `, `VSTi: `, `CLAP: `, `CLAPi: `, `JS: `, case-sensitive; not `FX: `, a chain window). Exactly one,
+  or no shot. It never finds a process by name or by a window's title, and never looks at another process's windows,
+  the screen or the desktop. Inside the window it reads only the class names and rectangles of the child windows that
+  process owns, to find where the plugin's view is; apart from the request to draw below, it sends no window anything.
+- **How.** `PrintWindow` with `PW_CLIENTONLY | PW_RENDERFULLCONTENT` asks the window to draw its client area into the
+  harness's memory. A window in front of it is not in the image, the title bar is not either, and nothing is moved,
+  resized, focused, raised, shown, clicked or typed into. This runs REAPER's and the plugin's own drawing code once
+  per shot, in REAPER's process, under your account, like opening the editor; for a web view that drawing can reach
+  the web view's own processes.
+- **The handshake.** The driver asks for a shot with a file in the work directory that names nothing; the harness
+  answers only the file names it planned, each once, and writes only those files, each through a `.part` file and a
+  rename, never over a file that is there, all inside the work directory: a launch whose shot files would lie
+  elsewhere is not started. The shot directory is looked at before each answer, before any window, and again right
+  before each file: one that was replaced by a link or junction during the launch gets no answer at all, and no file
+  is written through it; the driver reports such a shot as not answered within 10 s, and collection names the
+  replaced directory. The window stays open while a request is pending, at most 10 s.
+- **The images.** They show what REAPER and the plugin draw in that window, which may be anything the plugin shows: a
+  file path, a user name, an account. The harness never reads or masks what is in them; the result has their names,
+  sizes, hashes, pixel sizes, the view rectangle and the DPI. They are your results: moved to
+  `renders/<run stamp>/run<round>/<id>.shots/` with or without `keep`, under the rules of kept renders
+  ([below](#source-files-and-kept-renders)), never overwritten, never following a link, at most 64 MiB each. Nothing
+  is read from a shot directory whose capture service did not stop in time (it may still be writing there; a host
+  that failed with an error counts as one) or that was replaced by a link or junction: that row is INCOMPLETE and
+  says so. Nothing uploads them. Keep them out of repositories, like the work files ([INTEGRATING.md](INTEGRATING.md)).
+- **Outcomes.** A shot asked for and not taken makes its state INCOMPLETE with the reason; a FAIL stays FAIL. What is
+  in an image is never judged: a black or an unfinished image is a taken shot.
+
+The launch path, the locks, the watchdog and its window rule, and the module check are unchanged: the shots ride on
+the guarded launch, which is no new way to start REAPER.
 
 ## Outcomes never lie in your favour
 
@@ -189,6 +296,56 @@ REAPER resource directory looks at the scratch profile, not at the real one, so 
   have run already, so exit 64 (nothing was started) would be wrong, and leaving early would skip those checks.
 - Negative cases pass only when the outcome and the reason both match (see [CONFIG.md](CONFIG.md#negative-cases)).
   The built-in ones prove the comparer, the watchdog and the entry guards in every round.
+- Keeping a render never improves its outcome: a file that could not be kept or read makes the row INCOMPLETE, a FAIL
+  stays FAIL, and a render with NaN or Inf is a FAIL that is kept all the same
+  ([below](#source-files-and-kept-renders)).
+- `maxDiffDb: "report"` is the only way a difference between two renders is never judged: every other difference
+  that stays PASS is one the configuration allows in numbers (`maxDiffDb`, `lag`, the level criteria). The word is
+  written in the configuration, which takes only that exact word (any other text is a usage error; in
+  criteria an extension builds by hand, any other text is bound as a number, and one that is no number makes the
+  scenario INCOMPLETE), and the line and the row say `reported`. Everything else is judged as before: readable,
+  comparable, finite, the same frame count, peak, silence and levels. A residual that could not be measured is
+  INCOMPLETE.
+
+## Source files and kept renders
+
+A [source file](CONFIG.md#source-files) is a file of yours, and REAPER writes peak files next to whatever it plays. So
+REAPER never sees the file itself:
+
+- its path is resolved like an extension path: relative to the configuration file and inside its directory, links and
+  junctions resolved; an absolute or drive-relative path is a usage error;
+- before REAPER starts, its header is read (not its samples) and its SHA-256 taken; a format, a channel count, a length
+  or a rate it cannot be played at as it is, is a usage error (exit 64) and REAPER is never started;
+- each round copies it into the work directory, and the copy's hash and header must be the ones checked before the
+  start; otherwise, and when the copy cannot be read back, every scenario that uses the file is INCOMPLETE and the rest
+  of the round goes on. A copy whose bytes are not the hashed ones is deleted, whichever names of the same content share
+  it, and every one of them is INCOMPLETE; a name whose own check fails deletes only a copy it made itself. Projects name
+  only the copy;
+- `NewRun` refuses a file at another rate than the render or with more channels than it, for the kinds of extensions
+  too: nothing is resampled or mixed down without being said.
+
+[Kept renders](CONFIG.md#keep), the files collected from a [probe directory](CONFIG.md#probes) and the shots of a
+[held window](#shots-of-a-held-window) are the only files a run leaves in `-ResultDir` besides its result file and
+`work/`:
+
+- they go to `<ResultDir>/renders/<run stamp>/`, which must be under `-ResultDir` after expanding links and junctions
+  before anything is made in it, and so must each file's place; a real path that cannot be read (links in a circle) is
+  refused the same way. When the directory is refused nothing of the run is kept; when a place is, that file stays in
+  the work directory;
+- the first scenario that keeps or collects claims that directory by creating its manifest, which must not be there
+  yet: a run started in the same second finds it and keeps nothing;
+- nothing is ever overwritten: a place that is taken leaves the file in the work directory;
+- the manifest is masked like a result file, and names a plugin binary like it, by bundle name and 12 hex digits of
+  its hash; the hashes it gives in full are of data of the run (the kept files, the source files, the configuration,
+  the plugin block as the run wrote it into the project), never of an installed binary;
+- the first render of a repeat is kept only when its residual is reported and the two renders differ, or when
+  `keepFirst` asks for it, next to the second and under the same rules; otherwise it stays a work file;
+- nothing removes these files: delete them when you are done with them.
+
+The version of the harness in the result and the manifest is read from its own `.git` as files: `HEAD`, for a worktree
+the `gitdir:` file and `commondir` (which lead to the main repository, possibly outside the harness's directory), loose
+refs and `packed-refs`. git is never run and nothing is written there; anything unexpected gives null, never an error
+or a path.
 
 ## The build under test is the build that ran
 
@@ -210,31 +367,51 @@ release build of the same plugin (same bundle name, class ID and display name, d
 
 So with the same file name the directory scanned **last** wins, regardless of file times. REAPER appends
 `%COMMONPROGRAMFILES%\VST3` and `%LOCALAPPDATA%\Programs\Common\VST3` to the path only when they are missing.
-Before every round the harness therefore writes `vstpath64` as your other entries, then both system directories,
-then the private plugins directory, and removes the cache entries of the configured bundles so REAPER scans them
-afresh.
+Before the first round the harness therefore writes `vstpath64` as your other entries, then both system
+directories, then the private plugins directory, and removes the cache entries of the configured bundles so REAPER
+scans them afresh.
 
 That ordering is observed behaviour, not a documented promise. So it is not trusted on its own; every round also
 proves which file was loaded, in two independent ways:
 
 - **The module list of the REAPER process.** On every poll the full paths of loaded modules with the file name of a
   tested binary are collected. Each tested binary must be seen loaded, and only from its private file (compared by
-  file identity). Another file with that name (`Foreign`) makes the learn row and the round INCOMPLETE; a binary
-  never seen (`Unseen`) makes the learn row INCOMPLETE ("the private copy is not proven"). Every later launch of the
-  round is checked for `Foreign` too.
+  file identity). Each learn launch is judged on its own: another file with the name of any tested binary
+  (`Foreign`) makes its learn row and the round INCOMPLETE and stops learning; a binary of a plugin of that launch
+  never seen (`Unseen`) makes its learn row INCOMPLETE ("the private copy is not proven"). The first learn launch
+  holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too.
 - **`fx_ident`.** After adding each plugin the Lua driver reads `fx_ident`, which for VST3 is the full path of the
-  binary followed by the class ID. It must be the private binary, and the class ID must equal the one in
-  `moduleinfo.json`.
+  binary followed by the class ID. It must be the private binary, and the class ID must equal the one of the class in
+  use: from `moduleinfo.json`, or the configured `class` of a plugin without it ([CONFIG.md](CONFIG.md#class)).
+
+A plugin that is a single `.vst3` file rather than a bundle is its own binary: its private copy is the file in the
+private plugins directory, and REAPER 7.82 was seen to show exactly that path in the module list and in `fx_ident`, as
+it shows the binary inside a bundle; the proof above is the same for both.
 
 Plugin scanning happens in a separate process, so only launches that instantiate the plugin can show it in the
-module list; the learn launch always does. If a future REAPER resolves duplicate names differently, the result is
-INCOMPLETE with the reason, never a PASS about the wrong build.
+module list; the first learn launch always does (it holds every plugin), a later one only for the plugins of its
+settings. If a future REAPER resolves duplicate names differently, the result is INCOMPLETE with the reason, never a
+PASS about the wrong build.
+
+The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
+it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
+(`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
+(nothing is copied through one), and one over 2000 files, 2000 directories or 256 MiB (its walk stops as soon as a
+count is past its limit, so very many directories cannot keep the preflight busy). Windows reads some names as others
+(`Helper.dll.` and `Helper.dll ` as `Helper.dll`, `...` as the directory itself), so a resource name may not end in
+`.` or a space, and a resource must be an entry of exactly its name in `-PluginDir`: otherwise a name that does not
+look like a plugin could bring one in. A resource is copied the way a bundle is, inside the private plugins directory
+only, replacing an older copy there, and the copy must have the hash of its source. An older copy is removed only by
+a name Windows reads as an entry of the private plugins directory itself, never the directory or anything above it.
+Each install first removes the resources an earlier install copied (their names are kept in the private
+configuration directory, `Data\reaper-harness\resources.txt`), so a plugin is never tested with a resource beside it
+that its configuration does not list; nothing else of the private plugins directory is removed.
 
 ## Keeping other plugins out
 
 On startup REAPER loads every plugin file it has no up-to-date cache entry for. On a machine with many plugins
 that means third-party code runs inside the test process: a newly installed plugin can show an activation dialog
-or hang the scan. Before every round the **scan shield** gives each file REAPER would scan outside the private
+or hang the scan. Before the first round the **scan shield** gives each file REAPER would scan outside the private
 plugins directory (`*.vst3` bundles and files, `*.dll`) an empty, current entry in the private
 `reaper-vstplugins64.ini` when it has none, so REAPER treats it as "scanned, no plugin here" and never loads it.
 Only the private cache is written; the plugins and the system directories are only listed. The key is the file
@@ -246,11 +423,48 @@ loaded, so a third-party plugin in the process is visible.
 ## Learning the plugin blocks
 
 A plugin block in a project without the state REAPER saved for that plugin is reported as "effect unavailable".
-So no block is ever written by hand. Once per round one launch adds every plugin (and every parameter set a layout
-uses) by name, sets the parameters by name and reads them back, and saves the project; the blocks REAPER wrote are
-what every other project of the round uses. `TrackFX_AddByName` matches loosely (a single letter adds some plugin),
-so the full name `VST3: <Name> (<Vendor>)` is used and checked after adding: the displayed name, `fx_ident` and the
-class ID of the saved block must all be the expected ones. A plugin that does not load is FAIL.
+So no block is ever written by hand. Once per round, learning adds every plugin (and every state and parameter set
+a layout or a [variant](CONFIG.md#variants) uses) by name, sets the parameters by name and reads them back, and saves
+the project; the blocks REAPER wrote are what every other project of the round uses. `TrackFX_AddByName` matches
+loosely (a single letter adds some plugin), so the full name `VST3: <Name> (<Vendor>)` is used and checked after
+adding: the displayed name, `fx_ident` and the class ID of the saved block must all be the expected ones. A plugin
+that does not load is FAIL.
+
+A name is not a file, though: when REAPER shows the name of a plugin under test for another installed effect too (one
+of the machine, or another build left in the private plugins directory that REAPER lists as an entry of its own),
+adding by that name could instantiate that effect, and its code would run before anything could be checked. So every
+launch that adds a plugin under test by name (learning and the sweeps of a [parameter listing](#listing-parameters),
+the `instances` kind, a [class listing](#listing-classes)) first goes once through REAPER's list of installed effects
+(`EnumInstalledFX`) and counts how often each name occurs, compared without regard to case, in memory only: nothing of
+that pass is written. A name counted more than once is not added. Its learn row is INCOMPLETE, not FAIL, since nothing
+of it was tried, and says so: `<plugin> : REAPER shows the name '<name>' for another installed effect too, so it was
+not added (REAPER could load that one)`; a setting of that launch that failed keeps the row FAIL, with both named. A
+parameter listing learns each plugin it lists, so such a plugin is not listed (its learn entry did not pass); the
+sweeps check the same count before their own adds all the same, as a second line. `instances` stops with that error
+before its first cycle (INCOMPLETE). A name not counted at all is added as before: REAPER was seen to leave a plugin
+of the private plugins directory out of its list, and learning such a plugin works; the proof above (`fx_ident`, the
+saved block and the module list) decides there. The count covers the same name only: an effect of another name that
+REAPER's loose matching picks all the same is left to that proof after the add, as before (its code has run by then).
+So is a second file of one class ID: REAPER was seen to list two files of the same plugin and class ID as one entry,
+so the count cannot see them, and adding by that name loaded the other file (an older build left in the private
+plugins directory, say); `fx_ident` and the module list made that row INCOMPLETE, as before. The harness replaces a
+bundle of the same name and removes the resources it copied earlier, but no bundle of another name: a copy left in the
+private plugins directory, under another name, stays there until you remove it, and while REAPER shows its name twice
+every learn of that plugin is INCOMPLETE ([validation record](validation/2026-11-30-learn-unique-names.md)). Not
+counted: the tool's own JSFX, which the transport kind adds by their path under the private `Effects` directory, and a
+named state, which REAPER loads with the project, not by name.
+
+Learning runs in launches of at most `limits.learnBatchSize` settings (default 32), one row each (`learn`, or
+`learn.1` … `learn.<n>`): the first holds every plugin as configured, however many, and then the settings in the
+order the scenarios first use them, those of one scenario together where they fit. Each launch goes through every
+guard, lock and the watchdog like any other and is proven on its own (see above). A setting is taken only when it
+failed nothing (an offline plugin is not) and its plugin was proven in that launch; the clean settings of a launch
+with failed ones are taken too, and the row is FAIL. A launch that failed (a timeout, a dialog, no result) leaves its
+settings unlearned and the next launch still runs. Learning stops at a tested binary from outside the private copy
+(that launch takes nothing, not even its clean settings) and at an unexpected error, and then nothing that needs
+learning runs; it stops at a launch that was blocked (a skip marker, a busy lock) or could not be ended as well. The
+launches it did not start are INCOMPLETE rows. A scenario runs only when every setting it needs was taken; otherwise
+it is INCOMPLETE and names the learn row. A kind of an extension runs only when every learn row passed.
 
 A named state is a block REAPER saved for you (see [CONFIG.md](CONFIG.md#states)). It is not added by name: the
 project the learn launch opens already holds the block, REAPER loads it as it loads any saved project, and the block
@@ -258,11 +472,14 @@ REAPER saves back must be the one it was given; a state used with parameters on 
 so this holds for every state. The track that holds a template state in the learn project is named like the template
 track (the `track` field of the configuration, not read from the template), because a plugin may keep the names of
 the tracks it sees in its state; any other track is `learn-<n>`. Before anything starts, the block's name and class
-ID must be the plugin's (from `moduleinfo.json`); a block of another plugin is a usage error. Of a template project
+ID must be the plugin's (those of the class in use); a block of another plugin is a usage error. Of a template project
 only that one block is read:
 other tracks, other plugins and file paths in it never reach the console, the logs or the result file, and the block
 itself only goes into projects in the work directory. A JSFX shipped with the tool is copied into the private
 configuration directory and checked by the name REAPER shows and by its path there.
+
+A [parameter listing](#listing-parameters) is read in the learn launch, after the project is saved; the blocks
+learned are the same with or without it.
 
 A path in a recorded title is masked from its drive letter, `\\` or `//` up to the next double quote or the end of the
 title: a path can hold spaces, and a user name is often right after one. Everything else that reaches a result file or
@@ -272,6 +489,60 @@ the console (reasons, exception messages, the facts of a row, usage errors) is m
 The self-test exercises this with real message boxes. A session without a desktop (a service, for example some CI
 runners) cannot show them: the self-test then states that those cases did not run. The classification in the table
 above is a pure function and is tested everywhere.
+
+## Listing parameters
+
+`run.ps1 -List params` has no launch path of its own. It is a round of the same run with only the learn launch in it:
+every guard, lock, the watchdog and the module check apply, the default resource directory is listed before and
+after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters after the learn
+project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
+sets values only on an instance of its own, added on a track of its own at the end of the project and deleted again;
+that instance must show the name of the plugin learned and an `fx_ident` naming the private copy and the class ID of
+the class in use (a JSFX: its path in the private `Effects` directory), or the plugin is not listed. The project is
+not saved again; REAPER's save prompt on quitting is answered No as always ([dialogs](#dialogs)).
+
+A plugin that was not listed, or whose parameters were not all read cleanly, is INCOMPLETE, never PASS; a swept name
+the plugin does not have is FAIL. An error in the listing of one plugin is that plugin's, not the learn row's.
+Parameter names and display texts come from the plugin and are masked like any other text; a parameter with a path in
+its name or display text is marked `masked` and is never `settable`. The listing reads nothing of REAPER's plugin
+scan cache: names, class IDs and versions come from the plugin as REAPER loaded it, from `moduleinfo.json` and from
+the configured `class`, as in any run.
+
+## Listing classes
+
+`run.ps1 -List classes` ([USAGE.md](USAGE.md#listing-classes)) is a round of the same run with one launch in it and
+no learn: every guard, lock, the watchdog, the dialog handling, the time limit and the module check apply, the default
+resource directory is listed before and after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it, as are
+the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
+`moduleinfo.json` nor a configured `class` is let through the preflight for this listing only; a run and a parameter
+listing still refuse it.
+
+REAPER's plugin scan cache still never goes into results, logs or the repository. The listing does not open or read
+`reaper-vstplugins64.ini` (the scan shield writes it exactly as for any run): it asks the REAPER it started, through
+REAPER's own `EnumInstalledFX`, which is the list of every plugin installed on the machine. So the job names, by its
+full path, the private binary of each plugin being listed (those of the configuration, or of `-ListPlugin`), and the
+driver keeps only the entries whose file, slashes made backslashes and compared without regard to case, is one of
+them, at most 256, and writes nothing about any other entry, not even how many there are. In PowerShell an entry that
+is not the private copy of a plugin being listed (compared by file identity, as the module list is) is dropped as
+well, so what reaches the result and the console are the classes of the plugins you listed, masked like any text.
+
+Each kept entry is added on a track of its own, read (its name, `fx_ident` and parameter count) and deleted with its
+track; the project is never saved. Entries are selected by the private binary, but each is added by the name REAPER
+shows (`TrackFX_AddByName`), the way learning adds plugins, and a name is not a file: when REAPER shows that name for
+another installed effect too (one of the machine, or another plugin file in the private plugins directory, such as an
+older build another configuration left there), adding it could instantiate that effect, and its code would run. So
+before adding anything the driver goes once through the whole list and counts how often each name occurs (compared
+without regard to case), in memory only: nothing of that pass is written. A name REAPER shows for more than one
+installed effect is not added: that class is not listed and its plugin is INCOMPLETE, saying so. Learning follows the
+same rule ([above](#learning-the-plugin-blocks)). Otherwise no other entry has that name, and its `fx_ident` is still
+checked: a class REAPER added from another file all the same is not listed, and its plugin is INCOMPLETE. Adding a
+plugin runs its code in the REAPER process, as learning does: a third-party plugin being listed runs here as it would
+in a learn launch. No other entry is selected, asked for or written: a plugin another configuration left in the
+private plugins directory, or one of this configuration that `-ListPlugin` leaves out, is never asked for. A class is
+listed only when it was added under the name it is listed as and its `fx_ident` names the private copy, and its plugin
+is PASS only when the module list showed its binary loaded from the private copy and nowhere else. REAPER was seen to
+leave a plugin of the private plugins directory out of its list, for reasons not known, so a configured plugin it did
+not list is INCOMPLETE, never taken to have no class.
 
 ## No evidence is not a pass
 
@@ -291,6 +562,21 @@ above is a pure function and is tested everywhere.
   the tool, and then there is no binary to prove: learning does not ask the module list at all, its facts say
   `modules: NoBinary`, and each JSFX is proven by its path in the private configuration directory (`fx_ident` and
   the saved block) instead.
+- A parameter listing proves each plugin it lists, or that plugin is `INCOMPLETE`, never `PASS`: its learn entry did
+  not pass, the driver stopped listing it with an error, the count of its parameters is missing, not a whole number
+  or changed while it was read, a parameter has no name, an instance to sweep could not be added, is not the plugin
+  learned (its name, its binary and class ID, or its JSFX path) or reports no parameter index, a swept value was not
+  read back as a number from 0 to 1 with its display text, or a parameter's value is not from 0 to 1, its display
+  text is missing or its name is not exact. With no plugin to list the `params` row is `INCOMPLETE` too.
+- A render asked to have a tail whose master or any stem does not have exactly the frames asked for is `INCOMPLETE`:
+  nothing shows that the tail was rendered.
+- A residual that is only reported but could not be measured (no overlapping finite samples) is `INCOMPLETE`.
+- A render that asks for a probe directory and gets fewer files than `min` (default 1) is `INCOMPLETE`, and so is one
+  whose directory could not be looked at: replaced by a link or junction, more than 10000 entries, or a process of the
+  round still running.
+- A `transport` state that asks for shots and does not get each one is `INCOMPLETE`, with the reason per shot, and so
+  is a row whose shots could not be collected: the capture service did not stop in time, the shot directory was
+  replaced by a link or junction or is not there any more, or a process of the round is still running.
 
 ## Scripts
 

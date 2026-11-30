@@ -4,14 +4,20 @@
 -- environment variable REAPER_HARNESS_JOB. The driver runs one step, writes "key=value" lines to job.result (last
 -- line done=1) and quits REAPER. Errors are written as error=... before quitting; only the hang step never quits
 -- (for the watchdog negative cases). Every wait yields to REAPER's message loop through a coroutine.
---   learn       open the learn project; add each plugin by name on its own track (or take the one a state block
---               already put there), set parameters by name and read them back, save the project (the runner takes
---               the plugin blocks from that file)
+--   learn       open the learn project; add each plugin by name on its own track, unless REAPER shows that name for
+--               another installed effect too (or take the one a state block already put there), set parameters by
+--               name and read them back, save the project (the runner takes the plugin blocks from that file); for
+--               a parameter listing, after the save, read every parameter of each instance and sweep the
+--               parameters asked for on a fresh instance each, added by name under the same rule
+--   classes     go through REAPER's installed-FX list and, for each entry whose file is the private binary of a
+--               plugin being listed (and no other), add it once by its name on a track of its own and read it back,
+--               unless REAPER shows that name for another installed effect too (run.ps1 -List classes)
 --   device      open a project, read back the audio device block size and sample rate, the workrender setting and
 --               every FX's reported latency; save a copy when asked (it shows the state each plugin holds)
 --   savereopen  open a project, read its FX, then cycles times: save it as a new file, open that and read the FX again
 --   instances   add and remove plugin instances many times; touch a mark file after the warm-up and at the end so
---               the runner can sample handle and memory counts there
+--               the runner can sample handle and memory counts there; a plugin whose name REAPER shows for
+--               another installed effect too is an error before the first cycle, and nothing is added
 --   transport   open a project, read it back like device, then take the tested track through a list of transport, arm
 --               and monitoring states and count, per state, the blocks its FX chain is run with and what they carry
 --   render      open a project, read the plugin reports once the plugins have stopped, render it, read them again
@@ -177,14 +183,107 @@ local function putTracks(prefix, reads)
     end
 end
 
+-- A text the driver reports as it is: no control character (put replaces those) and valid UTF-8
+local function exact(text) return not text:find("%c") and utf8.len(text) ~= nil end
+
+-- A parameter listing (run.ps1 -List params) of one learned instance, after the save: <key>lcount, then per parameter p
+-- (0-based) <key>l<p>_name, _exact, _value (normalized), _display, _dexact and _ident (REAPER's identifier, when this
+-- REAPER has TrackFX_GetParamIdent), then <key>lcount_end (the count once more: it may not change while it is read).
+local function listParams(key, track, idx)
+    local count = reaper.TrackFX_GetNumParams(track, idx)
+    put(key .. "lcount", count)
+    for p = 0, count - 1 do
+        local q = key .. "l" .. p .. "_"
+        local _, name = reaper.TrackFX_GetParamName(track, idx, p, "")
+        put(q .. "name", name)
+        put(q .. "exact", exact(name))
+        put(q .. "value", string.format("%.9f", reaper.TrackFX_GetParamNormalized(track, idx, p)))
+        local text = paramText(track, idx, p)
+        put(q .. "display", text)
+        put(q .. "dexact", exact(text))
+        if reaper.TrackFX_GetParamIdent then
+            local ok, id = reaper.TrackFX_GetParamIdent(track, idx, p)
+            if ok then put(q .. "ident", id) end
+        end
+    end
+    put(key .. "lcount_end", reaper.TrackFX_GetNumParams(track, idx))
+end
+
+-- A plugin under test is added by the name REAPER shows (TrackFX_AddByName), and a name is not a file: when REAPER
+-- shows it for another installed effect too (one of the machine, or an older build another configuration left in the
+-- private plugins directory), adding it could instantiate that effect, and its code would run. So each step that adds
+-- one by name (learn and its sweeps, instances, classes) first counts how often REAPER shows each name, case aside,
+-- once and before its first add: in memory only, the pass writes, adds and inserts nothing. A name counted more than
+-- once is never added (sharedName). One not counted at all is added as before: REAPER was seen to leave a plugin of
+-- the private plugins directory out of its list, and fx_ident shows which file was loaded. Not counted: the tool's
+-- own JSFX the transport step adds by their path under the private Effects directory, and a state block, which
+-- REAPER loads with the project, not by name.
+local function countNames()
+    local shown = {}
+    local j = 0
+    while true do
+        local ok, name = reaper.EnumInstalledFX(j)
+        if not ok then break end
+        j = j + 1
+        if type(name) == "string" then shown[name:lower()] = (shown[name:lower()] or 0) + 1 end
+    end
+    return shown
+end
+
+local function sharedName(shown, name) return (shown[name:lower()] or 0) > 1 end
+
+-- Sweeps of entry e (e.sweep = { names, values }): per name s, a fresh instance on a track of its own at the end, so
+-- every sweep starts from the defaults; <key>s<s>_idx, _name and _ident of that instance, _index of the first parameter
+-- of that name (as findParam finds it) or missing, and per value v (1-based) the value set and read back as learn does:
+-- _v<v>, _v<v>_display, _v<v>_dexact. The track is deleted again. With e.name shown for another effect too (shown:
+-- the learn step's count) nothing is added: <key>s<s>_shared=1 and _idx=-1 for each name.
+local function sweepParams(key, e, shown)
+    if sharedName(shown, e.name) then
+        for s in ipairs(e.sweep.names) do put(key .. "s" .. s .. "_shared", 1); put(key .. "s" .. s .. "_idx", -1) end
+        return
+    end
+    for s, name in ipairs(e.sweep.names) do
+        local q = key .. "s" .. s .. "_"
+        reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)
+        local track = reaper.GetTrack(0, reaper.CountTracks(0) - 1)
+        reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "list-sweep-" .. s, true)
+        local idx = reaper.TrackFX_AddByName(track, e.name, false, -1)
+        put(q .. "idx", idx)
+        if idx >= 0 then
+            local _, fxName = reaper.TrackFX_GetFXName(track, idx, "")
+            put(q .. "name", fxName)
+            put(q .. "ident", named(track, idx, "fx_ident"))
+            local p = findParam(track, idx, name)
+            if p then
+                put(q .. "index", p)
+                for v, value in ipairs(e.sweep.values) do
+                    reaper.TrackFX_SetParamNormalized(track, idx, p, value)
+                    put(q .. "v" .. v, string.format("%.9f", reaper.TrackFX_GetParamNormalized(track, idx, p)))
+                    local text = paramText(track, idx, p)
+                    put(q .. "v" .. v .. "_display", text)
+                    put(q .. "v" .. v .. "_dexact", exact(text))
+                end
+            else
+                put(q .. "index", "missing")
+            end
+        end
+        reaper.DeleteTrack(track)
+    end
+end
+
 local steps = {}
 
 -- job.project: one track per entry, in order (named learn-<n>, or after the template track of its state), empty or
 -- holding a state block; entry n is on track n whatever its name; job.fx: list of { name = the name to add
 -- it by, preloaded = true when the track already holds it, params = { { name, value, display? } ... } }; job.saveAs.
+-- An entry whose name REAPER shows for another installed effect too is not added (countNames): fx<n>_shared=1.
 -- Reported per entry n (1-based): fx<n>_idx (-1 = REAPER could not add it, or the state block did not load),
--- fx<n>_name, fx<n>_ident, fx<n>_pdc, fx<n>_offline, fx<n>_nparams, and per parameter k:
--- fx<n>_p<k>=<normalized read back> or missing, fx<n>_p<k>_display=<text read back>.
+-- fx<n>_name, fx<n>_ident, fx<n>_offline, fx<n>_nparams, and per parameter k:
+-- fx<n>_p<k>=<normalized read back> or missing, fx<n>_p<k>_display=<text read back>; fx<n>_pdc once every
+-- parameter is set (a latency can depend on them). An entry with list = true is listed after the save (listParams),
+-- one with sweep is swept (sweepParams): the saved blocks are those of a plain learn. An error there is that entry's
+-- fx<n>_lerror (listing) or fx<n>_serror (sweep, so one does not overwrite the other), not the step's. Quitting
+-- then brings up the save prompt, which the runner answers No.
 function steps.learn()
     if job.project then
         openAndWait(job.project)
@@ -192,6 +291,8 @@ function steps.learn()
         reaper.Main_OnCommand(40023, 0) -- File: New project
         wait(0.5)
     end
+    local shown = countNames()
+    local added = {}
     for n, e in ipairs(job.fx) do
         local track = reaper.GetTrack(0, n - 1)
         if not track then
@@ -200,18 +301,21 @@ function steps.learn()
             reaper.GetSetMediaTrackInfo_String(track, "P_NAME", "learn-" .. n, true)
         end
         local idx
-        if e.preloaded then
+        local key = "fx" .. n .. "_"
+        if e.preloaded then -- loaded with the project from its state block, not by name
             idx = (reaper.TrackFX_GetCount(track) == 1) and 0 or -1
+        elseif sharedName(shown, e.name) then
+            put(key .. "shared", 1)
+            idx = -1
         else
             idx = reaper.TrackFX_AddByName(track, e.name, false, -1)
         end
-        local key = "fx" .. n .. "_"
         put(key .. "idx", idx)
         if idx >= 0 then
             local _, name = reaper.TrackFX_GetFXName(track, idx, "")
             put(key .. "name", name)
             put(key .. "ident", named(track, idx, "fx_ident"))
-            put(key .. "pdc", named(track, idx, "pdc"))
+            added[n] = { track = track, idx = idx }
             put(key .. "offline", reaper.TrackFX_GetOffline(track, idx))
             put(key .. "nparams", reaper.TrackFX_GetNumParams(track, idx))
             for k, prm in ipairs(e.params or {}) do
@@ -227,9 +331,76 @@ function steps.learn()
         end
     end
     wait(1.0)
+    for n, a in pairs(added) do put("fx" .. n .. "_pdc", named(a.track, a.idx, "pdc")) end
     reaper.Main_SaveProjectEx(0, job.saveAs, 0)
     wait(0.5)
     put("saved", reaper.file_exists(job.saveAs))
+    for n, e in ipairs(job.fx) do
+        if added[n] and e.list then
+            local ok, err = pcall(listParams, "fx" .. n .. "_", added[n].track, added[n].idx)
+            if not ok then put("fx" .. n .. "_lerror", err) end
+        end
+    end
+    for n, e in ipairs(job.fx) do
+        if added[n] and e.sweep then
+            local ok, err = pcall(sweepParams, "fx" .. n .. "_", e, shown)
+            if not ok then put("fx" .. n .. "_serror", err) end
+        end
+    end
+end
+
+-- job.binaries: the full paths of the private binaries of the plugins being listed; job.max: how many entries to read
+-- at most. EnumInstalledFX(i) gives ok, name, ident (the plugin's file) and ends with ok false. An entry whose ident,
+-- slashes made backslashes and compared without regard to case, is none of job.binaries is never added and nothing of
+-- it is written, not even a count: it is the machine's, or a plugin another configuration left in the private
+-- directory, whose code must not run here. Each kept entry k (1-based) gets c<k>_name and c<k>_ident; then
+-- c<k>_shared when REAPER shows its name for another installed effect too (it is not added), else c<k>_idx (-1:
+-- REAPER could not add it by that name); once added, c<k>_fxname, c<k>_fxident (fx_ident: file and class ID) and
+-- c<k>_nparams, then it stays a moment (so the runner's module list sees it loaded) and is deleted with its track.
+-- classes: how many were read; classes_capped when there were more than job.max.
+function steps.classes()
+    reaper.Main_OnCommand(40023, 0) -- File: New project
+    wait(0.5)
+    local function norm(path) return (path:gsub("/", "\\")):lower() end
+    local listed = {}
+    for _, path in ipairs(job.binaries) do listed[norm(path)] = true end
+    -- Each kept entry is added by its name, so only when it is the one entry REAPER shows under that name
+    local shown = countNames()
+    local kept = 0
+    local i = 0
+    while true do
+        local ok, name, ident = reaper.EnumInstalledFX(i)
+        if not ok then break end
+        i = i + 1
+        if type(ident) == "string" and listed[norm(ident)] then
+            if kept == job.max then
+                put("classes_capped", 1)
+                break
+            end
+            kept = kept + 1
+            local q = "c" .. kept .. "_"
+            put(q .. "name", name)
+            put(q .. "ident", ident)
+            if type(name) ~= "string" or shown[name:lower()] ~= 1 then
+                put(q .. "shared", 1)
+            else
+                reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)
+                local track = reaper.GetTrack(0, reaper.CountTracks(0) - 1)
+                local idx = reaper.TrackFX_AddByName(track, name, false, -1)
+                put(q .. "idx", idx)
+                if idx >= 0 then
+                    local _, fxName = reaper.TrackFX_GetFXName(track, idx, "")
+                    put(q .. "fxname", fxName)
+                    put(q .. "fxident", named(track, idx, "fx_ident"))
+                    put(q .. "nparams", reaper.TrackFX_GetNumParams(track, idx))
+                    wait(0.5)
+                    reaper.TrackFX_Delete(track, idx)
+                end
+                reaper.DeleteTrack(track)
+            end
+        end
+    end
+    put("classes", kept)
 end
 
 function steps.device()
@@ -263,9 +434,13 @@ function steps.savereopen()
 end
 
 -- job.names: plugin names to add on each cycle's track, in order; job.cycles, job.warmup, job.play, job.warmMark,
--- job.loopMark.
+-- job.loopMark. A name REAPER shows for another installed effect too (countNames) is an error before the first cycle.
 function steps.instances()
     openAndWait(job.project)
+    local shown = countNames()
+    for _, name in ipairs(job.names) do
+        if sharedName(shown, name) then error(name .. " is shown by REAPER for another installed effect too, so it was not added", 0) end
+    end
     local made = 0
     if job.warmup == 0 then -- no warm-up cycles: the first sample is taken before the first cycle
         touch(job.warmMark)
@@ -313,7 +488,10 @@ end
 -- _blocks, _samples, _silent, _signal, _left, _right, _equal (the tested chain), _fed and _fed_samples (blocks and
 -- frames the feed played), _playstate, _arm, _monitor and _monitoring (read back at the end of the window). A state
 -- without a clean reading has no _clock up to _fed_samples, which makes it a state that was not observed. A state with
--- windows (fx, count) opens and closes that FX's floating window count times in its window: _win_open, _win_closed.
+-- windows (fx, count) opens and closes that FX's floating window count times in its window: _win_open, _win_closed;
+-- with windows.hold (ms) each stays open that long, and _win_held is the shortest hold of the windows that opened.
+-- With windows.capture, per shot k: _shot<k> (done, err, late, gone or none), _shot<k>_held (the hold time at its
+-- request, ms) and _shot<k>_wall (the wall-clock time from when the window was first seen shown to its request, ms).
 -- With job.reports, reading 2n-1 of every plugin report is taken after the settle time and 2n after the window.
 function steps.transport()
     openAndWait(job.project)
@@ -342,6 +520,7 @@ function steps.transport()
     end
     reaper.SetMediaTrackInfo_Value(tested, "I_RECINPUT", -1)
     reaper.SetMediaTrackInfo_Value(tested, "I_RECMODE", 2)
+    -- The tool's own JSFX, added by their path under the private Effects directory: no name count (see countNames)
     local cfx = reaper.TrackFX_AddByName(clock, job.probe, false, -1000)
     local pfx = reaper.TrackFX_AddByName(tested, job.probe, false, -1000)
     put("clock_ident", cfx >= 0 and named(clock, cfx, "fx_ident") or "")
@@ -416,17 +595,78 @@ function steps.transport()
         end
         return true
     end
+    -- Shots of a held window (src/Capture.psm1 answers them): w.capture lists { at = ms of the hold, req, done, err }.
+    -- In the first window of the state that opened, when the hold time reaches the next offset (never later than
+    -- w.hold) the driver writes that request and keeps turning the message loop, the window open, until the harness
+    -- has written the done or the err file, at most 10 s of wall-clock time (a limit only); only then comes the next.
+    -- got[k]: done, err, late (no answer in time) or gone (the window went away first); none for a shot never asked
+    -- for (the window did not open, or the request could not be written). at[k]: the hold time at the request in ms;
+    -- wall[k]: the wall-clock time from when the window was first seen shown to the request, in ms. shoot returns
+    -- whether a shot is pending or still to come.
+    local function exists(path)
+        local f = io.open(path, "rb")
+        if f then f:close() return true end
+        return false
+    end
+    local function shoot(cap, ms, w)
+        local s = cap.list[cap.k]
+        if not s then return false end
+        if cap.since then
+            if exists(s.done) then cap.got[cap.k] = "done"
+            elseif exists(s.err) then cap.got[cap.k] = "err"
+            elseif reaper.time_precise() - cap.since > 10 then cap.got[cap.k] = "late"
+            else return true end
+            cap.k, cap.since = cap.k + 1, nil
+            return cap.list[cap.k] ~= nil
+        end
+        if ms >= math.min(s.at, w.hold) then
+            local f = io.open(s.req, "w")
+            if not f then cap.k = cap.k + 1 return cap.list[cap.k] ~= nil end
+            f:write("1")
+            f:close()
+            local now = reaper.time_precise()
+            cap.at[cap.k], cap.wall[cap.k], cap.since = int(ms), int((now - cap.seen) * 1000), now
+        end
+        return true
+    end
     -- Opens and closes the floating window of FX w.fx of the tested track w.count times; each step is checked with
     -- TrackFX_GetFloatingWindow, and the editor gets ten turns of the message loop in between (a web view, for one,
-    -- builds itself asynchronously).
+    -- builds itself asynchronously). With w.hold (ms) a window stays open for ten turns and at least that much time of
+    -- the message loop: wall-clock time, but a turn counts at most 100 ms as in readReports (a stalled main thread
+    -- stalls the editor too). A window gone on its own ends its hold at once. The third result is the shortest hold of
+    -- the windows that opened, in ms (0 when none did). With w.capture the hold also runs on while a shot is pending
+    -- or still to come (shoot); the fourth result is what became of the shots, nil when no window opened.
     local function windows(w)
-        local opened, closed = 0, 0
+        local opened, closed, held, cap = 0, 0, nil, nil
         local function shown() return reaper.TrackFX_GetFloatingWindow(tested, w.fx) ~= nil end
         for _ = 1, w.count do
             reaper.TrackFX_Show(tested, w.fx, 3)
             if until10(shown) then
                 opened = opened + 1
-                for _ = 1, 10 do coroutine.yield() noRecord() end
+                if w.hold then
+                    local shots = (opened == 1 and w.capture) and { list = w.capture, k = 1, at = {}, wall = {}, got = {}, seen = reaper.time_precise() } or nil
+                    local more = shots ~= nil
+                    local turns, loop, last = 0, 0, reaper.time_precise()
+                    while (turns < 10 or loop * 1000 < w.hold or more) and shown() do
+                        if shots then more = shoot(shots, loop * 1000, w) end
+                        coroutine.yield()
+                        noRecord()
+                        turns = turns + 1
+                        local now = reaper.time_precise()
+                        loop = loop + math.min(now - last, 0.1)
+                        last = now
+                    end
+                    held = math.min(held or math.huge, loop * 1000)
+                    if shots then
+                        -- The window went away first: a pending shot whose answer is there already counts as
+                        -- answered; what is still pending or still to come is gone
+                        if shots.since then shoot(shots, 0, w) end
+                        for k = shots.k, #shots.list do shots.got[k] = "gone" end
+                        cap = shots
+                    end
+                else
+                    for _ = 1, 10 do coroutine.yield() noRecord() end
+                end
                 reaper.TrackFX_Show(tested, w.fx, 2)
                 if until10(function() return not shown() end) then closed = closed + 1 end
             end
@@ -434,7 +674,7 @@ function steps.transport()
             noRecord()
         end
         reaper.TrackFX_Show(tested, w.fx, 2)
-        return opened, closed
+        return opened, closed, held or 0, cap
     end
     local settle = job.settle or int(((tonumber(after) or 4000) + 500) * job.sr / 1000)
     put("settle", settle)
@@ -449,9 +689,15 @@ function steps.transport()
         local c0, t0, f0 = snap(CLOCK), snap(TESTED), snap(FEED)
         local w0 = reaper.gmem_read(CLOCK + 1)
         if st.windows then
-            local o, c = windows(st.windows)
+            local o, c, h, cap = windows(st.windows)
             put(p .. "win_open", o)
             put(p .. "win_closed", c)
+            if st.windows.hold then put(p .. "win_held", int(h)) end
+            for k in ipairs(st.windows.capture or {}) do
+                put(p .. "shot" .. k, cap and cap.got[k] or "none")
+                if cap and cap.at[k] then put(p .. "shot" .. k .. "_held", cap.at[k]) end
+                if cap and cap.wall[k] then put(p .. "shot" .. k .. "_wall", cap.wall[k]) end
+            end
         end
         local ran = reaper.gmem_read(CLOCK + 1) - w0
         if ran < st.samples then waitSamples(st.samples - ran) end

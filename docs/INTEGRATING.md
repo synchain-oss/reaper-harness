@@ -50,6 +50,11 @@ Start from [CONFIG.md](CONFIG.md) and check every change without REAPER:
 pwsh D:\tools\reaper-harness\doctor.ps1 -Config tests\reaper-harness.json
 ```
 
+`doctor.ps1` never starts REAPER, so it cannot tell you the names of a plugin's parameters. To write `params`,
+list them with `run.ps1 -List params` (one launch of REAPER under every guard of a run, no scenario run;
+[USAGE.md](USAGE.md#listing-parameters)): every parameter's name, value and display text, and with a sweep the
+values that give the display texts you want. Its result file ends in `-list-params.json`.
+
 What follows walks through [`examples/scvb/reaper-harness.json`](../examples/scvb/reaper-harness.json). The plugins
 there are an input plugin (last on each vocal track), an output plugin (first on the vocal bus) and a read-only
 monitor. Instances find each other at run time by a group number.
@@ -177,8 +182,9 @@ bit-identical; that is right only for a plugin documented to pass audio through 
 - The example's default-state layouts are judged bit-identical to dry: with no input assigned to a channel, these
   plugins leave the audio as it is. A green result there shows passthrough, nothing more. It says nothing about the
   routing the plugins do once they are set up, so do not report it as "routing tested".
-- For a layout whose plugins change the audio on purpose, measure first: run it once with wide limits (`maxDiffDb`
-  24, `rmsChangeDb` `[-400, 24]`), look at the numbers and at the renders (`-KeepWork` keeps them), then write the
+- For a layout whose plugins change the audio on purpose, measure first: run it once with `maxDiffDb: "report"` (the
+  residual is measured and written down, never judged: [CONFIG.md](CONFIG.md#reported-residuals)) and wide level
+  limits (`rmsChangeDb` `[-400, 24]`), look at the numbers and at the renders (`-KeepWork` keeps them), then write the
   limits down together with where they came from. The example's routing layout came out like this:
 
 ```json
@@ -215,7 +221,8 @@ bit-identical; that is right only for a plugin documented to pass audio through 
     plugin that does its work on the main thread to behave differently in online renders there.
   - The negative case `neg-passthrough-is-not-routing` applies the vocal-track criterion to the all-default layout
     and must come out FAIL, which shows that the criterion tells routing from passthrough.
-- `device` checks the reported latency (`expectPdc`, from the documentation), the block size, the sample rate and
+- `device` checks the reported latency (`expectPdc`, from the documentation; `"report"` for a plugin whose latency
+  depends on its settings, which is then recorded, not judged), the block size, the sample rate and
   the parameters read back; give a parameter `{ "normalized", "display" }` once you have seen the text REAPER shows
   for it (the example: `Width` 0.5 shows `75 %`). `savereopen` and `instances` need no criteria of their own beyond
   their limits.
@@ -232,13 +239,15 @@ pwsh D:\tools\reaper-harness\run.ps1 -Config tests\reaper-harness.json -CfgDir D
 - `-PluginDir` is your build output; the harness copies the bundles into the private directory and proves in every
   round that REAPER loaded those copies, not an installed release of the same plugin.
 - The console prints one line per row and the result file name. [RESULTS.md](RESULTS.md) describes the file; it
-  holds no local paths, only bundle names and hash prefixes.
+  holds no local paths, only bundle names and hash prefixes. Its `listing` is null except in a parameter listing.
 - PASS is the only green. INCOMPLETE means no conclusion (something could not run or could not be proven); it is
   never a PASS and never something to loosen criteria for. Run again first: REAPER's evaluation reminder can make a
   single launch INCOMPLETE now and then. SKIPPED means the suite did not start at all (a skip marker, another
   `reaper.exe`, a preflight reason); the reasons are printed.
 - The work files of a round that is not green are kept under `<ResultDir>/work/`; they hold your plugin states, so
-  keep them out of repositories too.
+  keep them out of repositories too, and the files a test build wrote into its [probe directory](CONFIG.md#probes),
+  collected under `<ResultDir>/renders/`, as well: they hold whatever the plugin chose to write, paths of your machine
+  among them.
 
 ## 5. Skip markers and GUI locks
 

@@ -6,7 +6,7 @@
 # from a file holding one plugin block (for example an FX chain file saved with one FX).
 #   Get-HarnessTemplateFxBlock    the n-th FX block of a named track of a project's text (pure)
 #   Get-HarnessStateFileBlock     the one plugin block of a file's text (pure)
-#   Test-HarnessStateHeader       a block against the plugin's moduleinfo: name and class ID must match (pure)
+#   Test-HarnessStateHeader       a block against the plugin's class in use: name and class ID must match (pure)
 #   Read-HarnessStates            every state of a configuration: paths and blocks; problems are usage errors
 #   Assert-HarnessStateIdentity   after the preflight: every block is the plugin it is configured for, or usage error
 # Of a template only the requested block is kept; nothing else in it goes to the console or the results, and the
@@ -19,6 +19,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Extensions.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Plugins.psm1') -ErrorAction Stop
 
 # Blocks that are one FX of a chain (a container counts as one FX, like in REAPER's FX numbering).
 $script:FxTags = 'VST', 'JS', 'AU', 'CLAP', 'DX', 'LV2', 'CONTAINER', 'VIDEO_EFFECT'
@@ -120,11 +121,12 @@ function Read-HarnessStateHeader([Parameter(Mandatory)][string[]]$Lines) {
     [pscustomobject]@{ Lines = $out; Name = $tok[1]; Cid = $m.Groups[1].Value.ToUpperInvariant(); Problem = '' }
 }
 
-# Pure function: does the block belong to the plugin described by moduleinfo (Info: Name, Vendor, Cid)?
+# Pure function: does the block belong to the plugin's class in use (Info: Name, Vendor, Cid; from moduleinfo.json or
+# the configured class)?
 function Test-HarnessStateHeader([Parameter(Mandatory)]$State, [Parameter(Mandatory)]$Info) {
     $want = "VST3: $($Info.Name) ($($Info.Vendor))"
     if ($State.Name -cne $want) { return "the block is of '$($State.Name)', the plugin is '$want'" }
-    if ($State.Cid -cne $Info.Cid) { return "the block has class ID $($State.Cid), moduleinfo.json says $($Info.Cid)" }
+    if ($State.Cid -cne $Info.Cid) { return "the block has class ID $($State.Cid), $(Get-HarnessClassSays $Info) $($Info.Cid)" }
     ''
 }
 
@@ -165,7 +167,7 @@ function Read-HarnessStates {
     $out
 }
 
-# After the preflight read moduleinfo (Infos: plugin id -> Info): every state block must be its plugin's.
+# After the preflight picked each plugin's class (Infos: plugin id -> Info): every state block must be its plugin's.
 function Assert-HarnessStateIdentity {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$States, [Parameter(Mandatory)][System.Collections.IDictionary]$Infos)
     $bad = [Collections.Generic.List[string]]::new()
