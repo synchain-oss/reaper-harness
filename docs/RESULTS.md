@@ -128,7 +128,9 @@ align bytes from where the data starts, without the chunk header, a pad byte or 
 tool makes these are little-endian float32 samples with the channels interleaved; for any other format they are still
 the stored bytes, not decoded values. It is taken in the same pass over the samples as `peakDb`, `nanCount` and
 `infCount`. Two renders of the same samples share it while their `sha256` differ, so it can be compared across lines
-and runs straight from the manifests.
+and runs straight from the manifests. Measured on REAPER 7.82, the files of two renders of the same samples differ
+only in the clock time of the render, written in whole seconds into the `bext` chunk ([validation
+record](validation/2026-11-30-kept-data-hash.md)).
 
 It covers those bytes alone, not `channels`, `sampleRate` or `format`: the same bytes as mono with 2N frames and as
 stereo with N frames, or at another rate, share it. To tell that two renders are sample-identical, compare `frames`,
