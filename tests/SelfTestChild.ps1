@@ -1730,20 +1730,25 @@ Write-SafeCase "end to end: report and keep: a stem that differs next to an iden
     $stemRowFirst['path'] -ceq "renders/$repStamp/run1/rep-keep-stem-first.wav" -and
     (@($stemRowFirst['stems'] | ForEach-Object { $_['path'] }) -join ',') -ceq "renders/$repStamp/run1/rep-keep-stem-first-stem-Voice.wav,renders/$repStamp/run1/rep-keep-stem-first-stem-Side.wav" }
 # dataSha256 through a reported repeat: every kept file, the first renders and their stems too, carries it, as the file
-# on disk gives it; the stand-in REAPER writes the same bytes for the same samples, so a repeat of identical audio has
-# equal whole-file sha256 here as well (that another header leaves dataSha256 as it is shows in the cases without
-# REAPER, where the files are built by hand)
+# on disk gives it, and the row's copy of the line (facts.kept) has the same. The stand-in REAPER writes the same bytes
+# for the same samples, so the two renders of identical audio are equal whole files here: this case shows that they
+# share dataSha256, not that it stays equal while sha256 differs (the cases without REAPER show that, on files built
+# by hand with other headers)
 $repDataBad = @(try {
         $repDescribed = @(foreach ($repLine in $repEntries) { & $keptDescs $repLine })
+        $repRowDescribed = @(foreach ($repLine in $repEntries) { & $keptDescs (& $factOf (& $repRow $repLine['scenario']) 'kept') })
         if ($repDescribed.Count -ne $repKept.Count - 1) { "the lines describe $($repDescribed.Count) files, $($repKept.Count - 1) were kept" }
-        foreach ($one in $repDescribed) {
-            if (-not $one['path'] -or $one['dataSha256'] -cnotmatch '^[0-9a-f]{64}$' -or $one['dataSha256'] -cne (& $dataShaOn (Join-Path $repKeepDir $one['path']))) { "$($one['path']): $($one['dataSha256'])" }
+        if ($repRowDescribed.Count -ne $repDescribed.Count) { "the rows describe $($repRowDescribed.Count) files, the lines $($repDescribed.Count)" }
+        for ($k = 0; $k -lt $repDescribed.Count; $k++) {
+            $one = $repDescribed[$k]
+            if (-not $one['path'] -or $one['dataSha256'] -cnotmatch '^[0-9a-f]{64}$' -or $one['dataSha256'] -cne (& $dataShaOn (Join-Path $repKeepDir $one['path'])) -or
+                $repRowDescribed[$k]['dataSha256'] -cne $one['dataSha256']) { "$($one['path']): $($one['dataSha256'])" }
         }
     } catch { "the check threw: $($_.Exception.Message)" })
 $forcedData = & $safe { [ordered]@{ second = $keepForced['output']['dataSha256']; first = $keepForced['comparison']['first']['dataSha256']; rowFirst = (& $factOf (& $repRow 'rep-keep-first') 'kept')['comparison']['first']['dataSha256'] } }
-Write-SafeCase "end to end: report and keep: the first and the second render of a repeat of identical audio, both kept with keepFirst, share dataSha256 in the line and in the row's copy; every kept file of the run carries the dataSha256 of the file on disk" { "$($repDataBad -join ', '); $($forcedData['first']) / $($forcedData['second'])" } $false {
+Write-SafeCase "end to end: report and keep: the first and the second render of a repeat of identical audio, both kept with keepFirst, share dataSha256 in the line and in the row's copy (the stand-in writes the same whole file for the same samples, so their sha256 are equal as well); every kept file of the run, and the row's copy of it, carries the dataSha256 of the file on disk" { "$($repDataBad -join ', '); $($forcedData['first']) / $($forcedData['second'])" } $false {
     $repDataBad.Count -eq 0 -and $forcedData['second'] -cmatch '^[0-9a-f]{64}$' -and $forcedData['first'] -ceq $forcedData['second'] -and $forcedData['rowFirst'] -ceq $forcedData['second'] -and
-    $keepForced['comparison']['master']['identical'] -eq $true }
+    $keepForced['comparison']['first']['sha256'] -ceq $keepForced['output']['sha256'] -and $keepForced['comparison']['master']['identical'] -eq $true }
 Write-SafeCase "end to end: report and keep: the first and the second render of a repeat that differs have different dataSha256" { "$(& $safe { $keepDrift['comparison']['first']['dataSha256'] }) / $(& $safe { $keepDrift['output']['dataSha256'] })" } $true {
     $keepDrift['output']['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and $keepDrift['comparison']['first']['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and
     $keepDrift['comparison']['first']['dataSha256'] -cne $keepDrift['output']['dataSha256'] -and $keepDrift['comparison']['master']['identical'] -eq $false }
