@@ -136,6 +136,10 @@ its plugin is INCOMPLETE. The result file is `<time>-<config name>-<build label>
 in its `listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was listed and 2
 when one was not.
 
+Measured on REAPER 7.82: the one launch took 7.6 s for three plugins (a bundle with 23 parameters, a single file with
+33, a bundle with 614) and 4.0 s for the single file alone with `-ListPlugin`; a launch that REAPER's evaluation
+reminder ended and that was done once more took 21.2 s ([validation record](validation/2026-11-30-plugin-classes.md)).
+
 ## 4. Run
 
 ```powershell
@@ -153,6 +157,7 @@ pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\
 | `-KeepWork` | keep the projects, renders and driver files of green rounds (rounds that are not green are always kept) |
 | `-ReaperExe <path>` | another REAPER |
 | `-List params` | list the parameters of the plugins instead of testing ([listing parameters](#listing-parameters)); with it `-Only`, `-NoNegative` and `-Repeat` are usage errors, and without it every other `-List...` option is |
+| `-List classes` | list the classes REAPER shows for the VST3 plugins ([listing classes](#listing-classes)); with it `-Only`, `-NoNegative`, `-Repeat`, `-ListParam`, `-ListParamFile` and `-ListValues` are usage errors; `-ListPlugin` works with it |
 | `-ListPlugin <ids>` | the plugins to list, ids separated by commas; default: every plugin of the configuration |
 | `-ListParam <name>` | the exact name of one parameter to sweep; needs exactly one plugin in `-ListPlugin` |
 | `-ListParamFile <file>` | the names of 1 to 32 parameters to sweep, one a line (UTF-8); instead of `-ListParam` |

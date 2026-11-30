@@ -101,6 +101,15 @@ The class in use is checked as any class is: the name REAPER shows when the plug
 say where the class came from ("moduleinfo.json says" or "the configured class says"), the result too (`classFrom`:
 `moduleinfo` or `config`); `version` comes from `moduleinfo.json` and is null without it.
 
+Measured on REAPER 7.82 with a DPF-built bundle without `moduleinfo.json`, a 2020 single `.vst3` file and a bundle
+with one class ([validation record](validation/2026-11-30-plugin-classes.md)): REAPER listed one class for each, and a
+class configured from the listing learned and rendered as a class of `moduleinfo.json` does. The class IDs of the
+first two read as text (`DPF ascl1rfd` and `VSTsqzrsqueezer `, in ASCII): they were made from names, not drawn as
+random numbers, and REAPER's list of installed effects does not carry class IDs, only an added effect does. The class
+name need not be the file's name (`Squeezer (Stereo)` for `Squeezer (Stereo x64).vst3`) and a vendor may have spaces
+and words in it (`Michael Willis and Rob vd Berg`), so copy the line the listing prints instead of writing it from the
+file.
+
 Two plugins may not use the same `bundle`, so a configuration tests one class of a bundle: to test two classes of one
 bundle, use two configurations.
 
@@ -145,6 +154,12 @@ run without its `resources`, or with fewer, does not find the old ones beside it
 
 The result's `plugins` entry lists each resource with its `name`, `files`, `bytes` and `sha256`
 ([RESULTS.md](RESULTS.md#top-level)).
+
+A plugin may write into its resource folder when it runs: Squeezer 2.5.4 wrote a 16-byte `skins/default_skin.ini` into
+its folder beside the private copy, and made the folder and that file when there was none (measured on REAPER 7.82,
+[validation record](validation/2026-11-30-plugin-classes.md)). The `sha256` of the result is that of the copy as it
+was installed, before the launch; the next install that lists the resource replaces the folder, and one that lists
+none leaves what the plugin made, since only the names the harness copied are removed.
 
 ### states
 
