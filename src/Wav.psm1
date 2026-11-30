@@ -4,7 +4,8 @@
 #   Read-HarnessWav           reads PCM 16/24/32, float 32/64 and WAVE_FORMAT_EXTENSIBLE; a damaged or unsupported
 #                             file throws an error whose message starts with "WAV:" (never a crash)
 #   Read-HarnessWavHeader     the same checks, the format facts only (no samples are read)
-#   Get-HarnessWavScan        format facts, peak, NaN and Inf counts, reading the samples block by block
+#   Get-HarnessWavScan        format facts, peak, NaN and Inf counts, reading the samples block by block, and in the
+#                             same pass the SHA-256 of the data as stored (DataSha256)
 #   Compare-HarnessWavFiles   reads two files and compares them; returns the verdict (Get-HarnessCompareVerdict) and
 #                             the residual (Get-HarnessResidualFacts)
 #   Get-HarnessCompareVerdict pure function: facts + criteria -> PASS / FAIL / INCOMPLETE and one stable English line;
@@ -23,6 +24,7 @@ if (-not ('HarnessWav' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 
 public sealed class HarnessWavData {
@@ -31,7 +33,10 @@ public sealed class HarnessWavData {
     public long DataAt;      // where the samples start in the file
 }
 
-public sealed class HarnessWavScan { public HarnessWavData Info; public double Peak; public long Nan, Inf; }
+public sealed class HarnessWavScan {
+    public HarnessWavData Info; public double Peak; public long Nan, Inf;
+    public string DataSha256; // the payload of the data chunk as stored (Frames x block align bytes from DataAt), lower-case hex
+}
 
 public sealed class HarnessCompareFacts {
     public int RateA, RateB, ChannelsA, ChannelsB; public long FramesA, FramesB; public string FormatA, FormatB;
@@ -132,13 +137,15 @@ public static class HarnessWav {
         }
     }
 
-    // Every sample of the data from sample index first on, in file order, read block by block
-    static void Each(Stream st, HarnessWavData w, Action<long, double> each, long first = 0) {
+    // Every sample of the data from sample index first on, in file order, read block by block; raw (when given) gets
+    // each block's bytes as stored, before they are decoded
+    static void Each(Stream st, HarnessWavData w, Action<long, double> each, long first = 0, IncrementalHash raw = null) {
         int bytes = w.Format == "pcm16" ? 2 : w.Format == "pcm24" ? 3 : w.Format == "float64" ? 8 : 4;
         long total = w.Frames * w.Channels;
         for (long i = first; i < total; ) {
             int n = (int)Math.Min(65536, total - i);
             byte[] b = Take(st, w.DataAt + i * bytes, n * bytes);
+            if (raw != null) raw.AppendData(b);
             for (int k = 0; k < n; k++) each(i + k, Decode(b, k * bytes, w.Format));
             i += n;
         }
@@ -157,12 +164,16 @@ public static class HarnessWav {
         }
     }
 
-    // Peak over the finite samples, NaN and Inf counted apart, without holding the samples
+    // Peak over the finite samples, NaN and Inf counted apart, without holding the samples; the data as stored is
+    // hashed in the same pass (no chunk header, no pad byte, nothing else of the file): it pins the sample bytes, and a
+    // header written differently (a render time, another chunk) leaves it as it is
     public static HarnessWavScan Scan(string path) {
-        using (var st = Open(path)) {
+        using (var st = Open(path))
+        using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)) {
             var w = Parse(st);
             var r = new HarnessWavScan { Info = w };
-            Each(st, w, (i, v) => { if (double.IsNaN(v)) r.Nan++; else if (double.IsInfinity(v)) r.Inf++; else if (Math.Abs(v) > r.Peak) r.Peak = Math.Abs(v); });
+            Each(st, w, (i, v) => { if (double.IsNaN(v)) r.Nan++; else if (double.IsInfinity(v)) r.Inf++; else if (Math.Abs(v) > r.Peak) r.Peak = Math.Abs(v); }, 0, sha);
+            r.DataSha256 = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
             return r;
         }
     }

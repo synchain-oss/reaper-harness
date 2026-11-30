@@ -35,7 +35,8 @@
 #                               INCOMPLETE, FAIL stays FAIL) and Seen (the outcome's facts with the shots)
 #   Move-HarnessKeptFile        one file, only to a place under the result directory, never over another (pure on files);
 #                               -Retry: a move that met a sharing violation is tried again (Invoke-HarnessHeldRetry)
-#   Get-HarnessKeptFileFacts    a kept file: path, sha256, frames, channels, sampleRate, format, peakDb, nanCount, infCount
+#   Get-HarnessKeptFileFacts    a kept file: path, sha256, dataSha256, frames, channels, sampleRate, format, peakDb,
+#                               nanCount, infCount
 #   Get-HarnessFxFacts          every FX of a layout as rendered: plugin, binary hash, bypass, state, the hash of its
 #                               block as written into the project, the parameters asked for (value and display text)
 #                               and read back, the latency
@@ -123,15 +124,17 @@ function Move-HarnessKeptFile([Parameter(Mandatory)][string]$From, [Parameter(Ma
 }
 
 # Rel: the path the manifest names the file by ('' when nothing was kept: every field is null then). peakDb is null for
-# a file without a finite sample above zero. A kept file that cannot be read (a scanner holding it, not a WAV) keeps
-# the fields read so far, and the reason goes to Reasons.
+# a file without a finite sample above zero. dataSha256 is of the data chunk's payload as stored (Get-HarnessWavScan):
+# two files of the same sample bytes share it whatever else their headers hold. A kept file that cannot be read (a
+# scanner holding it, not a WAV) keeps the fields read so far, and the reason goes to Reasons.
 function Get-HarnessKeptFileFacts([string]$Path, [string]$Rel, [Collections.Generic.List[string]]$Reasons = [Collections.Generic.List[string]]::new()) {
-    $f = [ordered]@{ path = $null; sha256 = $null; frames = $null; channels = $null; sampleRate = $null; format = $null; peakDb = $null; nanCount = $null; infCount = $null }
+    $f = [ordered]@{ path = $null; sha256 = $null; dataSha256 = $null; frames = $null; channels = $null; sampleRate = $null; format = $null; peakDb = $null; nanCount = $null; infCount = $null }
     if (-not $Rel) { return $f }
     $f.path = $Rel
     try {
         $f.sha256 = Get-HarnessSha256 $Path
         $scan = Get-HarnessWavScan $Path
+        $f.dataSha256 = $scan.DataSha256
         $f.frames = $scan.Info.Frames; $f.channels = $scan.Info.Channels; $f.sampleRate = $scan.Info.Rate; $f.format = $scan.Info.Format
         $f.peakDb = ($scan.Peak -gt 0) ? [Math]::Round(20 * [Math]::Log10($scan.Peak), 6) : $null
         $f.nanCount = $scan.Nan; $f.infCount = $scan.Inf
