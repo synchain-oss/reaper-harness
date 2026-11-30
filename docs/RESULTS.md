@@ -100,7 +100,7 @@ transport row has no manifest line. Each line:
 | `variant` | the id of the [variant](CONFIG.md#variants), null without one |
 | `layout`, `kind` | the layout and `render` |
 | `status`, `detail` | the outcome of the row, after keeping: `; not kept: <reason>` when a file could not be moved there, `; kept, but <file> could not be read: <reason>` when a kept file could not be described (its fields stay null from there on); either makes the row INCOMPLETE, a FAIL stays FAIL |
-| `output` | the master: `path` (null when nothing was kept), `sha256` (all 64 hex digits, of the whole file: REAPER writes the time of the render into the file, so two renders of identical audio differ here), `dataSha256` (all 64 hex digits, of the payload of the file's `data` chunk exactly as stored: `frames` times the block align bytes from where the data starts, without the chunk header, a pad byte or any other chunk; for the renders the tool makes these are little-endian float32 samples with the channels interleaved, and for any other format still the stored bytes, not decoded values. Two renders of the same samples share it while their `sha256` differ, so it can be compared across lines and runs straight from the manifests ([recomputing it](#the-hash-of-the-sample-data)); null when `sha256` is, or when the file could not be read as a WAV), `frames`, `channels`, `sampleRate`, `format`, `peakDb` (over the finite samples; null when none is above zero), `nanCount`, `infCount` |
+| `output` | the master: `path` (null when nothing was kept), `sha256` (all 64 hex digits, of the whole file: REAPER writes the time of the render into the file, so two renders of identical audio differ here), `dataSha256` (all 64 hex digits, of the sample data alone as stored: two renders of the same samples share it while their `sha256` differ; null when `sha256` is, or when the file could not be read as a WAV; [what it covers, and recomputing it](#the-hash-of-the-sample-data)), `frames`, `channels`, `sampleRate`, `format`, `peakDb` (over the finite samples; null when none is above zero), `nanCount`, `infCount` |
 | `stems` | the same per stem, with `track` first |
 | `render` | `sr`, `block`, `mode`, `channels`, `tailSeconds` and `tailFrames` (0 without a [tail](CONFIG.md#tails)), `endPeakDb` (as in the row's `tail`; null without a tail), `host` (`anticipativeFx`, `runFxWhenStopped`, `informOfflineState`) |
 | `comparison` | null unless the residual is [reported](CONFIG.md#reported-residuals), and null too when the render or its reference failed (the row is INCOMPLETE, and a first render that was made stays a work file); otherwise the row's `comparison` ([above](#a-row-scenarios)) and `first`: null when the first render of the repeat is not to be kept, else that render, kept next to the second and described like `output`, with its `stems` (as for `output`, `path` is null for a file that could not be moved, and the row is INCOMPLETE then); its `sha256` differs from the second's even when the audio is identical (the time of the render is in the file), its `dataSha256` is the second's exactly when the two hold the same sample bytes |
@@ -123,9 +123,22 @@ manifest line by line and treat a line that does not parse as missing.
 
 ### The hash of the sample data
 
-`dataSha256` is taken in the same pass over the samples as `peakDb`, `nanCount` and `infCount`. Outside the tool it
-is the SHA-256 of the payload of the first `data` chunk, of the length the chunk declares (for a file the tool could
-read, that length is `frames` times the block align). With the Python standard library:
+`dataSha256` is the SHA-256 of the payload of the file's `data` chunk exactly as stored: `frames` times the block
+align bytes from where the data starts, without the chunk header, a pad byte or any other chunk. For the renders the
+tool makes these are little-endian float32 samples with the channels interleaved; for any other format they are still
+the stored bytes, not decoded values. It is taken in the same pass over the samples as `peakDb`, `nanCount` and
+`infCount`. Two renders of the same samples share it while their `sha256` differ, so it can be compared across lines
+and runs straight from the manifests.
+
+It covers those bytes alone, not `channels`, `sampleRate` or `format`: the same bytes as mono with 2N frames and as
+stereo with N frames, or at another rate, share it. To tell that two renders are sample-identical, compare `frames`,
+`channels`, `sampleRate` and `format` as well. Equal `dataSha256` means equal stored bytes, so the same audio as pcm24
+and as float32 has two different ones. Lines written before the field existed have no `dataSha256` key; read a
+missing key like null.
+
+Outside the tool it is the SHA-256 of the payload of the first `data` chunk, of the length the chunk declares (for a
+file the tool could read, that length is `frames` times the block align). With the Python standard library, a
+megabyte at a time:
 
 ```python
 import hashlib
@@ -134,8 +147,8 @@ import struct
 
 def data_sha256(path):
     with open(path, "rb") as f:
-        riff, _, wave = struct.unpack("<4sI4s", f.read(12))
-        if riff != b"RIFF" or wave != b"WAVE":
+        riff = f.read(12)
+        if len(riff) < 12 or riff[:4] != b"RIFF" or riff[8:] != b"WAVE":
             raise ValueError("not a RIFF/WAVE file")
         while True:
             head = f.read(8)
@@ -143,16 +156,19 @@ def data_sha256(path):
                 raise ValueError("no data chunk")
             chunk_id, size = struct.unpack("<4sI", head)
             if chunk_id == b"data":
-                payload = f.read(size)
-                if len(payload) != size:
-                    raise ValueError("the data chunk is cut off")
-                return hashlib.sha256(payload).hexdigest()
+                sha = hashlib.sha256()
+                while size:
+                    block = f.read(min(size, 1 << 20))
+                    if not block:
+                        raise ValueError("the data chunk is cut off")
+                    sha.update(block)
+                    size -= len(block)
+                return sha.hexdigest()
             f.seek(size + (size & 1), 1)  # an odd chunk is followed by a pad byte
 ```
 
 The tool neither writes nor reads `RF64` files (their lengths are in a `ds64` chunk): a kept file in that format
-could not be read, so its `dataSha256` would be null, and the sketch refuses it as well. Equal `dataSha256` means
-equal stored bytes: the same audio as pcm24 and as float32 has two different ones.
+could not be read, so its `dataSha256` would be null, and the sketch refuses it as well.
 
 ## Parameter listing
 
