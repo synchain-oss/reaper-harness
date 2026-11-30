@@ -115,13 +115,14 @@ installed with their resources as for a run; a plugin with neither `moduleinfo.j
 listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver goes through REAPER's
 list of installed effects, keeps only the entries whose file is the private copy of a plugin being listed, adds each
 on a track of its own by the name REAPER shows (as learning does), reads that name, its `fx_ident` and its parameter
-count, and removes it again. No other entry is selected or added, also not one another configuration left in the
+count, and removes it again. No other entry is selected or asked for, also not one another configuration left in the
 private plugins directory. A name is not a file, though: a kept entry whose name REAPER shows for another installed
 effect too (case aside; one of the machine, or another plugin file in the private plugins directory, such as an older
 build) is not added, since REAPER could load that one for the name and its code would run. That class is not listed
 and the plugin is INCOMPLETE. Otherwise no other entry has that name, and its `fx_ident` is still checked.
 `-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
-runs within `limits.learnTimeoutSec`.
+runs within `limits.learnTimeoutSec` ([CONFIG.md](CONFIG.md#limits)): each class takes about half a second plus its
+load time in it, so raise it when listing many classes.
 
 The console shows the `classes` row and, per class, a line to copy into the configuration:
 
