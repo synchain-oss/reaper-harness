@@ -177,7 +177,7 @@ left in the private plugins directory, which is what the rule is for.
   class ID, left in the private plugins directory, is not seen by the count on this REAPER. The case the count does
   see, one name shown by two entries, was reached with a test copy whose class ID was changed by one byte, not with a
   real second build of any plugin; no real plugin was met that REAPER shows twice.
-- The reading that REAPER keeps one entry per class ID is from three calls and no look at its scan cache or its list;
+- The reading that REAPER keeps one entry per class ID is from four calls and no look at its scan cache or its list;
   which of two files it keeps was seen to be the one the harness had not just installed, nothing more.
 - A plugin REAPER leaves out of its list altogether (zero counts) was not met here either; the rule adds it as
   before and the `fx_ident` proof decides, as the earlier record says.

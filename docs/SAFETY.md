@@ -433,9 +433,8 @@ that does not load is FAIL.
 A name is not a file, though: when REAPER shows the name of a plugin under test for another installed effect too (one
 of the machine, or another build left in the private plugins directory that REAPER lists as an entry of its own),
 adding by that name could instantiate that effect, and its code would run before anything could be checked. So every
-launch that adds a
-plugin under test by name (learning and the sweeps of a [parameter listing](#listing-parameters), the `instances`
-kind, a [class listing](#listing-classes)) first goes once through REAPER's list of installed effects
+launch that adds a plugin under test by name (learning and the sweeps of a [parameter listing](#listing-parameters),
+the `instances` kind, a [class listing](#listing-classes)) first goes once through REAPER's list of installed effects
 (`EnumInstalledFX`) and counts how often each name occurs, compared without regard to case, in memory only: nothing of
 that pass is written. A name counted more than once is not added. Its learn row is INCOMPLETE, not FAIL, since nothing
 of it was tried, and says so: `<plugin> : REAPER shows the name '<name>' for another installed effect too, so it was
@@ -444,17 +443,16 @@ parameter listing learns each plugin it lists, so such a plugin is not listed (i
 sweeps check the same count before their own adds all the same, as a second line. `instances` stops with that error
 before its first cycle (INCOMPLETE). A name not counted at all is added as before: REAPER was seen to leave a plugin
 of the private plugins directory out of its list, and learning such a plugin works; the proof above (`fx_ident`, the
-saved block and the module list) decides there. The count covers the same name only: an effect of another name
-that REAPER's loose matching picks all the same is left to that proof after the add, as before (its code has run by
-then). So is a second file of one class ID: REAPER was seen to list two files of the same plugin and class ID as one
-entry, so the count cannot see them, and adding by that name loaded the other file (an older build left in the
-private plugins directory, say); `fx_ident` and the module list made that row INCOMPLETE, as before. The harness
-replaces a bundle of the same name and removes the resources it copied earlier, but no bundle of another name: a copy
-left in the private plugins directory, under another name, stays there until you remove it, and while REAPER shows
-its name twice every learn of that plugin is INCOMPLETE ([validation
-record](validation/2026-11-30-learn-unique-names.md)). Not counted: the tool's own JSFX, which the transport kind
-adds by their path under the private `Effects` directory, and a named state, which REAPER loads with the project,
-not by name.
+saved block and the module list) decides there. The count covers the same name only: an effect of another name that
+REAPER's loose matching picks all the same is left to that proof after the add, as before (its code has run by then).
+So is a second file of one class ID: REAPER was seen to list two files of the same plugin and class ID as one entry,
+so the count cannot see them, and adding by that name loaded the other file (an older build left in the private
+plugins directory, say); `fx_ident` and the module list made that row INCOMPLETE, as before. The harness replaces a
+bundle of the same name and removes the resources it copied earlier, but no bundle of another name: a copy left in the
+private plugins directory, under another name, stays there until you remove it, and while REAPER shows its name twice
+every learn of that plugin is INCOMPLETE ([validation record](validation/2026-11-30-learn-unique-names.md)). Not
+counted: the tool's own JSFX, which the transport kind adds by their path under the private `Effects` directory, and a
+named state, which REAPER loads with the project, not by name.
 
 Learning runs in launches of at most `limits.learnBatchSize` settings (default 32), one row each (`learn`, or
 `learn.1` … `learn.<n>`): the first holds every plugin as configured, however many, and then the settings in the

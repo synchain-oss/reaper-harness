@@ -192,6 +192,8 @@ function Test-HarnessLearnReport {
         # Only an entry that added no failure of its own is taken (an offline plugin goes on to be checked, and is not)
         $failsBefore = $fail.Count
         $foreignBefore = $foreign.Count
+        # A shared entry was not added (the driver adds nothing under such a name, pinned by text), so nothing else of
+        # it is read: it is never committed and keeps the row from PASS
         if ($Report.ContainsKey("${k}shared")) { $incomplete.Add("$label : REAPER shows the name '$($addNames[$v.Plugin])' for another installed effect too, so it was not added (REAPER could load that one)"); continue }
         $idx = $Report["${k}idx"]
         if ($idx -ne '0') {
