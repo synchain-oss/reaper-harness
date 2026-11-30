@@ -2,7 +2,8 @@
 #
 # The suite: preflight, plugin install, rounds, verdicts, result file.
 #   Get-HarnessPreflight        reasons to skip the whole suite (nothing is started when there is one)
-#   Test-HarnessListRequest     what the -List options of run.ps1 ask for (a parameter listing instead of the scenarios)
+#   Test-HarnessListRequest     what the -List options of run.ps1 ask for (a parameter or class listing instead of the
+#                               scenarios)
 #   Select-HarnessScenarios     what -Only and -NoNegative pick (nothing picked is a usage error)
 #   Get-HarnessWorstStatus      worst of a set of outcomes; an empty set is INCOMPLETE, never PASS
 #   Get-HarnessRunVerdict       a round: the worst row, but FAIL whenever the default resource directory changed or a
@@ -10,13 +11,14 @@
 #                               not be listed or a process could not be ended, however green the rows are
 #   Get-HarnessNegativeVerdict  a negative case passes only with the expected outcome AND the expected reason
 #   Invoke-HarnessGuardNegative the guard negative cases: the real entry point run again in-process
-#   Invoke-HarnessSuite         everything above for one configuration (with -List: one round of one learn launch that
-#                               also lists the parameters of the picked plugins, and no scenarios). Past the preflight an unexpected error is no
+#   Invoke-HarnessSuite         everything above for one configuration (with -List params: one round of one learn launch
+#                               that also lists the parameters of the picked plugins; with -List classes: one round of one
+#                               launch that lists the classes REAPER shows for them; no scenarios). Past the preflight an unexpected error is no
 #                               conclusion: the verdict is at least INCOMPLETE, the result says why, and a round that broke
 #                               still gets the checks of the end of a round. Outside the rows of a round refused and usage
 #                               errors stay exceptions (64). Inside them REAPER may have been started already, so they are a
 #                               round-error row like any other (INCOMPLETE): do not rethrow there, the checks would be skipped.
-#   Write-HarnessResult         the result json (its name ends -list-params for a listing)
+#   Write-HarnessResult         the result json (its name ends -list-<kind> for a listing)
 #   Complete-HarnessRun         writes the result json, prints the summary line and returns the exit code of run.ps1
 # Exit codes of run.ps1: 0 all PASS, 1 a FAIL, 2 an INCOMPLETE, 3 the whole suite SKIPPED, 64 refused or usage error.
 
@@ -42,11 +44,12 @@ $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
 
 # Reasons to skip the whole suite. Skip markers come first and end the check at once: someone is using the machine.
 # PluginIds: only these plugins are checked ($null: every one; a listing checks the plugins it lists, so a bundle it
-# was not asked about does not skip it). Returns @{ Reasons; ReaperVersion; Plugins (id -> @{ Info; Sha256 } for
-# bundles that could be read) }.
+# was not asked about does not skip it). AnyClass: a plugin refused only for want of a configured class is not a reason
+# (run.ps1 -List classes); its Info is $null. Returns @{ Reasons; ReaperVersion; Plugins (id -> @{ Info (the class in
+# use); Sha256 (of the binary) } for plugins that could be read) }.
 function Get-HarnessPreflight {
     param([Parameter(Mandatory)][string]$ReaperExe, [Parameter(Mandatory)][string]$PluginDir, [Parameter(Mandatory)]$Config, [string[]]$SkipMarkers = @(), [object[]]$ExtensionPreflight = @(),
-          [string[]]$PluginIds = $null)
+          [string[]]$PluginIds = $null, [switch]$AnyClass)
     $why = [Collections.Generic.List[string]]::new()
     $out = [ordered]@{ Reasons = $why; ReaperVersion = ''; Plugins = [ordered]@{} }
     $hit = Get-HarnessSkipMarkerHit $SkipMarkers
@@ -60,15 +63,17 @@ function Get-HarnessPreflight {
             try { $null = Get-HarnessJsfxInfo $p.Jsfx } catch { $why.Add("plugin $($p.Id): $($_.Exception.Message -replace '^PLUGIN: ', '')") }
         }
         foreach ($p in @($checked | Where-Object { $_.Kind -ne 'jsfx' })) {
-            $bundle = Join-Path $PluginDir $p.Bundle
-            if (-not (Test-Path -LiteralPath $bundle -PathType Container)) { $why.Add("plugin $($p.Id): bundle $($p.Bundle) not found in the plugin directory"); continue }
-            try { $info = Read-HarnessModuleInfo $bundle } catch { $why.Add("plugin $($p.Id): $($_.Exception.Message -replace '^PLUGIN: ', '')"); continue }
-            $bin = Get-HarnessBundleBinary $bundle
-            if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { $why.Add("plugin $($p.Id): $($p.Bundle) has no Windows binary (Contents\x86_64-win\$($p.Bundle))"); continue }
-            $full = Get-HarnessReaperName $info
-            if ($names.ContainsKey($full)) { $why.Add("plugins $($names[$full]) and $($p.Id) have the same name in REAPER ($full); they cannot be told apart"); continue }
-            $names[$full] = $p.Id
-            $out.Plugins[$p.Id] = [pscustomobject]@{ Info = $info; Sha256 = (Get-HarnessSha256 $bin) }
+            $e = Get-HarnessPluginEntry $PluginDir $p
+            if ($e.Why -and -not ($AnyClass -and $e.NoClass)) { $why.Add("plugin $($p.Id): $($e.Why)"); continue }
+            $bad = @(foreach ($n in @($p.PSObject.Properties['Resources'] ? $p.Resources : @())) { (Get-HarnessResourceCheck (Join-Path $PluginDir $n)).Why })
+            $bad = @($bad | Where-Object { $_ })
+            if ($bad.Count) { foreach ($r in $bad) { $why.Add("plugin $($p.Id): $r") }; continue }
+            if ($e.Info) {
+                $full = Get-HarnessReaperName $e.Info
+                if ($names.ContainsKey($full)) { $why.Add("plugins $($names[$full]) and $($p.Id) have the same name in REAPER ($full); they cannot be told apart"); continue }
+                $names[$full] = $p.Id
+            }
+            $out.Plugins[$p.Id] = [pscustomobject]@{ Info = $e.Info; Sha256 = (Get-HarnessSha256 $e.Binary) }
         }
     }
     if (@(Get-HarnessReaperProcessIds).Count -gt 0) { $why.Add('a reaper.exe not started by this tool is running: the suite does not run alongside it, and changes to the default resource directory could not be attributed') }
@@ -238,9 +243,10 @@ function Select-HarnessScenarios {
 # What -List and its options ask for, from run.ps1's bound parameters (Bound). Every option is one plain string, so a bad
 # value is a usage error here (64), never a binding error of PowerShell (1). A list of ids or values is separated by
 # commas (or blanks: PowerShell hands an array to a string parameter joined by blanks). $null without -List; otherwise
-# @{ Kind; Plugins (ids, $null: every plugin); Params (exact names to sweep, $null: no sweep); Values (normalized values
-# of the sweep, in order; $null without one) }. A listing runs once and runs no scenario: -Only, -NoNegative and -Repeat
-# do not go with it (-Repeat 1 neither: given is given). A sweep needs exactly one plugin. Invoke-HarnessSuite checks
+# @{ Kind (params or classes); Plugins (ids, $null: every plugin); Params (exact names to sweep, $null: no sweep); Values
+# (normalized values of the sweep, in order; $null without one) }. A listing runs once and runs no scenario: -Only,
+# -NoNegative and -Repeat do not go with it (-Repeat 1 neither: given is given). A sweep needs exactly one plugin, and a
+# class listing has none. Invoke-HarnessSuite checks
 # the ids against the configuration.
 $script:ListOptions = 'ListPlugin', 'ListParam', 'ListParamFile', 'ListValues'
 # A sweep is for writing a configuration: its names follow the configuration's parameter-name rule, anchored with \A..\z
@@ -251,11 +257,13 @@ function Test-HarnessListRequest {
     $given = [Collections.Generic.HashSet[string]]::new([string[]]@($Bound.get_Keys()), [StringComparer]::OrdinalIgnoreCase)
     $split = { param([string]$Joined) $Joined.Trim() -split '\s*,\s*|\s+' }
     if (-not $given.Contains('List')) {
-        foreach ($o in $script:ListOptions) { if ($given.Contains($o)) { Stop-Usage "-$o needs -List params" } }
+        foreach ($o in $script:ListOptions) { if ($given.Contains($o)) { Stop-Usage "-$o needs -List params$(($o -ceq 'ListPlugin') ? ' or -List classes' : '')" } }
         return $null
     }
-    if ([string]$Bound['List'] -cne 'params') { Stop-Usage '-List: only "params" can be listed' }
+    $kind = [string]$Bound['List']
+    if ($kind -cnotin 'params', 'classes') { Stop-Usage '-List: only "params" or "classes" can be listed' }
     foreach ($o in 'Only', 'NoNegative', 'Repeat') { if ($given.Contains($o)) { Stop-Usage "-$o does not go with -List: a listing runs no scenario, and runs once" } }
+    if ($kind -ceq 'classes') { foreach ($o in 'ListParam', 'ListParamFile', 'ListValues') { if ($given.Contains($o)) { Stop-Usage "-$o does not go with -List classes: it is for a parameter sweep" } } }
     $ids = $null
     if ($given.Contains('ListPlugin')) {
         $ids = @(& $split ([string]$Bound['ListPlugin']))
@@ -265,6 +273,7 @@ function Test-HarnessListRequest {
             if (-not $once.Add($id)) { Stop-Usage "-ListPlugin: plugin '$id' is given twice" }
         }
     }
+    if ($kind -ceq 'classes') { return @{ Kind = 'classes'; Plugins = $ids; Params = $null; Values = $null } }
     if ($given.Contains('ListParam') -and $given.Contains('ListParamFile')) { Stop-Usage '-ListParam and -ListParamFile do not go together: one name, or a file of names' }
     $sweep = $null
     if ($given.Contains('ListParam')) { $sweep = @([string]$Bound['ListParam']) }
@@ -347,7 +356,7 @@ function Invoke-HarnessSuite {
         [string]$CfgDir = '', [Parameter(Mandatory)][string]$Config, [Parameter(Mandatory)][string]$PluginDir, [Parameter(Mandatory)][string]$ResultDir,
         [Parameter(Mandatory)][string]$ReaperExe, [string[]]$SkipMarker = @(), [string[]]$ExtraGuiLock = @(), [string]$Only = '', [int]$Repeat = 1,
         [switch]$NoNegative, [string]$BuildLabel = '', [switch]$KeepWork,
-        [hashtable]$List = $null, # Test-HarnessListRequest: list the parameters of these plugins instead of running the scenarios
+        [hashtable]$List = $null, # Test-HarnessListRequest: list the parameters or classes of these plugins instead of running the scenarios
         [hashtable]$SelfTestHooks = @{} # self-test only: Launcher (a stand-in for REAPER), ModuleSampler, Stopper, RoundFault (runs after the rows of a round)
     )
     $null = Initialize-HarnessCfg $CfgDir # refuses (REFUSED) before anything is touched
@@ -365,6 +374,13 @@ function Invoke-HarnessSuite {
         foreach ($id in @($List.Plugins)) { if ($null -ne $id -and $id -cnotin @($conf.Plugins.get_Keys())) { Stop-Usage "-ListPlugin: the configuration has no plugin '$id'" } }
         $listIds = @($conf.Plugins.get_Keys() | Where-Object { $null -eq $List.Plugins -or $_ -cin $List.Plugins })
     }
+    # A class listing is for VST3 plugins: a JSFX it is asked for is a usage error, any other is left out
+    $classList = $List -and $List.Kind -ceq 'classes'
+    if ($classList) {
+        foreach ($id in @($List.Plugins)) { if ($null -ne $id -and $conf.Plugins[$id].Kind -ceq 'jsfx') { Stop-Usage "-ListPlugin: '$id' is a JSFX, which has no VST3 class to list" } }
+        $listIds = @($listIds | Where-Object { $conf.Plugins[$_].Kind -cne 'jsfx' })
+        if (-not $listIds.Count) { Stop-Usage '-List classes: the configuration has no VST3 plugin to list' }
+    }
     $picked = $List ? [pscustomobject]@{ Positive = @(); Negative = @() } : (Select-HarnessScenarios -Config $conf -Only $Only -NoNegative:$NoNegative) # nothing picked: usage error, nothing started
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
     $sourceFiles = [ordered]@{}
@@ -373,7 +389,7 @@ function Invoke-HarnessSuite {
     $probeFiles = @{}
     if (-not $List) { $probeFiles = Read-HarnessProbeFiles -Config $conf -Scenarios @($picked.Positive) }
     $tool = Get-HarnessToolVersion
-    $pre = Get-HarnessPreflight -ReaperExe $ReaperExe -PluginDir $PluginDir -Config $conf -SkipMarkers $SkipMarker -ExtensionPreflight $ext.Preflight -PluginIds $listIds
+    $pre = Get-HarnessPreflight -ReaperExe $ReaperExe -PluginDir $PluginDir -Config $conf -SkipMarkers $SkipMarker -ExtensionPreflight $ext.Preflight -PluginIds $listIds -AnyClass:$classList
     $Shas = [ordered]@{}
     foreach ($id in $pre.Plugins.get_Keys()) { $Shas[$id] = $pre.Plugins[$id].Sha256 }
     $result = [ordered]@{
@@ -382,11 +398,11 @@ function Invoke-HarnessSuite {
         skipReasons = @($pre.Reasons | ForEach-Object { Hide-HarnessPaths $_ }); locks = $locks; extensions = @($ext.Modules)
         plugins = @(); states = @(); sources = @($sourceFiles.get_Values() | ForEach-Object { ConvertTo-HarnessSourceFact $_ }); manifest = $null; pluginPath = $null; scanShield = $null; runs = @(); error = $null
         # A listing run says so from the start, also when it is skipped or stops before its round
-        listing = ($List ? [ordered]@{ kind = 'params'; values = ($List.Params ? @($List['Values']) : $null); readAt = $null; plugins = @() } : $null)
+        listing = ($List ? ($classList ? [ordered]@{ kind = 'classes'; plugins = @() } : [ordered]@{ kind = 'params'; values = ($List.Params ? @($List['Values']) : $null); readAt = $null; plugins = @() }) : $null)
     }
     if ($pre.Reasons.Count) { return [pscustomobject]$result }
     $infos = [ordered]@{}
-    foreach ($id in $pre.Plugins.get_Keys()) { $infos[$id] = $pre.Plugins[$id].Info }
+    foreach ($id in $pre.Plugins.get_Keys()) { if ($pre.Plugins[$id].Info) { $infos[$id] = $pre.Plugins[$id].Info } }
     Assert-HarnessStateIdentity -States $states -Infos $infos # a block of another plugin: usage error, nothing started
 
     $launches = 0
@@ -394,10 +410,13 @@ function Invoke-HarnessSuite {
         # A listing installs the plugins it lists and no other
         $toInstall = $conf.Plugins
         if ($List) { $toInstall = [ordered]@{}; foreach ($id in $listIds) { $toInstall[$id] = $conf.Plugins[$id] } }
-        $installed = Install-HarnessPlugins -Plugins $toInstall -PluginDir $PluginDir
+        $installed = Install-HarnessPlugins -Plugins $toInstall -PluginDir $PluginDir -AnyClass:$classList
         $jsfx = Install-HarnessJsfx -Plugins $toInstall
         $result.plugins = @($installed | ForEach-Object {
-                [ordered]@{ id = $_.Id; bundle = $_.Bundle; name = (Get-HarnessReaperName $_.Info); version = $_.Info.Version; classId = $_.Info.Cid; sha256 = $_.Sha256.Substring(0, 12) }
+                $i = $_.Info # $null only in a class listing, for a plugin whose class is not known yet
+                [ordered]@{ id = $_.Id; bundle = $_.Bundle; layout = $_.Layout; name = ($i ? (Get-HarnessReaperName $i) : $null); version = ($i ? $i.Version : $null); classId = ($i ? $i.Cid : $null)
+                    classFrom = ($i ? (Get-HarnessClassFrom $i) : $null); sha256 = $_.Sha256.Substring(0, 12)
+                    resources = @($_.Resources | ForEach-Object { [ordered]@{ name = $_.name; files = $_.files; bytes = $_.bytes; sha256 = $_.sha256.Substring(0, 12) } }) }
             }) + @($jsfx | ForEach-Object { [ordered]@{ id = $_.Id; jsfx = $_.Jsfx; name = $_.Name; sha256 = $_.Sha256.Substring(0, 12) } })
         $result.states = @($states.get_Values() | ForEach-Object { [ordered]@{ plugin = $_.Plugin; state = $_.State; sha256 = $_.Sha } })
         $null = Set-HarnessPluginPath
@@ -413,12 +432,14 @@ function Invoke-HarnessSuite {
         $driver = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../lua/driver.lua'))
         $all = @($picked.Positive) + @($picked.Negative)
         $toolJsfx = @($all | Where-Object { $_.kind -ceq 'transport' }).Count ? (Install-HarnessToolJsfx) : @{}
-        $needLearn = $List -or @($all | Where-Object { Test-HarnessNeedsLearn $_ }).Count -gt 0
+        $needLearn = ($List -and -not $classList) -or @($all | Where-Object { Test-HarnessNeedsLearn $_ }).Count -gt 0
         # A listing learns the default variant of each plugin it lists: always one launch (the defaults are never split)
         $variants = $List ? @((Get-HarnessLearnVariants -Config $conf) | Where-Object { $_.Plugin -cin $listIds }) : (Get-HarnessLearnVariants -Config $conf -Scenarios @($all | Where-Object { Test-HarnessNeedsLearn $_ }))
         $plan = $needLearn ? (Get-HarnessLearnBatches -Variants $variants -Size ([int]$conf.Limits.learnBatchSize)) : @()
         $sweep = ($List -and $List.Params) ? @{ Names = @($List.Params); Values = @($List['Values']) } : $null
-        if ($List) {
+        if ($classList) {
+            Write-HarnessLine ("listing the classes REAPER shows for {0} plugin{1} in one launch" -f $listIds.Count, (($listIds.Count -eq 1) ? '' : 's'))
+        } elseif ($List) {
             Write-HarnessLine ("listing the parameters of {0} plugin{1} in one learn launch{2}" -f $listIds.Count, (($listIds.Count -eq 1) ? '' : 's'),
                 ($sweep ? " ($($sweep.Names.Count) parameter$(($sweep.Names.Count -eq 1) ? '' : 's') swept at $(@($sweep['Values']).Count) values)" : ''))
         } else {
@@ -440,7 +461,8 @@ function Invoke-HarnessSuite {
             if ($SelfTestHooks['Stopper']) { $ctx.Stopper = $SelfTestHooks['Stopper'] }
             Copy-HarnessSourceFiles -Ctx $ctx -Sources $sourceFiles
             # What the result says of a listing when the round breaks before it is read: every plugin, not listed
-            if ($List) { $result.listing = (Get-HarnessParamListing -Ctx $ctx -Request $List -NotRead 'not listed: the round stopped before the listing was read').Listing }
+            $notRead = 'not listed: the round stopped before the listing was read'
+            if ($List) { $result.listing = ($classList ? (Get-HarnessClassListing -Ctx $ctx -NotRead $notRead) : (Get-HarnessParamListing -Ctx $ctx -Request $List -NotRead $notRead)).Listing }
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $rows = [Collections.Generic.List[object]]::new()
             $learnHalt = '' # why nothing that needs learning runs
@@ -477,7 +499,16 @@ function Invoke-HarnessSuite {
                     Write-HarnessLine ("  [{0}] {1}  {2} s  {3}" -f $o.Status, $rowId, $row.seconds, $o.Detail)
                 }
                 $learnComplete = $learnRows.Count -gt 0 -and -not $stoppedAt -and @($learnRows | Where-Object { $_.status -ne 'PASS' }).Count -eq 0
-                if ($List) {
+                if ($classList) {
+                    # The listing row: a launch of its own
+                    $t0 = [Diagnostics.Stopwatch]::StartNew()
+                    $listed = Invoke-HarnessClassListing -Ctx $ctx
+                    $row = [ordered]@{ id = 'classes'; kind = 'classes'; status = $listed.Status; seconds = [math]::Round($t0.Elapsed.TotalSeconds, 1); detail = (Hide-HarnessPaths $listed.Detail); facts = (Hide-HarnessFacts $listed.Facts) }
+                    $rows.Add($row)
+                    Write-HarnessLine ("  [{0}] classes  {1} s  {2}" -f $listed.Status, $row.seconds, $listed.Detail)
+                    foreach ($line in $listed.Lines) { Write-HarnessLine "    $line" }
+                    $result.listing = $listed.Listing
+                } elseif ($List) {
                     # The listing row: what the learn launch read of each plugin it learned (Invoke-HarnessLearn -WithListing)
                     $listed = Get-HarnessParamListing -Ctx $ctx -Request $List
                     $row = [ordered]@{ id = 'params'; kind = 'params'; status = $listed.Status; seconds = 0; detail = (Hide-HarnessPaths $listed.Detail); facts = (Hide-HarnessFacts $listed.Facts) }

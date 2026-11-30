@@ -8,6 +8,8 @@
 #   pwsh run.ps1 -List params -Config ... -CfgDir ... -PluginDir ... -ResultDir ... [-ListPlugin <id,id...>]
 #                [-ListParam <name> | -ListParamFile <file of names>] [-ListValues <v,v...>]
 #                lists the parameters of the configured plugins (one learn launch under every guard; no scenario runs)
+#   pwsh run.ps1 -List classes -Config ... -CfgDir ... -PluginDir ... -ResultDir ... [-ListPlugin <id,id...>]
+#                lists the classes REAPER shows for the configured VST3 plugins (one launch under every guard)
 #   pwsh run.ps1 -SelfTest [-ExtraGuiLock <Local\name>]... [-CollisionSample <a .ps1 with variable names that differ only
 #                by case>]   no REAPER needed; its dialog cases take the GUI locks like a real run
 #   pwsh run.ps1 -WriteSchema    regenerates schema/config.schema.json from the validator in src/Config.psm1

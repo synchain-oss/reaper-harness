@@ -8,8 +8,8 @@
 # blocks REAPER wrote into the saved project are what every other project of the round uses, so no plugin state is
 # ever written by hand.
 # Checks: each FX was added (TrackFX_AddByName matches loosely, so the name REAPER shows must equal the expected
-# "VST3: <Name> (<Vendor>)" exactly), is not offline, fx_ident names the private binary and the class ID from
-# moduleinfo.json, the saved block has that class ID too, and every parameter exists and reads back as configured.
+# "VST3: <Name> (<Vendor>)" exactly), is not offline, fx_ident names the private binary and the class ID of the class in
+# use (moduleinfo.json or the configured class), the saved block has that class ID too, and every parameter exists and reads back as configured.
 # A named state without parameters on top must come back from REAPER as it was given; a state used with parameters
 # on top is learned alone too, so every state is checked so. A JSFX shipped with the tool is checked by its name
 # ("JS: <desc>"), its path under Effects in fx_ident and in the saved block.
@@ -21,7 +21,7 @@
 #   Get-HarnessLearnRowId     the id of the row of a batch: learn, or learn.<k> when there are several
 #   Get-HarnessLearnVerdict   the outcome of one batch and what of it is committed (pure)
 #   Get-HarnessLearnTrackNames the learn project's track names: a template state on its template track's name (pure)
-#   Get-HarnessReaperName     "VST3: <Name> (<Vendor>)" from moduleinfo
+#   Get-HarnessReaperName     "VST3: <Name> (<Vendor>)" of the class in use
 #   Test-HarnessLearnReport   the driver's report and the saved project against what was asked (pure)
 #   Invoke-HarnessLearn       the launch of one batch; fills Ctx.Blocks, Ctx.Names and Ctx.LearnReads (what REAPER read
 #                             back per variant, at the learn settings: 48000 Hz, block 512) with what it committed
@@ -30,6 +30,10 @@
 # driver reads every parameter of each learned instance, and sweeps the parameters asked for on a fresh instance each.
 #   Read-HarnessParamListing  what the driver reported of one entry's listing and sweeps (pure)
 #   Get-HarnessParamListing   the params row and the listing of the result, from what the launch committed
+# A class listing (run.ps1 -List classes) is a launch of its own (see below).
+#   Read-HarnessClassListing  the private entries of REAPER's installed-FX list the driver reported (pure)
+#   Get-HarnessClassListing   the classes row and the listing of the result
+#   Invoke-HarnessClassListing the launch
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -39,6 +43,8 @@ Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Scenarios.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Json.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'Plugins.psm1') -ErrorAction Stop
 
 # The settings of the learn launch; what it reads back (latency included) is read at these
 $script:LearnRate = 48000
@@ -195,7 +201,7 @@ function Test-HarnessLearnReport {
             if (-not $Ident.Path) { $fail.Add("$label has no VST3 fx_ident") }
             else {
                 if (-not (& $same $Ident.Path $row.Binary)) { $foreign.Add("$label was loaded from $(Hide-HarnessPaths $Ident.Path), not from the private copy") }
-                if ($Ident.Cid -cne $row.Info.Cid) { $fail.Add("$label class ID in fx_ident is $($Ident.Cid), moduleinfo.json says $($row.Info.Cid)") }
+                if ($Ident.Cid -cne $row.Info.Cid) { $fail.Add("$label class ID in fx_ident is $($Ident.Cid), $(Get-HarnessClassSays $row.Info) $($row.Info.Cid)") }
             }
         }
         $i = 0
@@ -212,7 +218,7 @@ function Test-HarnessLearnReport {
         if ($js) {
             if ($list[0].Kind -ne 'JS' -or $list[0].File -cne $js.Ident) { $fail.Add("$label : the saved block is not the JS block of $($js.Ident)"); continue }
         } else {
-            if ($list[0].Cid -cne $row.Info.Cid) { $fail.Add("$label : the saved block has class ID $($list[0].Cid), moduleinfo.json says $($row.Info.Cid)"); continue }
+            if ($list[0].Cid -cne $row.Info.Cid) { $fail.Add("$label : the saved block has class ID $($list[0].Cid), $(Get-HarnessClassSays $row.Info) $($row.Info.Cid)"); continue }
             if ($list[0].Name -cne $want) { $fail.Add("$label : the saved block is named '$($list[0].Name)', expected '$want'"); continue }
         }
         # A state with nothing set on top must be what the plugin holds after loading it (the header line aside)
@@ -452,7 +458,7 @@ function Get-HarnessParamListing {
         $entries.Add([ordered]@{
                 id = $id; bundle = ($vst ? $vst.Bundle : $null); jsfx = ($js ? $js.Jsfx : $null); sha256 = ($vst ? $vst.Sha256 : $js.Sha256).Substring(0, 12)
                 name = ($js ? $js.Name : (Get-HarnessReaperName $vst.Info)); class = ($vst ? [ordered]@{ name = $vst.Info.Name; vendor = $vst.Info.Vendor; cid = $vst.Info.Cid } : $null)
-                classFrom = ($vst ? 'moduleinfo' : $null); version = ($vst ? $vst.Info.Version : $null)
+                classFrom = ($vst ? (Get-HarnessClassFrom $vst.Info) : $null); version = ($vst ? $vst.Info.Version : $null)
                 status = $status; listed = [bool]$listed; why = ($why ? $why : $null)
                 blockSha256 = (($listed -and $Ctx.Blocks.ContainsKey($k)) ? (Get-HarnessBlockTextSha $Ctx.Blocks[$k]) : $null)
                 pdc = (($read -and [int]::TryParse([string]$read.Pdc, [ref]$pdc)) ? $pdc : $null)
@@ -469,6 +475,106 @@ function Get-HarnessParamListing {
         Status = $status; Detail = $detail; Lines = $lines.ToArray(); Listing = (Hide-HarnessFacts $listing)
         Facts = [ordered]@{ plugins = $entries.Count; listed = $listedCount; params = $total; sweeps = $sweepCount; notFound = $missing.ToArray() }
     }
+}
+
+# A class listing (run.ps1 -List classes) is a launch of its own, with no learn: the driver goes through REAPER's
+# installed-FX list (EnumInstalledFX) and reports only the entries whose file is in the private plugins directory, at
+# most ClassMax of them (anything else of that list is the machine's, and neither written nor counted); each is added
+# once on a track of its own and read back.
+$script:ClassMax = 256
+
+# Pure function: what the driver's classes step reported. Installed: VST3 id -> install row (Binary, the private copy);
+# SameFile as above. An entry whose file is none of them (a plugin of another configuration left in the private
+# directory) is dropped. The REAPER name "VST3: <name> (<vendor>)" is split at its last " ("; under another prefix
+# (VST3i: for an instrument) name and vendor are null. A class that was not added, was added as something else, whose
+# fx_ident is not the private binary with a class ID, or that has no parameter count is not listed: it is a why of its
+# plugin. Returns @{ Problem (the report as a whole cannot be used: nothing else is kept); ByPlugin (id -> @{ Classes;
+# Whys }) }.
+function Read-HarnessClassListing {
+    param([Parameter(Mandatory)][hashtable]$Report, [Parameter(Mandatory)][hashtable]$Installed, [scriptblock]$SameFile = $null)
+    $same = $SameFile ?? ${function:Test-HarnessSameFile}
+    $by = @{}
+    foreach ($id in $Installed.get_Keys()) { $by[$id] = [pscustomobject]@{ Classes = [Collections.Generic.List[object]]::new(); Whys = [Collections.Generic.List[string]]::new() } }
+    $countText = [string]$Report['classes']
+    $problem = if ($Report.ContainsKey('classes_capped')) { "more than $($script:ClassMax) entries of REAPER's list are in the private plugins directory" }
+    elseif ($countText -cnotmatch '^\d{1,3}$' -or [int]$countText -gt $script:ClassMax) { "the class count '$countText' is not a whole number from 0 to $($script:ClassMax)" }
+    else { '' }
+    if ($problem) { return [pscustomobject]@{ Problem = $problem; ByPlugin = $by } }
+    for ($k = 1; $k -le [int]$countText; $k++) {
+        $q = "c${k}_"
+        $entryFile = [string]$Report["${q}ident"]
+        $id = @($Installed.get_Keys() | Where-Object { & $same $entryFile $Installed[$_].Binary } | Select-Object -First 1)
+        if (-not $id.Count) { continue }
+        $row = $Installed[$id[0]]; $got = $by[$id[0]]
+        $reaperName = [string]$Report["${q}name"]
+        $m = [regex]::Match($reaperName, '\AVST3: (.+) \((.+)\)\z')
+        $label = "'$reaperName'"
+        $idx = [string]$Report["${q}idx"]
+        $parts = Split-HarnessFxIdent ([string]$Report["${q}fxident"])
+        $nparams = [string]$Report["${q}nparams"]
+        $why = if ($idx -cnotmatch '^\d+$') { "$label could not be added by its name (index '$idx')" }
+        elseif ([string]$Report["${q}fxname"] -cne $reaperName) { "$label was added as '$($Report["${q}fxname"])' (another plugin matched the name)" }
+        elseif (-not $parts.Path -or -not (& $same $parts.Path $row.Binary)) { "$label was added from another file than the private copy (fx_ident)" }
+        elseif ($nparams -cnotmatch '^\d{1,5}$') { "$label has no parameter count" }
+        else { '' }
+        if ($why) { $got.Whys.Add($why); continue }
+        $got.Classes.Add([ordered]@{
+                reaperName = $reaperName; name = ($m.Success ? $m.Groups[1].Value : $null); vendor = ($m.Success ? $m.Groups[2].Value : $null); cid = $parts.Cid; params = [int]$nparams
+                selected = (($null -ne $row.Info) ? ($parts.Cid -ceq $row.Info.Cid) : $null)
+            })
+    }
+    [pscustomobject]@{ Problem = ''; ByPlugin = $by }
+}
+
+# The classes row of a class listing and the listing of the result: per VST3 plugin of the round (Ctx.Installed, in the
+# order of the configuration) its classes as FromDriver (Read-HarnessClassListing; $null when not read) has them. Per plugin
+# and for the row: PASS when at least one class was listed, every class it saw was read cleanly and the module list
+# showed its binary loaded from the private copy only; INCOMPLETE otherwise (REAPER may leave a plugin out of its list).
+# NotRead: what the result says before anything was read; LaunchWhy: why the launch failed; Seen: its module list.
+# Returns @{ Status; Detail; Facts; Lines (a "class" line to copy into the configuration per class); Listing (masked) }.
+function Get-HarnessClassListing {
+    param([Parameter(Mandatory)]$Ctx, $FromDriver = $null, [string]$NotRead = '', [string]$LaunchWhy = '', [hashtable]$Seen = @{}, [scriptblock]$SameFile = $null)
+    $same = $SameFile ?? ${function:Test-HarnessSameFile}
+    $entries = [Collections.Generic.List[object]]::new()
+    $lines = [Collections.Generic.List[string]]::new()
+    $whys = [Collections.Generic.List[string]]::new()
+    $total = 0; $listedCount = 0
+    foreach ($id in @($Ctx.Config.Plugins.get_Keys() | Where-Object { $Ctx.Installed.ContainsKey($_) })) {
+        $row = $Ctx.Installed[$id]
+        $got = ($FromDriver -and -not $FromDriver.Problem -and $FromDriver.ByPlugin.ContainsKey($id)) ? $FromDriver.ByPlugin[$id] : $null
+        $classes = $got ? @($got.Classes) : @()
+        $why = @(if ($NotRead) { $NotRead } elseif ($LaunchWhy) { "the listing launch failed: $LaunchWhy" } elseif ($FromDriver -and $FromDriver.Problem) { "not listed: $($FromDriver.Problem)" }
+            elseif ($got) {
+                if (-not $classes.Count -and -not $got.Whys.Count) { 'REAPER listed no class of it' }
+                $got.Whys
+                $mod = (Get-HarnessModuleVerdict -Expected @{ $row.BinaryLeaf = $row.Binary } -Seen $Seen -SameFile $same).Verdict
+                if ($mod -ceq 'Foreign') { "a module named $($row.BinaryLeaf) was loaded from outside the private plugins directory" }
+                elseif ($classes.Count -and $mod -cne 'Proven') { "the module list never showed $($row.BinaryLeaf) loaded, so the private copy is not proven" }
+            } else { 'not listed' }) -join '; '
+        if ($why) { $whys.Add("${id}: $why"); $lines.Add("${id}: $why") } else { $listedCount++ }
+        $total += $classes.Count
+        foreach ($c in $classes) {
+            $about = "$(Format-HarnessCount $c.params 'parameter')$(($c.selected -eq $true) ? ', the class this configuration uses' : '')"
+            $lines.Add(($null -ne $c.name) ? "${id}: `"class`": $(ConvertTo-HarnessJsonText ([ordered]@{ name = $c.name; vendor = $c.vendor; cid = $c.cid })), $about" : "${id}: REAPER shows it as '$($c.reaperName)', which is not a VST3 effect: it cannot be configured ($about)")
+        }
+        $entries.Add([ordered]@{ id = $id; bundle = $row.Bundle; layout = $row.Layout; sha256 = $row.Sha256.Substring(0, 12); status = ($why ? 'INCOMPLETE' : 'PASS'); why = ($why ? $why : $null); classes = $classes })
+    }
+    $status = ($whys.Count -or -not $entries.Count) ? 'INCOMPLETE' : 'PASS'
+    $detail = $entries.Count ? ($whys.Count ? ($whys -join '; ') : "$(Format-HarnessCount $listedCount 'plugin') listed, $total class$(($total -eq 1) ? '' : 'es')") : 'no plugin to list'
+    [pscustomobject]@{
+        Status = $status; Detail = $detail; Lines = $lines.ToArray(); Listing = (Hide-HarnessFacts ([ordered]@{ kind = 'classes'; plugins = $entries.ToArray() }))
+        Facts = [ordered]@{ plugins = $entries.Count; listed = $listedCount; classes = $total }
+    }
+}
+
+# The launch of a class listing (Lua step _classes, labelled classes) and what it showed (Get-HarnessClassListing).
+function Invoke-HarnessClassListing {
+    param([Parameter(Mandatory)]$Ctx, [scriptblock]$SameFile = $null)
+    $same = $SameFile ?? ${function:Test-HarnessSameFile}
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name '_classes' -Step classes -Label 'classes' -Job @{ privateDir = (Join-Path (Get-HarnessPinnedCfgDir) 'plugins'); max = $script:ClassMax } `
+        -TimeoutSec ([double]$Ctx.Limits.learnTimeoutSec)
+    $reported = $lua.Why ? $null : (Read-HarnessClassListing -Report $lua.Result -Installed $Ctx.Installed -SameFile $same)
+    Get-HarnessClassListing -Ctx $Ctx -FromDriver $reported -LaunchWhy ([string]$lua.Why) -Seen ($lua.Run.Modules ?? @{}) -SameFile $same
 }
 
 # Over every launch of the round (Ctx.LaunchLog): any module with a tested binary's file name that is not the
@@ -495,4 +601,5 @@ function Get-HarnessModuleCheck {
 }
 
 Export-ModuleMember -Function Get-HarnessReaperName, Get-HarnessScenarioLearnKeys, Get-HarnessLearnVariants, Get-HarnessLearnBatches, Get-HarnessLearnRowId, Get-HarnessLearnTrackNames, Split-HarnessFxIdent,
-    Test-HarnessLearnReport, Get-HarnessLearnVerdict, Invoke-HarnessLearn, Read-HarnessParamListing, Get-HarnessParamListing, Get-HarnessModuleCheck
+    Test-HarnessLearnReport, Get-HarnessLearnVerdict, Invoke-HarnessLearn, Read-HarnessParamListing, Get-HarnessParamListing, Read-HarnessClassListing, Get-HarnessClassListing, Invoke-HarnessClassListing,
+    Get-HarnessModuleCheck
