@@ -3081,7 +3081,7 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     & $add "tool commit: anything unexpected gives null, never an error or a path ($($got -join ', '))" $true ($got.Count -eq 0)
     $tv = Get-HarnessToolVersion
     & $add "tool version: one constant, and the commit of this checkout or null ($($tv.version), $($tv.commit))" $false (
-        $tv.version -ceq '0.1.0' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
+        $tv.version -ceq '0.2.0' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
 
     # Moving one file: only under the result directory, never over another file
     $res = Join-Path $root 'results'
