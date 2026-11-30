@@ -157,16 +157,18 @@ A class listing (`run.ps1 -List classes`, [USAGE.md](USAGE.md#listing-classes)) 
 
 A plugin is PASS when at least one class of it was listed, every entry of its file was added and read cleanly, and the
 module list showed its binary loaded from the private copy only. It is INCOMPLETE when REAPER listed no class of it
-(REAPER was seen to leave a plugin of the private plugins directory out of its list), when an entry could not be added
-by its name, was added as something else, from another file than the private copy (`fx_ident`) or without a parameter
-count (that class is not listed), when a module of its binary's name was loaded from elsewhere or none was seen, or
-when the launch failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the
-worst of them; with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin
-being listed are selected, added and read at all; any other, a plugin another configuration left in the private
-plugins directory among them, is never selected or added, and nothing of it reaches the result or the console. Each is
-added by the name REAPER shows, though, so when another plugin file there has the same name (an older build, say),
-REAPER may load that one for it and its code runs; that class then has another file in `fx_ident`, is not listed, and
-the plugin is INCOMPLETE.
+(REAPER was seen to leave a plugin of the private plugins directory out of its list), when an entry's name is one
+REAPER shows for another installed effect too (it is not added), when an entry could not be added by its name, was
+added as something else, from another file than the private copy (`fx_ident`) or without a parameter count (that class
+is not listed), when a module of its binary's name was loaded from elsewhere or none was seen, or when the launch
+failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the worst of them;
+with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin being listed are
+selected, added and read at all; any other, a plugin another configuration left in the private plugins directory among
+them, is never selected or added, and nothing of it reaches the result or the console. Each is added by the name
+REAPER shows, though, so before adding anything the driver counts, in memory only, how often REAPER shows each name
+(case aside): an entry whose name REAPER shows for another installed effect too (one of the machine, or another plugin
+file in the private plugins directory, such as an older build) is not added, since REAPER could load that one for the
+name, and its plugin's `why` says so. Otherwise no other entry has that name, and its `fx_ident` is still checked.
 
 ## Example (shortened)
 

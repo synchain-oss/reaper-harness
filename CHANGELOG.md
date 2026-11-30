@@ -25,11 +25,13 @@ stays backward compatible or raises that number, and the entry of that version s
   list of installed effects (`EnumInstalledFX`), keeps only the entries whose file is the private copy of a plugin
   being listed, adds each once by the name REAPER shows (as learning does) and reads its name, `fx_ident` and
   parameter count. Per plugin its classes, with a line to copy into `class`; a plugin REAPER did not list is
-  INCOMPLETE. Nothing else of REAPER's list is selected, added, written or counted, not even a plugin another
-  configuration left in the private plugins directory, and the scan cache is not read. Another plugin file there with
-  the same name as a kept entry (an older build, say) may still be what REAPER loads for that name, and its code runs;
-  that class is then not listed and the plugin is INCOMPLETE, because its `fx_ident` names another file. The result
-  file ends `-list-classes.json`. The configuration and the result stay `schema: 1`.
+  INCOMPLETE. Nothing else of REAPER's list is selected, added or written, not even how many entries it has or a
+  plugin another configuration left in the private plugins directory, and the scan cache is not read. A kept entry
+  whose name REAPER shows for another installed effect too (case aside; one of the machine, or another plugin file in
+  the private plugins directory, such as an older build) is not added, since REAPER could load that one for the name:
+  its class is not listed and the plugin is INCOMPLETE. The driver counts the names for that in memory only. Otherwise
+  no other entry has that name, and its `fx_ident` is still checked. The result file ends `-list-classes.json`. The
+  configuration and the result stay `schema: 1`.
 - `windows.capture` on a transport state with `holdMs`: 1 to 8 rising offsets in ms of the hold, none after `holdMs`,
   at most 32 shots a scenario, none in a negative case (refused before REAPER starts otherwise). At each, a PNG of the
   client area of the first held window of the state, the plugin's floating window of this REAPER, taken by the harness

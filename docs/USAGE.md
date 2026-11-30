@@ -109,16 +109,17 @@ pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg 
 pwsh run.ps1 -List classes -ListPlugin comp -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 ```
 
-Like a parameter listing it is a run of one round, under every guard of a run, and no scenario runs; it has one
-launch and no learn. The VST3 plugins of the configuration (or those `-ListPlugin` names; a JSFX there is a usage
-error) are installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is
-accepted for this listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver
-goes through REAPER's list of installed effects, keeps only the entries whose file is the private copy of a plugin
-being listed, adds each on a track of its own by the name REAPER shows (as learning does), reads that name, its
-`fx_ident` and its parameter count, and removes it again. No other entry is selected or added, also not one another
-configuration left in the private plugins directory. But when another plugin file there has the same name as a kept
-entry (an older build, say), REAPER may load that one for the name, and its code runs; that class is then not listed
-and the plugin is INCOMPLETE, because its `fx_ident` names another file.
+Like a parameter listing it is a run of one round, under every guard of a run, and no scenario runs; it has one launch
+and no learn. The VST3 plugins of the configuration (or those `-ListPlugin` names; a JSFX there is a usage error) are
+installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is accepted for this
+listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver goes through REAPER's
+list of installed effects, keeps only the entries whose file is the private copy of a plugin being listed, adds each
+on a track of its own by the name REAPER shows (as learning does), reads that name, its `fx_ident` and its parameter
+count, and removes it again. No other entry is selected or added, also not one another configuration left in the
+private plugins directory. A name is not a file, though: a kept entry whose name REAPER shows for another installed
+effect too (case aside; one of the machine, or another plugin file in the private plugins directory, such as an older
+build) is not added, since REAPER could load that one for the name and its code would run. That class is not listed
+and the plugin is INCOMPLETE. Otherwise no other entry has that name, and its `fx_ident` is still checked.
 `-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
 runs within `limits.learnTimeoutSec`.
 
@@ -134,10 +135,12 @@ plugin's, say), a line `<id>: none of these is the class this configuration uses
 does not judge that: a run with that class would. An entry REAPER shows under another prefix, such as `VST3i:` for an
 instrument, cannot be configured, and its line says so. A plugin REAPER did not list is INCOMPLETE: REAPER was seen
 to leave a plugin of the private plugins directory out of its list, for reasons not known, so a plugin missing from
-it is never taken to have no class. A class added from another file than the private copy is not listed either, and
-its plugin is INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the listing
-in its `listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was listed and 2
-when one was not.
+it is never taken to have no class. A class whose name REAPER shows for another installed effect too is not added, and
+its plugin's line says so (`<id>: REAPER shows the name '...' for another installed effect too, so it was not added
+(REAPER could load that one)`); a class added from another file than the private copy is not listed either. In both
+cases the plugin is INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the
+listing in its `listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was
+listed and 2 when one was not.
 
 Measured on REAPER 7.82: the one launch took 7.6 s for three plugins (a bundle with 23 parameters, a single file with
 33, a bundle with 614) and 4.0 s for the single file alone with `-ListPlugin`; a launch that REAPER's evaluation
