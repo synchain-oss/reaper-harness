@@ -1449,6 +1449,36 @@ Write-Case 'end to end: keep: the manifest describes the kept render and its ste
     $kOut['path'] -ceq 'run1/kept.wav' -and $kOut['sha256'] -ceq (& $hashOf $kWav) -and $kOut['frames'] -eq $voiceFrames -and $kOut['frames'] -eq $kHead.Frames -and $kOut['channels'] -eq 2 -and
     $kOut['sampleRate'] -eq 44100 -and $kOut['format'] -ceq $kHead.Format -and [Math]::Abs($kOut['peakDb'] - 20 * [Math]::Log10($kScan.Peak)) -lt 1e-5 -and $kOut['nanCount'] -eq 0 -and $kOut['infCount'] -eq 0 -and
     $kStems.Count -eq 1 -and $kStems[0]['track'] -ceq 'Voice' -and $kStems[0]['path'] -ceq 'run1/kept-stem-Voice.wav' -and $kStems[0]['sha256'] -ceq (& $hashOf $kStemWav) -and $kStems[0]['frames'] -eq $voiceFrames)
+# dataSha256, taken here from the file on disk: the SHA-256 of the bytes of its data chunk's payload, from where its
+# header says the data starts, frames x channels x bytes per sample long
+$dataShaOn = {
+    param([string]$DataPath)
+    $dataHead = Read-HarnessWavHeader $DataPath
+    $sampleBytes = @{ pcm16 = 2; pcm24 = 3; pcm32 = 4; float32 = 4; float64 = 8 }[$dataHead.Format]
+    $dataHasher = [Security.Cryptography.SHA256]::Create()
+    try { [Convert]::ToHexString($dataHasher.ComputeHash([IO.File]::ReadAllBytes($DataPath), [int]$dataHead.DataAt, [int]($dataHead.Frames * $dataHead.Channels * $sampleBytes))).ToLowerInvariant() }
+    finally { $dataHasher.Dispose() }
+}
+# Every file a line (or a row's copy of it) describes: output, stems, and the first render of a repeat with its stems
+$keptDescs = {
+    param($DescLine)
+    $firstOne = ($DescLine['comparison'] -is [System.Collections.IDictionary]) ? $DescLine['comparison']['first'] : $null
+    @($DescLine['output']) + @($DescLine['stems']) + @(if ($firstOne) { $firstOne; $firstOne['stems'] })
+}
+$keepDataBad = @(try {
+        $keepDescribed = @(foreach ($keepLine in $entries) { & $keptDescs $keepLine })
+        $keepRowDescribed = @(foreach ($keepLine in $entries) { & $keptDescs (& $keepRow $keepLine['scenario']).facts['kept'] })
+        if ($keepRowDescribed.Count -ne $keepDescribed.Count) { "the rows describe $($keepRowDescribed.Count) files, the lines $($keepDescribed.Count)" }
+        if (@($keepDescribed | Where-Object { $_['path'] }).Count -ne 5 -or @($keepDescribed | Where-Object { -not $_['path'] }).Count -ne 1) { "the lines describe $($keepDescribed.Count) files" }
+        for ($k = 0; $k -lt $keepDescribed.Count; $k++) {
+            $one = $keepDescribed[$k]
+            $wantSha = $one['path'] ? (& $dataShaOn (Join-Path $keepDirs[0].FullName $one['path'])) : $null
+            if (-not $one.Contains('dataSha256') -or $one['dataSha256'] -cne $wantSha -or ($one['path'] -and $one['dataSha256'] -cnotmatch '^[0-9a-f]{64}$') -or
+                $keepRowDescribed[$k]['dataSha256'] -cne $one['dataSha256']) { "$($one['path']): $($one['dataSha256'])" }
+        }
+    } catch { "the check threw: $($_.Exception.Message)" })
+Write-Case "end to end: keep: every file a line describes, and the row's copy of it, carries dataSha256: 64 hex digits, the SHA-256 of the data chunk's payload of the file on disk; the file that was not kept has null ($($keepDataBad -join ', '))" $false (
+    $keepDataBad.Count -eq 0 -and $kOut['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and $kOut['dataSha256'] -cne $kOut['sha256'])
 $kRender = $kEntry['render']
 Write-Case 'end to end: keep: the manifest names the scenario and how it was rendered: base id, no variant, layout, kind, status, detail, rate, block, mode, channels, host flags' $false (
     $kEntry['baseScenario'] -ceq 'kept' -and $kEntry.Contains('variant') -and $null -eq $kEntry['variant'] -and $kEntry['layout'] -ceq 'keepme' -and $kEntry['kind'] -ceq 'render' -and $kEntry['status'] -ceq 'PASS' -and
@@ -1699,6 +1729,24 @@ Write-SafeCase "end to end: report and keep: a stem that differs next to an iden
             $null -eq $_['peakDb'] -or $_['nanCount'] -ne 0 -or $_['infCount'] -ne 0 }).Count -eq 0 -and
     $stemRowFirst['path'] -ceq "renders/$repStamp/run1/rep-keep-stem-first.wav" -and
     (@($stemRowFirst['stems'] | ForEach-Object { $_['path'] }) -join ',') -ceq "renders/$repStamp/run1/rep-keep-stem-first-stem-Voice.wav,renders/$repStamp/run1/rep-keep-stem-first-stem-Side.wav" }
+# dataSha256 through a reported repeat: every kept file, the first renders and their stems too, carries it, as the file
+# on disk gives it; the stand-in REAPER writes the same bytes for the same samples, so a repeat of identical audio has
+# equal whole-file sha256 here as well (that another header leaves dataSha256 as it is shows in the cases without
+# REAPER, where the files are built by hand)
+$repDataBad = @(try {
+        $repDescribed = @(foreach ($repLine in $repEntries) { & $keptDescs $repLine })
+        if ($repDescribed.Count -ne $repKept.Count - 1) { "the lines describe $($repDescribed.Count) files, $($repKept.Count - 1) were kept" }
+        foreach ($one in $repDescribed) {
+            if (-not $one['path'] -or $one['dataSha256'] -cnotmatch '^[0-9a-f]{64}$' -or $one['dataSha256'] -cne (& $dataShaOn (Join-Path $repKeepDir $one['path']))) { "$($one['path']): $($one['dataSha256'])" }
+        }
+    } catch { "the check threw: $($_.Exception.Message)" })
+$forcedData = & $safe { [ordered]@{ second = $keepForced['output']['dataSha256']; first = $keepForced['comparison']['first']['dataSha256']; rowFirst = (& $factOf (& $repRow 'rep-keep-first') 'kept')['comparison']['first']['dataSha256'] } }
+Write-SafeCase "end to end: report and keep: the first and the second render of a repeat of identical audio, both kept with keepFirst, share dataSha256 in the line and in the row's copy; every kept file of the run carries the dataSha256 of the file on disk" { "$($repDataBad -join ', '); $($forcedData['first']) / $($forcedData['second'])" } $false {
+    $repDataBad.Count -eq 0 -and $forcedData['second'] -cmatch '^[0-9a-f]{64}$' -and $forcedData['first'] -ceq $forcedData['second'] -and $forcedData['rowFirst'] -ceq $forcedData['second'] -and
+    $keepForced['comparison']['master']['identical'] -eq $true }
+Write-SafeCase "end to end: report and keep: the first and the second render of a repeat that differs have different dataSha256" { "$(& $safe { $keepDrift['comparison']['first']['dataSha256'] }) / $(& $safe { $keepDrift['output']['dataSha256'] })" } $true {
+    $keepDrift['output']['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and $keepDrift['comparison']['first']['dataSha256'] -cmatch '^[0-9a-f]{64}$' -and
+    $keepDrift['comparison']['first']['dataSha256'] -cne $keepDrift['output']['dataSha256'] -and $keepDrift['comparison']['master']['identical'] -eq $false }
 # Against dry or a variant there is no first render: a kept row that reports and differs keeps the render alone
 $keepDry = & $safe { & $repEntry 'rep-keep-dry' }; $keepVariant = & $safe { & $repEntry 'rep-keep-variant' }
 Write-SafeCase "end to end: report and keep: a kept render that reports against dry or against a variant and differs is PASS, and its line has comparison.first null" { "$((& $repRow 'rep-keep-dry').detail) / $((& $repRow 'rep-keep-variant').detail)" } $false {
