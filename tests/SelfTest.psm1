@@ -2724,6 +2724,9 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         (& $classWhy { param($r) $r.c3_idx = '-1' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' could not be added by its name (index '-1')" -and
         (& $classWhy { param($r) $r.c3_fxname = 'VST3: Comp (Other Audio)' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' was added as 'VST3: Comp (Other Audio)' (another plugin matched the name)" -and
         (& $classWhy { param($r) $r.Remove('c3_nparams') }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' has no parameter count" })
+    $sharedWhy = "INCOMPLETE/0/REAPER shows the name 'VST3: Comp (Wide) (Other Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    & $add 'class listing: a class whose name REAPER shows for another installed effect too (shared) is not listed, even in a report that has it added: INCOMPLETE, saying why' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_shared = '1'; foreach ($k in 'idx', 'fxname', 'fxident', 'nparams') { $r.Remove("c3_$k") } }) -ceq $sharedWhy -and (& $classWhy { param($r) $r.c3_shared = '1' }) -ceq $sharedWhy })
     $foreignSeen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin); 'Comp (x64).vst3' = @('S:\VST3\Comp (x64).vst3') }
     $unseen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin) }
     & $add 'class listing: the private copy must be proven by the module list: a module of that name from elsewhere, or none seen, is INCOMPLETE' $true (& $holds {
@@ -2758,6 +2761,15 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         $classStep -cmatch 'if kept == job\.max then\r?\n\s+put\("classes_capped", 1\)\r?\n\s+break\r?\n\s+end\r?\n\s+kept = kept \+ 1' -and $classStep.IndexOf('kept == job.max') -gt $filterAt)
     & $add 'driver: the classes step adds each entry by its name on a track of its own, reads it, then deletes the FX and the track' $true (
         $classStep -cmatch '(?s)InsertTrackAtIndex.*TrackFX_AddByName\(track, name, false, -1\).*put\(q \.\. "fxname", fxName\).*put\(q \.\. "fxident", named\(track, idx, "fx_ident"\)\).*put\(q \.\. "nparams", reaper\.TrackFX_GetNumParams\(track, idx\)\).*wait\(0\.5\)\r?\n\s+reaper\.TrackFX_Delete\(track, idx\)\r?\n\s+end\r?\n\s+reaper\.DeleteTrack\(track\)')
+    $countPass = [regex]::Match($classStep, '(?s)\n    local shown = \{\}\r?\n.*?\n    end\r?\n').Value
+    & $add 'driver: before that filter the classes step counts how often REAPER shows each name (case aside), through EnumInstalledFX until its first value is false, in memory only: that pass writes, adds and inserts nothing' $true (
+        $countPass -cmatch '\A\n    local shown = \{\}\r?\n    local j = 0\r?\n    while true do\r?\n        local ok, name = reaper\.EnumInstalledFX\(j\)\r?\n        if not ok then break end\r?\n        j = j \+ 1\r?\n        if type\(name\) == "string" then shown\[name:lower\(\)\] = \(shown\[name:lower\(\)\] or 0\) \+ 1 end\r?\n    end\r?\n\z' -and
+        $countPass -cnotmatch '\bput\(|TrackFX_|InsertTrack|\bio\.|\bos\.' -and $classStep.IndexOf($countPass) -lt $filterAt -and @([regex]::Matches($classStep, '\bshown\b')).Count -eq 4 -and @([regex]::Matches($classStep, '\bj\b')).Count -eq 4)
+    $sharedAt = $classStep.IndexOf('if type(name) ~= "string" or shown[name:lower()] ~= 1 then')
+    & $add 'driver: the classes step adds no kept entry whose name REAPER shows for another installed effect too: it writes c<k>_shared=1 and inserts no track; the only add is in the other branch' $true (
+        $sharedAt -gt $filterAt -and $sharedAt -lt $classStep.IndexOf('InsertTrackAtIndex') -and @([regex]::Matches($classStep, 'TrackFX_AddByName|InsertTrackAtIndex')).Count -eq 2 -and
+        $classStep -cmatch 'put\(q \.\. "ident", ident\)\r?\n            if type\(name\) ~= "string" or shown\[name:lower\(\)\] ~= 1 then\r?\n                put\(q \.\. "shared", 1\)\r?\n            else\r?\n                reaper\.InsertTrackAtIndex' -and
+        $classStep -cmatch '\n                reaper\.DeleteTrack\(track\)\r?\n            end\r?\n        end\r?\n    end\r?\n    put\("classes", kept\)')
     $cases
 }
 

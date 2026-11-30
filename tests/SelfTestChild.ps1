@@ -2706,6 +2706,23 @@ try {
     Write-Case "classes end to end: with a driver that reports every entry of REAPER's list the entries of no configured plugin are still dropped; -ListPlugin gain,comp lists those two: PASS ($($leak.verdict); $(try { (& $rowOf $leak 'classes').detail } catch { 'no row' }))" $true (
         & $holds { $leak.verdict -ceq 'PASS' -and (@($leak.listing['plugins'] | ForEach-Object { $_['id'] }) -join ',') -ceq 'gain,comp' -and @($leak.plugins).Count -eq 2 -and
             (& $rowOf $leak 'classes').detail -ceq '2 plugins listed, 4 classes' -and $leakText -cnotmatch $noOther })
+    # REAPER shows the name of a class of gain for an effect outside the private plugins directory too (last in its
+    # list): adding by that name could load that one, so the class is not added and nothing of the other entry is shown
+    $twinFile = Join-Path $Work 'elsewhere\Mono Twin.vst3'
+    $twinCid = '0F1E2D3C4B5A69788796A5B4C3D2E1F0'
+    $twinSpec = $classSpec.Clone()
+    $twinSpec.Classes = @($classSpec.Classes) + @(@{ Name = 'VST3: Fixture Gain Mono (Fixture Audio)'; Ident = $twinFile; FxIdent = "$twinFile<1{$twinCid"; Params = 4 })
+    Set-FakeReaper $twinSpec
+    $classAdded.Clear()
+    $twin = Invoke-HarnessSuite @classCfg -List (Test-HarnessListRequest -Bound @{ List = 'classes'; ListPlugin = 'gain' }) -SelfTestHooks $hooks -KeepWork -InformationVariable twinSaid
+    $twinText = [IO.File]::ReadAllText((Write-HarnessResult -Data $twin -ResultDir $classCfg.ResultDir)) + (@($twinSaid | ForEach-Object { [string]$_.MessageData }) -join "`n")
+    $twinReport = try { & $classWorkFile '_classes.result' } catch { '' }
+    $twinWhy = "REAPER shows the name 'VST3: Fixture Gain Mono (Fixture Audio)' for another installed effect too, so it was not added (REAPER could load that one)"
+    Write-Case "classes end to end: a class whose name REAPER shows for another installed effect too is not added (shared): its plugin is INCOMPLETE, saying why on the console too, and nothing of the other entry reaches the result file or the console ($($classAdded -join ', '); $(try { (& $rowOf $twin 'classes').detail } catch { 'no row' }))" $true (
+        & $holds { $twin.verdict -ceq 'INCOMPLETE' -and ($classAdded -join '|') -ceq 'VST3: Fixture Gain (Fixture Audio)' -and (& $listedOf $twin 'gain')['why'] -ceq $twinWhy -and
+            @((& $listedOf $twin 'gain')['classes']).Count -eq 1 -and @($twinSaid | ForEach-Object { [string]$_.MessageData }) -ccontains "    gain: $twinWhy" -and
+            $twinReport -cmatch '(?m)^c2_shared=1\r?$' -and $twinReport -cnotmatch '(?m)^c2_(idx|fxname|fxident|nparams)=' -and $twinReport -cmatch '(?m)^classes=2\r?$' -and
+            "$twinText`n$twinReport" -cnotmatch "Mono Twin|$twinCid|$noOther" })
     # Neither moduleinfo.json nor a configured class: only a class listing takes the plugin
     $plainCls = Invoke-HarnessSuite @classCfg -Only '^chain-offline-48000$' -NoNegative -SelfTestHooks $hooks
     $paramsCls = Invoke-HarnessSuite @classCfg -List (Test-HarnessListRequest -Bound @{ List = 'params'; ListPlugin = 'verb' }) -SelfTestHooks $hooks

@@ -479,18 +479,19 @@ function Get-HarnessParamListing {
 
 # A class listing (run.ps1 -List classes) is a launch of its own, with no learn: the driver goes through REAPER's
 # installed-FX list (EnumInstalledFX) and reports only the entries whose file is the private binary of a plugin being
-# listed (the job names them), at most ClassMax of them; each is added once on a track of its own and read back. Any
-# other entry (the machine's, or a plugin another configuration left in the private directory) is never added, and
-# neither written nor counted.
+# listed (the job names them), at most ClassMax of them; each is added once on a track of its own and read back,
+# unless REAPER shows its name for another installed effect too (adding by that name could load that one). Any other
+# entry (the machine's, or a plugin another configuration left in the private directory) is never added, and nothing
+# of it is written, not even a count.
 $script:ClassMax = 256
 
 # Pure function: what the driver's classes step reported. Installed: VST3 id -> install row (Binary, the private copy);
 # SameFile as above. An entry whose file is none of them is dropped, by file identity (the driver reports only the
 # entries of these files; this holds if one gets through all the same). The REAPER name "VST3: <name> (<vendor>)" is split at its last " ("; under another prefix
-# (VST3i: for an instrument) name and vendor are null. A class that was not added, was added as something else, whose
-# fx_ident is not the private binary with a class ID, or that has no parameter count is not listed: it is a why of its
-# plugin. Returns @{ Problem (the report as a whole cannot be used: nothing else is kept); ByPlugin (id -> @{ Classes;
-# Whys }) }.
+# (VST3i: for an instrument) name and vendor are null. A class whose name REAPER shows for another effect too
+# (shared), that was not added, was added as something else, whose fx_ident is not the private binary with a class ID,
+# or that has no parameter count is not listed: it is a why of its plugin. Returns @{ Problem (the report as a whole
+# cannot be used: nothing else is kept); ByPlugin (id -> @{ Classes; Whys }) }.
 function Read-HarnessClassListing {
     param([Parameter(Mandatory)][hashtable]$Report, [Parameter(Mandatory)][hashtable]$Installed, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
@@ -513,7 +514,8 @@ function Read-HarnessClassListing {
         $idx = [string]$Report["${q}idx"]
         $parts = Split-HarnessFxIdent ([string]$Report["${q}fxident"])
         $nparams = [string]$Report["${q}nparams"]
-        $why = if ($idx -cnotmatch '^\d+$') { "$label could not be added by its name (index '$idx')" }
+        $why = if ($Report.ContainsKey("${q}shared")) { "REAPER shows the name $label for another installed effect too, so it was not added (REAPER could load that one)" }
+        elseif ($idx -cnotmatch '^\d+$') { "$label could not be added by its name (index '$idx')" }
         elseif ([string]$Report["${q}fxname"] -cne $reaperName) { "$label was added as '$($Report["${q}fxname"])' (another plugin matched the name)" }
         elseif (-not $parts.Path -or -not (& $same $parts.Path $row.Binary)) { "$label was added from another file than the private copy (fx_ident)" }
         elseif ($nparams -cnotmatch '^\d{1,5}$') { "$label has no parameter count" }

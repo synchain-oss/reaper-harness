@@ -9,8 +9,8 @@
 --               the plugin blocks from that file); for a parameter listing, after the save, read every parameter of
 --               each instance and sweep the parameters asked for on a fresh instance each
 --   classes     go through REAPER's installed-FX list and, for each entry whose file is the private binary of a
---               plugin being listed (and no other), add it once by its name on a track of its own and read it back
---               (run.ps1 -List classes)
+--               plugin being listed (and no other), add it once by its name on a track of its own and read it back,
+--               unless REAPER shows that name for another installed effect too (run.ps1 -List classes)
 --   device      open a project, read back the audio device block size and sample rate, the workrender setting and
 --               every FX's reported latency; save a copy when asked (it shows the state each plugin holds)
 --   savereopen  open a project, read its FX, then cycles times: save it as a new file, open that and read the FX again
@@ -318,7 +318,8 @@ end
 -- at most. EnumInstalledFX(i) gives ok, name, ident (the plugin's file) and ends with ok false. An entry whose ident,
 -- slashes made backslashes and compared without regard to case, is none of job.binaries is never added and nothing of
 -- it is written, not even a count: it is the machine's, or a plugin another configuration left in the private
--- directory, whose code must not run here. Each kept entry k (1-based) gets c<k>_name, c<k>_ident and c<k>_idx (-1:
+-- directory, whose code must not run here. Each kept entry k (1-based) gets c<k>_name and c<k>_ident; then
+-- c<k>_shared when REAPER shows its name for another installed effect too (it is not added), else c<k>_idx (-1:
 -- REAPER could not add it by that name); once added, c<k>_fxname, c<k>_fxident (fx_ident: file and class ID) and
 -- c<k>_nparams, then it stays a moment (so the runner's module list sees it loaded) and is deleted with its track.
 -- classes: how many were read; classes_capped when there were more than job.max.
@@ -328,6 +329,17 @@ function steps.classes()
     local function norm(path) return (path:gsub("/", "\\")):lower() end
     local listed = {}
     for _, path in ipairs(job.binaries) do listed[norm(path)] = true end
+    -- An entry is added by its name, so a name REAPER shows for more than one installed effect (case aside) could
+    -- load another effect than the entry: how often REAPER shows each name is counted here, in memory only, and
+    -- nothing of it is written.
+    local shown = {}
+    local j = 0
+    while true do
+        local ok, name = reaper.EnumInstalledFX(j)
+        if not ok then break end
+        j = j + 1
+        if type(name) == "string" then shown[name:lower()] = (shown[name:lower()] or 0) + 1 end
+    end
     local kept = 0
     local i = 0
     while true do
@@ -343,19 +355,23 @@ function steps.classes()
             local q = "c" .. kept .. "_"
             put(q .. "name", name)
             put(q .. "ident", ident)
-            reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)
-            local track = reaper.GetTrack(0, reaper.CountTracks(0) - 1)
-            local idx = reaper.TrackFX_AddByName(track, name, false, -1)
-            put(q .. "idx", idx)
-            if idx >= 0 then
-                local _, fxName = reaper.TrackFX_GetFXName(track, idx, "")
-                put(q .. "fxname", fxName)
-                put(q .. "fxident", named(track, idx, "fx_ident"))
-                put(q .. "nparams", reaper.TrackFX_GetNumParams(track, idx))
-                wait(0.5)
-                reaper.TrackFX_Delete(track, idx)
+            if type(name) ~= "string" or shown[name:lower()] ~= 1 then
+                put(q .. "shared", 1)
+            else
+                reaper.InsertTrackAtIndex(reaper.CountTracks(0), false)
+                local track = reaper.GetTrack(0, reaper.CountTracks(0) - 1)
+                local idx = reaper.TrackFX_AddByName(track, name, false, -1)
+                put(q .. "idx", idx)
+                if idx >= 0 then
+                    local _, fxName = reaper.TrackFX_GetFXName(track, idx, "")
+                    put(q .. "fxname", fxName)
+                    put(q .. "fxident", named(track, idx, "fx_ident"))
+                    put(q .. "nparams", reaper.TrackFX_GetNumParams(track, idx))
+                    wait(0.5)
+                    reaper.TrackFX_Delete(track, idx)
+                end
+                reaper.DeleteTrack(track)
             end
-            reaper.DeleteTrack(track)
         end
     end
     put("classes", kept)
