@@ -14,8 +14,8 @@ A single quote is only taken as the closing one when no `\` or `/` comes after i
 apostrophe inside a name, and the path goes on).
 Plugin hashes are cut to their first 12 hex digits. Two kinds of hash are written in full, because they identify data
 of the user's own and not an installed product: those of the files a run was given (source files, the configuration
-file) and those of the files and project text a run made (kept renders, the plugin block of a kept render or of a
-parameter listing). A hash says nothing about the content it was taken of.
+file) and those of the files and project text a run made (kept renders and their sample data, the plugin block of a
+kept render or of a parameter listing). A hash says nothing about the content it was taken of.
 
 ## Top level
 
@@ -100,10 +100,10 @@ transport row has no manifest line. Each line:
 | `variant` | the id of the [variant](CONFIG.md#variants), null without one |
 | `layout`, `kind` | the layout and `render` |
 | `status`, `detail` | the outcome of the row, after keeping: `; not kept: <reason>` when a file could not be moved there, `; kept, but <file> could not be read: <reason>` when a kept file could not be described (its fields stay null from there on); either makes the row INCOMPLETE, a FAIL stays FAIL |
-| `output` | the master: `path` (null when nothing was kept), `sha256` (all 64 hex digits, of the whole file: REAPER writes the time of the render into the file, so two renders of identical audio differ here; compare decoded samples to tell whether the audio is the same), `frames`, `channels`, `sampleRate`, `format`, `peakDb` (over the finite samples; null when none is above zero), `nanCount`, `infCount` |
+| `output` | the master: `path` (null when nothing was kept), `sha256` (all 64 hex digits, of the whole file: REAPER writes the time of the render into the file, so two renders of identical audio differ here), `dataSha256` (all 64 hex digits, of the payload of the file's `data` chunk exactly as stored: `frames` times the block align bytes from where the data starts, without the chunk header, a pad byte or any other chunk; for the renders the tool makes these are little-endian float32 samples with the channels interleaved, and for any other format still the stored bytes, not decoded values. Two renders of the same samples share it while their `sha256` differ, so it can be compared across lines and runs straight from the manifests ([recomputing it](#the-hash-of-the-sample-data)); null when `sha256` is, or when the file could not be read as a WAV), `frames`, `channels`, `sampleRate`, `format`, `peakDb` (over the finite samples; null when none is above zero), `nanCount`, `infCount` |
 | `stems` | the same per stem, with `track` first |
 | `render` | `sr`, `block`, `mode`, `channels`, `tailSeconds` and `tailFrames` (0 without a [tail](CONFIG.md#tails)), `endPeakDb` (as in the row's `tail`; null without a tail), `host` (`anticipativeFx`, `runFxWhenStopped`, `informOfflineState`) |
-| `comparison` | null unless the residual is [reported](CONFIG.md#reported-residuals), and null too when the render or its reference failed (the row is INCOMPLETE, and a first render that was made stays a work file); otherwise the row's `comparison` ([above](#a-row-scenarios)) and `first`: null when the first render of the repeat is not to be kept, else that render, kept next to the second and described like `output`, with its `stems` (as for `output`, `path` is null for a file that could not be moved, and the row is INCOMPLETE then); its `sha256` differs from the second's even when the audio is identical (the time of the render is in the file) |
+| `comparison` | null unless the residual is [reported](CONFIG.md#reported-residuals), and null too when the render or its reference failed (the row is INCOMPLETE, and a first render that was made stays a work file); otherwise the row's `comparison` ([above](#a-row-scenarios)) and `first`: null when the first render of the repeat is not to be kept, else that render, kept next to the second and described like `output`, with its `stems` (as for `output`, `path` is null for a file that could not be moved, and the row is INCOMPLETE then); its `sha256` differs from the second's even when the audio is identical (the time of the render is in the file), its `dataSha256` is the second's exactly when the two hold the same sample bytes |
 | `probe` | null without [probe](CONFIG.md#probes); otherwise the row's `facts.probe` ([above](#a-row-scenarios)), with `dir` relative to the manifest's directory (`run<round>/<id>.out`) |
 | `sources` | per source track of the layout: `track`, `file` (as in `sources` of the result) or null, `signal` (`seconds`, `seed`, `noiseDb`, `sine` with `hz` and `db` or null) or null |
 | `fx` | per FX of the layout, track by track in order: `track`, `index` (on the track, from 0), `plugin`, `bundle` (VST3) or `jsfx`, `name` (as REAPER showed it when it was learned), `version` (of a VST3, from its `moduleinfo.json`, as in a [parameter listing](#parameter-listing); null for a JSFX), `sha256` (12 hex digits of the binary or the JSFX file), `bypass` (as rendered), `state` and `stateSha256` (12 hex digits, as in `states` of the result) or null, `blockSha256` (all 64 hex digits of the plugin block exactly as written into the project, each line indented by six spaces and ended by a line feed, UTF-8: project text the run wrote, which ties the values read back to what was rendered; it is not a hash of a plugin binary; a [parameter listing](#parameter-listing) of the same plugin has the same one when this FX has no `params` and no `state`, since the listing hashes the block at the plugin's defaults, and when the plugin saves the same state every time: some store a time or a random id; the two were equal for the one plugin this was measured on, see the [validation record](validation/2026-11-20-param-listing.md#3-the-listings-block-hash-against-the-manifests)), `params` (per parameter asked for, the variant's on top of the layout's: `name`, `normalized` and `display` as asked (`display` null when not given), `readNormalized` and `readDisplay` as REAPER read them back, text), `pdc` (the latency REAPER reported in samples, null when it reported none) and `pdcReadAt` (`sr` 48000, `block` 512: the learn launch, where it was read, not necessarily the render's settings) |
@@ -120,6 +120,39 @@ Every string of a line is masked like the rest of a result file (a reason can ho
 it, a name comes from the plugin). A line a write that failed left unfinished (a full disk) stays as it is, and the
 next line starts on a line of its own after it; the row of that scenario says its line could not be written. Read the
 manifest line by line and treat a line that does not parse as missing.
+
+### The hash of the sample data
+
+`dataSha256` is taken in the same pass over the samples as `peakDb`, `nanCount` and `infCount`. Outside the tool it
+is the SHA-256 of the payload of the first `data` chunk, of the length the chunk declares (for a file the tool could
+read, that length is `frames` times the block align). With the Python standard library:
+
+```python
+import hashlib
+import struct
+
+
+def data_sha256(path):
+    with open(path, "rb") as f:
+        riff, _, wave = struct.unpack("<4sI4s", f.read(12))
+        if riff != b"RIFF" or wave != b"WAVE":
+            raise ValueError("not a RIFF/WAVE file")
+        while True:
+            head = f.read(8)
+            if len(head) < 8:
+                raise ValueError("no data chunk")
+            chunk_id, size = struct.unpack("<4sI", head)
+            if chunk_id == b"data":
+                payload = f.read(size)
+                if len(payload) != size:
+                    raise ValueError("the data chunk is cut off")
+                return hashlib.sha256(payload).hexdigest()
+            f.seek(size + (size & 1), 1)  # an odd chunk is followed by a pad byte
+```
+
+The tool neither writes nor reads `RF64` files (their lengths are in a `ds64` chunk): a kept file in that format
+could not be read, so its `dataSha256` would be null, and the sketch refuses it as well. Equal `dataSha256` means
+equal stored bytes: the same audio as pcm24 and as float32 has two different ones.
 
 ## Parameter listing
 
