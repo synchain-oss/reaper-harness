@@ -4,10 +4,10 @@ Unattended REAPER host tests for VST3 plugins on Windows: render null tests, byp
 reopen, instance churn. Every run uses a private, isolated REAPER configuration and never touches
 your own REAPER setup.
 
-> **Status:** v0.2.0, the second preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3
-> only; real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a
-> change to either format stays backward compatible or raises that number, and the changelog says how to migrate.
-> The command line may still change between 0.x versions.
+> **Status:** v0.2.0, the second preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3 effects only;
+> real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a change to
+> either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
+> line may still change between 0.x versions.
 
 [中文说明](README.zh-CN.md)
 
