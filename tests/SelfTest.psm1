@@ -1174,6 +1174,29 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a plugin with both a bundle and a JSFX'; E = { param($c) $c['plugins']['delay']['bundle'] = 'Other.vst3' }; M = 'needs exactly one of bundle' }
         @{ L = 'a plugin with neither a bundle nor a JSFX'; E = { param($c) $c['plugins']['bus'].Remove('bundle') }; M = 'needs exactly one of bundle' }
         @{ L = 'an unknown JSFX'; E = { param($c) $c['plugins']['delay']['jsfx'] = 'other-delay' }; M = 'plugins.delay.jsfx' }
+        @{ L = 'a class without its cid'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio' } }; M = "config.plugins.bus.class: missing 'cid'" }
+        @{ L = 'a class without its name'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = "config.plugins.bus.class: missing 'name'" }
+        @{ L = 'a class without its vendor'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = "config.plugins.bus.class: missing 'vendor'" }
+        @{ L = 'a class ID of 31 hex digits'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDE' } }; M = 'config.plugins.bus.class.cid:' }
+        @{ L = 'a class ID with a character that is not hex'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEG' } }; M = 'config.plugins.bus.class.cid:' }
+        @{ L = 'a class name with a control character'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = "Fixture`tBus"; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class vendor with a C1 control character'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus'; vendor = "Fixture$([char]0x85)Audio"; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.vendor:' }
+        @{ L = 'an empty class name'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = ''; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class name of 121 characters'; E = { param($c) $c['plugins']['bus']['class'] = [ordered]@{ name = ('n' * 121); vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.bus.class.name:' }
+        @{ L = 'a class on a JSFX'; E = { param($c) $c['plugins']['delay']['class'] = [ordered]@{ name = 'Delay'; vendor = 'Fixture Audio'; cid = '0123456789ABCDEF0123456789ABCDEF' } }; M = 'config.plugins.delay: class and resources are only for VST3 plugins' }
+        @{ L = 'resources on a JSFX'; E = { param($c) $c['plugins']['delay']['resources'] = @('skin') }; M = 'config.plugins.delay: class and resources are only for VST3 plugins' }
+        @{ L = 'a resource name with a backslash'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin\dark') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name with a slash'; E = { param($c) $c['plugins']['bus']['resources'] = @('ok', 'skin/dark') }; M = 'config.plugins.bus.resources[1]:' }
+        @{ L = 'the resource name ..'; E = { param($c) $c['plugins']['bus']['resources'] = @('..') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'the resource name .'; E = { param($c) $c['plugins']['bus']['resources'] = @('.') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'an empty resource name'; E = { param($c) $c['plugins']['bus']['resources'] = @('') }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource name of 121 characters'; E = { param($c) $c['plugins']['bus']['resources'] = @('r' * 121) }; M = 'config.plugins.bus.resources[0]:' }
+        @{ L = 'a resource that is the bundle of a plugin (case aside)'; E = { param($c) $c['plugins']['bus']['resources'] = @('fixture gain.VST3') }; M = "config.plugins.bus.resources: 'fixture gain.VST3' is the bundle of a plugin" }
+        @{ L = 'a resource that is its own bundle'; E = { param($c) $c['plugins']['bus']['resources'] = @('Fixture Bus.vst3') }; M = "config.plugins.bus.resources: 'Fixture Bus.vst3' is the bundle of a plugin" }
+        @{ L = 'a resource given twice'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin', 'skin') }; M = 'config.plugins.bus.resources: items must be unique' }
+        @{ L = 'a resource given twice in another case'; E = { param($c) $c['plugins']['bus']['resources'] = @('skin', 'Skin') }; M = "config.plugins.bus.resources: 'Skin' is given twice (names are compared without regard to case)" }
+        @{ L = 'nine resources'; E = { param($c) $c['plugins']['bus']['resources'] = @(1..9 | ForEach-Object { "r$_" }) }; M = 'config.plugins.bus.resources: has more than 8 items' }
+        @{ L = 'an empty list of resources'; E = { param($c) $c['plugins']['bus']['resources'] = @() }; M = 'config.plugins.bus.resources: needs at least 1 item' }
         @{ L = 'a send to a track that is not in the layout'; E = { param($c) $c['layouts']['routing']['tracks'][0]['sends'][0]['to'] = 'Nowhere' }; M = "sends to 'Nowhere'" }
         @{ L = 'a track sending to itself'; E = { param($c) $c['layouts']['routing']['tracks'][0]['sends'][0]['to'] = 'Drums' }; M = 'sends to itself' }
         @{ L = 'a loop of sends'; E = { param($c) $c['layouts']['routing']['tracks'][2]['sends'] = @([ordered]@{ to = 'Drums' }) }; M = 'the routing has a loop: Drums -> Verb -> Drums' }
@@ -1323,6 +1346,15 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         $found = & $problems $mu.E
         & $add "configuration: $($mu.L) is a problem ($($found -join ' | '))" $true (@($found | Where-Object { $_ -match [regex]::Escape($mu.M) }).Count -gt 0)
     }
+    # A class and resources: accepted on a VST3 plugin, the class ID kept upper-case; eight resources are fine
+    $rawCls = ConvertFrom-HarnessJson $text
+    $rawCls['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus (Stereo)'; vendor = 'Fixture Audio'; cid = '0123456789abcdef0123456789ABCDEF' }
+    $rawCls['plugins']['bus']['resources'] = @('skin', 'presets.txt', 'r3', 'r4', 'r5', 'r6', 'r7', ('r' * 120))
+    $okCls = Test-HarnessConfigData -Raw $rawCls -Kinds $extensions.Kinds
+    $busCls = $okCls.Config.Plugins['bus']
+    & $add "configuration: a class and resources on a VST3 plugin are accepted; the class ID is kept upper-case; a plugin without them has none ($($okCls.Problems -join ' | '))" $false (
+        $okCls.Problems.Count -eq 0 -and $busCls.Class.Cid -ceq '0123456789ABCDEF0123456789ABCDEF' -and $busCls.Class.Name -ceq 'Fixture Bus (Stereo)' -and $busCls.Class.Vendor -ceq 'Fixture Audio' -and
+        @($busCls.Resources).Count -eq 8 -and $busCls.Resources[1] -ceq 'presets.txt' -and $null -eq $okCls.Config.Plugins['gain'].Class -and @($okCls.Config.Plugins['gain'].Resources).Count -eq 0)
     # A report variable keeps the deny list of the released version: a name of the families a probe variable may not use
     # is accepted there, so a configuration valid before stays valid; -OnlyReports lists the report name alone
     $familyOk = @(foreach ($familyEnv in 'NODE_REPORT', 'HTTP_REPORT_PATH', 'MY_PROXY', 'SSLKEYLOGFILE') {
@@ -1410,6 +1442,7 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'schema: schema/config.schema.json is what run.ps1 -WriteSchema generates now (regenerate it after changing Config.psm1)' $false ($schemaText -ceq (ConvertTo-HarnessJsonSchema))
     $agree = { param([string]$Json, [bool]$Accepted) $schemaOk = try { Test-Json -Json $Json -Schema $schemaText -ErrorAction Stop } catch { $false }; $schemaOk -eq $Accepted }
     & $add 'schema: Test-Json accepts the fixture configuration, like the validator' $false (& $agree $text $true)
+    & $add 'schema: Test-Json accepts a class and resources on a VST3 plugin, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $rawCls) $true)
     $withFile = ConvertFrom-HarnessJson $text
     $withFile['layouts']['chain']['tracks'][0]['file'] = 'sources/voice.wav'
     (& $scenario $withFile 'chain')['keep'] = $true
@@ -1501,13 +1534,16 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
             'a maxDiffDb word other than report (Report: the word is case sensitive)', 'a maxDiffDb word other than report (reported)', 'a maxDiffDb of true', 'a maxDiffDb of 25', 'a tail of -1 s', 'a tail of 60.5 s', 'a tail given as a string',
             'a tail on a savereopen scenario (only renders have one)', 'a tail on a device scenario', 'a tail on a transport scenario', 'keepFirst that is not a boolean', 'keepFirst in a negative case', 'keepFirst on a device scenario',
             'a probe variable name in lower case', 'a probe variable name of two characters', 'a probe value that is a path (a string)', 'an empty probe value', 'a probe value with both file and dir', 'a probe dir that is not a boolean',
-            'a probe min without dir', 'a probe min of 33', 'a probe file with a min', 'probe on a device scenario', 'probe on a savereopen scenario', 'probe on a transport scenario', 'probe in a negative render case' })
+            'a probe min without dir', 'a probe min of 33', 'a probe file with a min', 'probe on a device scenario', 'probe on a savereopen scenario', 'probe on a transport scenario', 'probe in a negative render case',
+            'a class without its cid', 'a class without its name', 'a class without its vendor', 'a class ID of 31 hex digits', 'a class ID with a character that is not hex', 'a class name with a control character',
+            'a class vendor with a C1 control character', 'an empty class name', 'a class name of 121 characters', 'a resource name with a backslash', 'a resource name with a slash', 'the resource name ..',
+            'the resource name .', 'an empty resource name', 'a resource name of 121 characters', 'a resource given twice', 'nine resources', 'an empty list of resources' })
     $disagree = @(foreach ($mu in $structural) {
             $raw = ConvertFrom-HarnessJson $text
             & $mu.E $raw
             if (-not (& $agree (ConvertTo-HarnessJsonText -Value $raw) $false)) { $mu.L }
         })
-    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 77 -and $disagree.Count -eq 0)
+    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 95 -and $disagree.Count -eq 0)
     $cases
 }
 
@@ -1637,7 +1673,8 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
     $fixtures = Join-Path $RepoRoot 'tests/fixtures/plugins'
-    $gain = Read-HarnessModuleInfo (Join-Path $fixtures 'Fixture Gain.vst3')
+    $gainClasses = Read-HarnessModuleInfo (Join-Path $fixtures 'Fixture Gain.vst3')
+    $gain = $gainClasses[0]
     $js = Get-HarnessJsfxInfo 'harness-pdc-delay'
     & $add 'JSFX: the shipped PDC delay is shown as JS: <desc>, added as JS:reaper-harness/<file>, hashed' $false (
         $js.Name -ceq 'JS: reaper-harness PDC delay' -and $js.AddName -ceq 'JS:reaper-harness/harness-pdc-delay.jsfx' -and $js.Ident -ceq 'reaper-harness/harness-pdc-delay.jsfx' -and $js.Sha256 -cmatch '^[0-9a-f]{64}$')
@@ -1646,14 +1683,15 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'JSFX: the delay reports itself as PDC on both channels only while "Report delay as PDC" is on' $false (
         $jsText -match '(?m)^slider1:0<0,8192,1>Delay \(samples\)$' -and $jsText -match '(?m)^slider2:1<0,1,1\{Off,On\}>Report delay as PDC$' -and $jsText -match 'pdc_delay = slider2 >= 0\.5 \? delay : 0;' -and
         $jsText -match 'pdc_bot_ch = 0;' -and $jsText -match 'pdc_top_ch = 2;')
-    & $add 'moduleinfo: the Audio Module Class gives name, vendor and class ID (JSON with trailing commas, as the SDK writes it)' $false ($gain.Name -ceq 'Fixture Gain' -and $gain.Vendor -ceq 'Fixture Audio' -and $gain.Cid -ceq '5A1B2C3D4E5F60718293A4B5C6D7E8F9')
+    & $add 'moduleinfo: the Audio Module Class gives name, vendor and class ID (JSON with trailing commas, as the SDK writes it)' $false ($gainClasses.Count -eq 1 -and $gain.Name -ceq 'Fixture Gain' -and $gain.Vendor -ceq 'Fixture Audio' -and $gain.Cid -ceq '5A1B2C3D4E5F60718293A4B5C6D7E8F9')
     & $add 'REAPER name: "VST3: <Name> (<Vendor>)"' $false ((Get-HarnessReaperName $gain) -ceq 'VST3: Fixture Gain (Fixture Audio)')
     $plugins = Join-Path $Tmp 'pre-plugins'
     Copy-Item -LiteralPath $fixtures -Destination $plugins -Recurse
     $mi = Join-Path $plugins 'Fixture Bus.vst3\Contents\Resources\moduleinfo.json'
     $miText = [IO.File]::ReadAllText($mi)
     [IO.File]::WriteAllText($mi, $miText.Replace('"Category": "Audio Module Class"', '"Category": "Something Else"'))
-    & $add 'moduleinfo: without exactly one Audio Module Class it is an error' $true ($(try { $null = Read-HarnessModuleInfo (Split-Path (Split-Path (Split-Path $mi))); $false } catch { $_.Exception.Message -like 'PLUGIN:*exactly one Audio Module Class*' }))
+    $noAudio = Read-HarnessModuleInfo (Split-Path (Split-Path (Split-Path $mi)))
+    & $add 'moduleinfo: a file without an Audio Module Class reads as no class (an empty list, not $null: it is there)' $true ($null -ne $noAudio -and $noAudio.Count -eq 0)
     [IO.File]::WriteAllText($mi, $miText)
     # Preflight
     $configFile = Join-Path $RepoRoot 'tests/fixtures/config.json'
@@ -1690,6 +1728,126 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $extPre = @([pscustomobject]@{ Extension = 'demo'; Run = { param($c) 'not today' } }, [pscustomobject]@{ Extension = 'boom'; Run = { throw 'kaput' } })
     $r = (& $pre $pwshExe $plugins @() $extPre).Reasons
     & $add 'preflight: extension checks add reasons with their name; one that throws is a reason too' $true (@($r -match '^extension demo: not today$').Count -eq 1 -and @($r -match '^extension boom: the preflight check threw: kaput$').Count -eq 1)
+    # ---- classes: moduleinfo.json with one class, several or none, or no moduleinfo.json; a single .vst3 file ----
+    $clsDir = Join-Path $Tmp 'class-plugins'
+    $null = New-Item -ItemType Directory -Path $clsDir
+    $cidOne = '0123456789ABCDEF0123456789ABCDEF'; $cidTwo = 'FEDCBA9876543210FEDCBA9876543210'
+    $mkClassBundle = {
+        param([string]$BundleName, [System.Collections.Specialized.OrderedDictionary]$ClassList = $null)
+        $binDir = Join-Path $clsDir "$BundleName\Contents\x86_64-win"
+        $null = New-Item -ItemType Directory -Force -Path $binDir
+        [IO.File]::WriteAllText((Join-Path $binDir $BundleName), "binary of $BundleName")
+        if ($null -ne $ClassList) {
+            $resDir = Join-Path $clsDir "$BundleName\Contents\Resources"
+            $null = New-Item -ItemType Directory -Force -Path $resDir
+            $classEntries = @([ordered]@{ CID = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'; Category = 'Component Controller Class'; Name = 'Editor' }) +
+                @(foreach ($kv in $ClassList.GetEnumerator()) { [ordered]@{ CID = $kv.Value; Category = 'Audio Module Class'; Name = $kv.Key; Vendor = 'Fixture Audio' } })
+            [IO.File]::WriteAllText((Join-Path $resDir 'moduleinfo.json'), (ConvertTo-HarnessJsonText -Value ([ordered]@{ Name = $BundleName; Version = '2.0.1'; 'Factory Info' = [ordered]@{ Vendor = 'Fixture Audio' }; Classes = $classEntries }) -Indent 2))
+        }
+    }
+    & $mkClassBundle 'One.vst3' ([ordered]@{ One = $cidOne })
+    & $mkClassBundle 'Two.vst3' ([ordered]@{ 'Two A' = $cidOne; 'Two B' = $cidTwo })
+    & $mkClassBundle 'None.vst3' ([ordered]@{})
+    & $mkClassBundle 'Bare.vst3'
+    $singleFile = Join-Path $clsDir 'Single (x64).vst3'
+    [IO.File]::WriteAllText($singleFile, 'binary of a single file')
+    $classOf = { param([string]$ClassName, [string]$ClassVendor = 'Fixture Audio', [string]$ClassId = $cidOne) [pscustomobject]@{ Name = $ClassName; Vendor = $ClassVendor; Cid = $ClassId } }
+    $pluginOf = { param([string]$Bundle, $ClassGiven = $null, [string[]]$ResourceNames = @()) [pscustomobject]@{ Id = 'p'; Kind = 'vst3'; Bundle = $Bundle; Class = $ClassGiven; Resources = $ResourceNames } }
+    $entryOf = { param([string]$Bundle, $ClassGiven = $null) Get-HarnessPluginEntry $clsDir (& $pluginOf $Bundle $ClassGiven) }
+    $preOf = {
+        param($PluginRow, [switch]$AnyClass)
+        $got = try { Get-HarnessPreflight -ReaperExe $pwshExe -PluginDir $clsDir -Config ([pscustomobject]@{ Plugins = [ordered]@{ p = $PluginRow } }) -AnyClass:$AnyClass }
+        catch { [pscustomobject]@{ Reasons = @("the preflight threw: $($_.Exception.Message)"); Plugins = [ordered]@{} } }
+        [pscustomobject]@{ Why = @($got.Reasons | Where-Object { $_ -notmatch 'a reaper.exe not started by this tool' }); Plugins = $got.Plugins }
+    }
+    $twoRead = Read-HarnessModuleInfo (Join-Path $clsDir 'Two.vst3')
+    $noneRead = Read-HarnessModuleInfo (Join-Path $clsDir 'None.vst3')
+    & $add 'moduleinfo: every Audio Module Class is read in order, other categories left out; without moduleinfo.json there is no list at all ($null)' $false (
+        $twoRead.Count -eq 2 -and $twoRead[0].Name -ceq 'Two A' -and $twoRead[1].Cid -ceq $cidTwo -and $twoRead[1].Version -ceq '2.0.1' -and $twoRead[0].From -ceq 'moduleinfo' -and
+        $null -ne $noneRead -and $noneRead.Count -eq 0 -and $null -eq (Read-HarnessModuleInfo (Join-Path $clsDir 'Bare.vst3')))
+    $single = & $entryOf 'Single (x64).vst3' (& $classOf 'Single')
+    $singlePre = & $preOf (& $pluginOf 'Single (x64).vst3' (& $classOf 'Single'))
+    & $add "class: a single .vst3 file with a configured class is accepted: layout file, the file is its binary, the class from the configuration, no version ($($singlePre.Why -join '; '))" $false (
+        $single.Why -eq '' -and $single.Layout -ceq 'file' -and $single.Binary -ceq $singleFile -and $single.Info.From -ceq 'config' -and $null -eq $single.Info.Version -and $single.Info.Cid -ceq $cidOne -and
+        $single.Info.Name -ceq 'Single' -and $singlePre.Why.Count -eq 0 -and $singlePre.Plugins['p'].Sha256 -ceq (Get-HarnessSha256 $singleFile) -and $singlePre.Plugins['p'].Info.From -ceq 'config')
+    & $add 'class: a single .vst3 file without a configured class is a reason before REAPER starts, pointing at run.ps1 -List classes' $true (
+        ((& $preOf (& $pluginOf 'Single (x64).vst3')).Why -join '|') -ceq 'plugin p: Single (x64).vst3 has no Contents\Resources\moduleinfo.json, so its class must be configured (run.ps1 -List classes lists the classes REAPER shows)')
+    $bare = & $entryOf 'Bare.vst3' (& $classOf 'Bare')
+    & $add 'class: a bundle without moduleinfo.json is accepted with a configured class: layout bundle, its binary inside it' $false (
+        $bare.Why -eq '' -and $bare.Layout -ceq 'bundle' -and $bare.Binary -ceq (Join-Path $clsDir 'Bare.vst3\Contents\x86_64-win\Bare.vst3') -and $bare.Info.From -ceq 'config' -and (& $preOf (& $pluginOf 'Bare.vst3' (& $classOf 'Bare'))).Why.Count -eq 0)
+    $bareNo = & $entryOf 'Bare.vst3'
+    & $add 'class: a bundle without moduleinfo.json and without a configured class is refused, pointing at run.ps1 -List classes' $true (
+        $bareNo.NoClass -and $bareNo.Why -clike 'Bare.vst3 has no Contents\Resources\moduleinfo.json, so its class must be configured (run.ps1 -List classes*' -and @((& $preOf (& $pluginOf 'Bare.vst3')).Why -clike 'plugin p: Bare.vst3 has no*').Count -eq 1)
+    $anyBare = & $preOf (& $pluginOf 'Bare.vst3') -AnyClass
+    & $add "class: for run.ps1 -List classes (AnyClass) a plugin refused only for want of a class is checked with no class; any other reason stays one ($($anyBare.Why -join '; '))" $true (
+        $anyBare.Why.Count -eq 0 -and $anyBare.Plugins.Contains('p') -and $null -eq $anyBare.Plugins['p'].Info -and $anyBare.Plugins['p'].Sha256 -cmatch '^[0-9a-f]{64}$' -and
+        @((& $preOf (& $pluginOf 'Gone.vst3') -AnyClass).Why -clike '*bundle Gone.vst3 not found*').Count -eq 1 -and @((& $preOf (& $pluginOf 'One.vst3' (& $classOf 'Other')) -AnyClass).Why -clike '*differs*').Count -eq 1 -and
+        $(try { $null -eq (& $preOf (& $pluginOf 'Two.vst3') -AnyClass).Plugins['p'].Info -and (& $preOf (& $pluginOf 'Two.vst3') -AnyClass).Plugins.Contains('p') } catch { $false }))
+    $oneOnly = & $entryOf 'One.vst3'
+    $oneSame = & $entryOf 'One.vst3' (& $classOf 'One')
+    & $add 'class: moduleinfo.json with one class needs no configured class; a configured class equal to it is accepted; either way the class is from moduleinfo.json' $false (
+        $oneOnly.Why -eq '' -and $oneOnly.Info.Name -ceq 'One' -and $oneOnly.Info.From -ceq 'moduleinfo' -and $oneOnly.Info.Version -ceq '2.0.1' -and $oneSame.Why -eq '' -and $oneSame.Info.From -ceq 'moduleinfo' -and $oneSame.Info.Cid -ceq $cidOne)
+    & $add 'class: a configured class.name that differs from moduleinfo.json (case too) is refused, naming the field' $true ((& $entryOf 'One.vst3' (& $classOf 'one')).Why -ceq "One.vst3 class.name 'one' differs from moduleinfo.json's 'One' (it lists $cidOne)")
+    & $add 'class: a configured class.vendor that differs from moduleinfo.json is refused, naming the field' $true ((& $entryOf 'One.vst3' (& $classOf 'One' 'Other Audio')).Why -ceq "One.vst3 class.vendor 'Other Audio' differs from moduleinfo.json's 'Fixture Audio' (it lists $cidOne)")
+    & $add 'class: a configured class.cid that moduleinfo.json does not have is refused, naming the field and the cids it has' $true ((& $entryOf 'One.vst3' (& $classOf 'One' 'Fixture Audio' $cidTwo)).Why -ceq "One.vst3 class.cid $cidTwo is not an Audio Module Class of moduleinfo.json (it lists $cidOne)")
+    $twoB = & $entryOf 'Two.vst3' (& $classOf 'Two B' 'Fixture Audio' $cidTwo)
+    & $add 'class: with several Audio Module Classes the configured cid selects one' $false ($twoB.Why -eq '' -and $twoB.Info.Name -ceq 'Two B' -and $twoB.Info.Cid -ceq $cidTwo -and $twoB.Info.From -ceq 'moduleinfo')
+    $twoNo = & $entryOf 'Two.vst3'
+    & $add 'class: with several Audio Module Classes and no configured class it is refused, listing the cids' $true ($twoNo.NoClass -and $twoNo.Why -ceq "Two.vst3 moduleinfo.json lists 2 Audio Module Classes ($cidOne, $cidTwo): configure the class to test")
+    & $add 'class: with several Audio Module Classes an unknown cid is refused, listing the cids' $true ((& $entryOf 'Two.vst3' (& $classOf 'Two C' 'Fixture Audio' 'ABABABABABABABABABABABABABABABAB')).Why -ceq "Two.vst3 class.cid ABABABABABABABABABABABABABABABAB is not an Audio Module Class of moduleinfo.json (it lists $cidOne, $cidTwo)")
+    & $add 'class: a moduleinfo.json without an Audio Module Class needs a configured class, and has none to match' $true (
+        (& $entryOf 'None.vst3').Why -ceq 'None.vst3 moduleinfo.json lists 0 Audio Module Classes (none): configure the class to test' -and (& $entryOf 'None.vst3' (& $classOf 'None')).Why -clike '*is not an Audio Module Class of moduleinfo.json (it lists none)')
+    # Links: the entry itself, anything in it, and a resource
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Linked.vst3') -Target (Join-Path $clsDir 'One.vst3')
+    & $mkClassBundle 'Holds.vst3'
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Holds.vst3\Contents\Resources') -Target (Join-Path $clsDir 'One.vst3\Contents\Resources')
+    & $add 'link: a bundle that is a junction is refused, as any input' $true ((& $entryOf 'Linked.vst3').Why -ceq 'Linked.vst3 is or holds a link or junction (Linked.vst3); copy the files themselves')
+    & $add 'link: a bundle that holds a junction is refused, naming it' $true ((& $entryOf 'Holds.vst3' (& $classOf 'Holds')).Why -ceq 'Holds.vst3 is or holds a link or junction (Holds.vst3/Contents/Resources); copy the files themselves')
+    $symMade = try { $null = New-Item -ItemType SymbolicLink -Path (Join-Path $clsDir 'Sym.vst3') -Target $singleFile -ErrorAction Stop; $true } catch { $false }
+    $noSym = $symMade ? '' : ' (symbolic links cannot be made in this session; not run for real)'
+    & $add "link: a single .vst3 file that is a symbolic link is refused$noSym" $true ((-not $symMade) -or (& $entryOf 'Sym.vst3' (& $classOf 'Sym')).Why -ceq 'Sym.vst3 is or holds a link or junction (Sym.vst3); copy the files themselves')
+    # Resources: what may go beside the private copies
+    $skin = Join-Path $clsDir 'skin'
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $skin 'a')
+    [IO.File]::WriteAllText((Join-Path $skin 'B.txt'), 'b'); [IO.File]::WriteAllText((Join-Path $skin 'a\c.txt'), 'c')
+    [IO.File]::WriteAllText((Join-Path $clsDir 'presets.txt'), 'presets')
+    $resCheck = { param([string]$ResName) (Get-HarnessResourceCheck (Join-Path $clsDir $ResName)).Why }
+    & $add 'resource: a directory or a file that is there and holds no plugin is fine' $false ((& $resCheck 'skin') -eq '' -and (& $resCheck 'presets.txt') -eq '')
+    & $add 'resource: one that is not in the plugin directory is refused' $true ((& $resCheck 'nope') -ceq 'resource nope not found in the plugin directory')
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-link') -Target $skin
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-inner')
+    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-inner\to') -Target $skin
+    & $add 'resource: one that is or holds a junction is refused, naming it' $true ((& $resCheck 'skin-link') -ceq 'resource skin-link is or holds a link or junction (skin-link)' -and (& $resCheck 'skin-inner') -ceq 'resource skin-inner is or holds a link or junction (skin-inner/to)')
+    $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-dll\lib'), (Join-Path $clsDir 'skin-vst3\Inner.VST3'), (Join-Path $clsDir 'skin-clap')
+    [IO.File]::WriteAllText((Join-Path $clsDir 'skin-dll\lib\Helper.DLL'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'skin-clap\tool.clap'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'tool.clap'), 'x')
+    & $add 'resource: one that holds a *.dll, *.vst3 or *.clap (any case), or is one, is refused: REAPER would load it from the private plugins directory' $true (
+        (& $resCheck 'skin-dll') -ceq 'resource skin-dll holds skin-dll/lib/Helper.DLL, which REAPER would load as a plugin from the private plugins directory' -and
+        (& $resCheck 'skin-vst3') -clike 'resource skin-vst3 holds skin-vst3/Inner.VST3, which REAPER would load*' -and (& $resCheck 'skin-clap') -clike '*holds skin-clap/tool.clap, which*' -and (& $resCheck 'tool.clap') -clike '*holds tool.clap, which*')
+    $many = Join-Path $clsDir 'many'
+    $null = New-Item -ItemType Directory -Force -Path $many
+    for ($i = 1; $i -le 2000; $i++) { [IO.File]::WriteAllBytes((Join-Path $many "f$i.txt"), [byte[]]@()) }
+    $manyOk = & $resCheck 'many'
+    [IO.File]::WriteAllBytes((Join-Path $many 'f2001.txt'), [byte[]]@())
+    & $add "resource: 2000 files are fine, 2001 are refused ($manyOk)" $true ($manyOk -eq '' -and (& $resCheck 'many') -ceq 'resource many holds more than 2000 files')
+    $bigDir = Join-Path $clsDir 'big'
+    $null = New-Item -ItemType Directory -Force -Path $bigDir
+    $sized = { param([string]$SizedLeaf, [long]$Length) $fs = [IO.File]::Create((Join-Path $bigDir $SizedLeaf)); try { $fs.SetLength($Length) } finally { $fs.Dispose() } }
+    & $sized 'a.bin' (128MB); & $sized 'b.bin' (128MB)
+    $bigOk = & $resCheck 'big'
+    & $sized 'c.bin' 1
+    & $add "resource: 256 MiB in all are fine, one byte more is refused ($bigOk)" $true ($bigOk -eq '' -and (& $resCheck 'big') -ceq 'resource big holds more than 256 MiB')
+    Remove-Item -LiteralPath $bigDir -Recurse -Force
+    & $add 'resource: in the preflight a resource that cannot go beside the plugin is a reason naming the plugin, each one' $true (
+        ((& $preOf (& $pluginOf 'One.vst3' $null @('nope', 'skin', 'skin-dll'))).Why -join '|') -ceq 'plugin p: resource nope not found in the plugin directory|plugin p: resource skin-dll holds skin-dll/lib/Helper.DLL, which REAPER would load as a plugin from the private plugins directory')
+    # The evidence of a resource: its files in ordinal order with '/', each with its own sha256
+    $skinScan = Get-HarnessTreeScan $skin
+    $hexOf = { param([byte[]]$Data) [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Data)).ToLowerInvariant() }
+    $utf = [Text.UTF8Encoding]::new($false)
+    $wantSkin = & $hexOf $utf.GetBytes("B.txt`t$(& $hexOf $utf.GetBytes('b'))`na/c.txt`t$(& $hexOf $utf.GetBytes('c'))`n")
+    $wantFile = & $hexOf $utf.GetBytes("presets.txt`t$(& $hexOf $utf.GetBytes('presets'))`n")
+    & $add "resource hash: SHA-256 of the lines <path>\t<sha256> in ordinal order, '/' between directories; a single file is one line with its name ($(@($skinScan.Files.get_Keys()) -join ','))" $false (
+        (@($skinScan.Files.get_Keys()) -join ',') -ceq 'B.txt,a/c.txt' -and $skinScan.Bytes -eq 2 -and (Get-HarnessResourceHash $skinScan) -ceq $wantSkin -and
+        (Get-HarnessResourceHash (Get-HarnessTreeScan (Join-Path $clsDir 'presets.txt'))) -ceq $wantFile)
     # Scan shield, pure part
     & $add 'shield: the cache key keeps letters, digits and dots, everything else becomes _; non-ASCII has no known key' $false ((Get-HarnessCacheKey 'My Plug-in (x64).vst3') -ceq 'My_Plug_in__x64_.vst3' -and $null -eq (Get-HarnessCacheKey 'Plüg.vst3'))
     & $add 'shield: the stamp is the FILETIME as 16 hex digits, little-endian' $false ((ConvertTo-HarnessCacheStamp ([DateTime]::FromFileTimeUtc(0x0102030405060708))) -ceq '0807060504030201')
@@ -1802,6 +1960,16 @@ end
         -not $outsideOne.Blocks.ContainsKey('gain|g') -and $outsideOne.Blocks.ContainsKey('bus|'))
     & $add 'learn report: fx_ident naming a binary outside the private directory is foreign (the private copy is not what was tested)' $true (@((& $mut { param($r) $r.fx1_ident = 'S:\VST3\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3<1{5A1B2C3D4E5F60718293A4B5C6D7E8F9' }).Foreign).Count -eq 1)
     & $add 'learn report: a class ID in fx_ident other than the one in moduleinfo.json is a failure' $true (@((& $mut { param($r) $r.fx2_ident = "$($installed.bus.Binary)<1{FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" }).Fail -match 'class ID in fx_ident').Count -eq 1)
+    # The class from the configuration (a plugin without moduleinfo.json): the messages say where the class came from
+    $cfgInstalled = @{ bus = $installed.bus; gain = [pscustomobject]@{ Binary = $installed.gain.Binary; Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Version = $null; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; From = 'config' } } }
+    $cfgCheck = { param($rep, $saved) (Test-HarnessLearnReport -Variants $vs -Installed $cfgInstalled -Report $rep -Saved $saved -SameFile $same).Fail }
+    $cfgRep = & $report; $cfgRep.fx1_ident = "$($installed.gain.Binary)<1{FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF"
+    $miRep = & $report; $miRep.fx1_ident = $cfgRep.fx1_ident
+    & $add 'learn report: with a configured class the class ID checks say "the configured class says", with moduleinfo.json "moduleinfo.json says"' $true (
+        @(& $cfgCheck $cfgRep (& $savedOf)) -join '|' -cmatch '^gain \(variant 1\) class ID in fx_ident is F{32}, the configured class says 5A1B2C3D4E5F60718293A4B5C6D7E8F9$' -and
+        @(& $cfgCheck (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')) -join '|' -cmatch 'saved block has class ID A{32}, the configured class says 5A1B' -and
+        @((& $check $miRep (& $savedOf)).Fail) -join '|' -cmatch 'class ID in fx_ident is F{32}, moduleinfo\.json says 5A1B' -and @((& $check (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).Fail) -join '|' -cmatch 'moduleinfo\.json says 5A1B')
+    & $add 'learn report: a configured class is learned like any: no failure when REAPER shows it as configured' $false (@(& $cfgCheck (& $report) (& $savedOf)).Count -eq 0)
     & $add 'learn report: a parameter that reads back differently is a failure' $true (@((& $mut { param($r) $r.fx1_p1 = '0.25' }).Fail -match "parameter 'Gain'").Count -eq 1)
     & $add 'learn report: a saved block with another class ID is a failure' $true (@((& $check (& $report) (& $savedOf 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA')).Fail -match 'saved block has class ID').Count -eq 1)
     & $add 'learn report: two blocks on a learn track is a failure (which one would be the plugin?)' $true (@((& $check (& $report) (& $savedOf '5A1B2C3D4E5F60718293A4B5C6D7E8F9' 2)).Fail -match 'has 2 plugin blocks').Count -eq 1)
@@ -2187,7 +2355,20 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
     foreach ($o in 'ListPlugin', 'ListParam', 'ListParamFile', 'ListValues') {
         & $add "list request: -$o without -List is a usage error" $true (Test-Usage { & $req @{ $o = 'x' } } "USAGE: -$o needs -List params*")
     }
-    & $add 'list request: -List with anything but params is a usage error, saying so' $true (Test-Usage { & $req @{ List = 'classes' } } 'USAGE: -List: only "params" can be listed')
+    & $add 'list request: -List with anything but params or classes (case counts) is a usage error, saying so' $true (
+        (Test-Usage { & $req @{ List = 'foo' } } 'USAGE: -List: only "params" or "classes" can be listed') -and (Test-Usage { & $req @{ List = 'Classes' } } 'USAGE: -List: only "params" or "classes" can be listed'))
+    $clsAll = & $req @{ List = 'classes' }
+    $clsTwo = & $req @{ List = 'classes'; ListPlugin = 'gain,bus' }
+    & $add 'list request: -List classes lists every plugin, or those of -ListPlugin, with no sweep; -ListPlugin without -List says both kinds' $false (
+        $clsAll.Kind -ceq 'classes' -and $null -eq $clsAll.Plugins -and $null -eq $clsAll.Params -and $null -eq $clsAll['Values'] -and ($clsTwo.Plugins -join ',') -ceq 'gain,bus' -and $clsTwo.Kind -ceq 'classes' -and
+        (Test-Usage { & $req @{ ListPlugin = 'gain' } } 'USAGE: -ListPlugin needs -List params or -List classes'))
+    foreach ($o in 'ListParam', 'ListParamFile', 'ListValues') {
+        & $add "list request: -$o does not go with -List classes (a usage error)" $true (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain'; $o = 'x' } } "USAGE: -$o does not go with -List classes: it is for a parameter sweep")
+    }
+    & $add 'list request: -Only, -NoNegative and -Repeat do not go with -List classes either; nor an empty or repeated plugin id' $true (
+        (Test-Usage { & $req @{ List = 'classes'; Only = 'x' } } 'USAGE: -Only does not go with -List*') -and (Test-Usage { & $req @{ List = 'classes'; Repeat = 1 } } 'USAGE: -Repeat does not go with -List*') -and
+        (Test-Usage { & $req @{ List = 'classes'; NoNegative = $true } } 'USAGE: -NoNegative does not go with -List*') -and (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain,,bus' } } '*an empty plugin id*') -and
+        (Test-Usage { & $req @{ List = 'classes'; ListPlugin = 'gain,gain' } } "*plugin 'gain' is given twice*"))
     foreach ($o in @(@{ Only = 'x' }, @{ NoNegative = $true }, @{ Repeat = 1 })) {
         $name = @($o.get_Keys())[0]
         & $add "list request: -List with -$name (given at all, -Repeat 1 too) is a usage error" $true (Test-Usage { & $req (@{ List = 'params' } + $o) } "USAGE: -$name does not go with -List*")
@@ -2390,6 +2571,99 @@ function Get-ListingCases([string]$Tmp, [string]$RepoRoot) {
         $maskedRow.Listing['plugins'][0]['params'][0]['name'] -ceq 'Out <path>' -and (ConvertTo-HarnessJsonText -Value $maskedRow.Listing) -cnotmatch 'mixes|//server')
     $nothing = Get-HarnessParamListing -Ctx @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ x = $null } }; Installed = @{}; Jsfx = @{}; Listing = @{}; Blocks = @{}; LearnReads = @{} } -Request $request
     & $add 'listing row: nothing to list is INCOMPLETE, never PASS' $true ($nothing.Status -ceq 'INCOMPLETE' -and $nothing.Detail -ceq 'no plugin to list' -and $nothing.Listing['plugins'].Count -eq 0)
+    # A class from the configuration in a parameter listing
+    $cfgVst = [pscustomobject]@{ Id = 'gain'; Bundle = 'Fixture Gain.vst3'; Binary = $bin; Sha256 = ('ab' * 32); Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid; Version = $null; From = 'config' } }
+    $cfgCtx = & $ctxOf @{ 'gain|' = $ok; 'delay|' = $jsOk }
+    $cfgCtx.Installed = @{ gain = $cfgVst }
+    $cfgListed = Get-HarnessParamListing -Ctx $cfgCtx -Request $request
+    & $add 'listing row: a class from the configuration (no moduleinfo.json) is classFrom config, with no version' $true (
+        $cfgListed.Listing['plugins'][0]['classFrom'] -ceq 'config' -and $null -eq $cfgListed.Listing['plugins'][0]['version'] -and $cfgListed.Listing['plugins'][0]['class']['cid'] -ceq $cid)
+
+    # ---- the class listing (run.ps1 -List classes): what the driver's classes step reported ----
+    $privBin = 'P:\cfg\plugins\Fixture Gain.vst3\Contents\x86_64-win\Fixture Gain.vst3'
+    $fileBin = 'P:\cfg\plugins\Comp (x64).vst3'
+    $compCid = '3E7A1C5B9D2F4860A1B3C5D7E9F10243'
+    $clsInstalled = @{
+        gain = [pscustomobject]@{ Id = 'gain'; Bundle = 'Fixture Gain.vst3'; Layout = 'bundle'; Binary = $privBin; BinaryLeaf = 'Fixture Gain.vst3'; Sha256 = ('ab' * 32); Info = [pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = $cid; Version = '1.0.0'; From = 'moduleinfo' } }
+        comp = [pscustomobject]@{ Id = 'comp'; Bundle = 'Comp (x64).vst3'; Layout = 'file'; Binary = $fileBin; BinaryLeaf = 'Comp (x64).vst3'; Sha256 = ('cd' * 32); Info = $null }
+    }
+    $sameText = { param($a, $b) [string]::Equals($a, $b, [StringComparison]::OrdinalIgnoreCase) }
+    $clsReport = {
+        @{
+            classes = '3'
+            c1_name = 'VST3: Fixture Gain (Fixture Audio)'; c1_ident = $privBin; c1_idx = '0'; c1_fxname = 'VST3: Fixture Gain (Fixture Audio)'; c1_fxident = "$privBin<1234567890{$cid"; c1_nparams = '3'
+            c2_name = 'VST3: Stale One (Old Vendor)'; c2_ident = 'P:\cfg\plugins\Stale One.vst3'; c2_idx = '0'; c2_fxname = 'VST3: Stale One (Old Vendor)'; c2_fxident = 'P:\cfg\plugins\Stale One.vst3<1{0123456789ABCDEF0123456789ABCDEF'; c2_nparams = '2'
+            c3_name = 'VST3: Comp (Wide) (Other Audio)'; c3_ident = $fileBin.ToLowerInvariant(); c3_idx = '0'; c3_fxname = 'VST3: Comp (Wide) (Other Audio)'; c3_fxident = "$fileBin<1357924680{$compCid"; c3_nparams = '21'
+        }
+    }
+    $clsCtx = @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ gain = $null; comp = $null; delay = $null } }; Installed = $clsInstalled }
+    $seenBoth = @{ 'Fixture Gain.vst3' = @($privBin); 'Comp (x64).vst3' = @($fileBin) }
+    $readCls = { param([scriptblock]$Edit = { param($r) }) $rep = & $clsReport; & $Edit $rep; Read-HarnessClassListing -Report $rep -Installed $clsInstalled -SameFile $sameText }
+    $listCls = { param($Reported, [hashtable]$SeenModules = $seenBoth, [string]$NotReadWhy = '', [string]$LaunchWhy = '') Get-HarnessClassListing -Ctx $clsCtx -FromDriver $Reported -Seen $SeenModules -NotRead $NotReadWhy -LaunchWhy $LaunchWhy -SameFile $sameText }
+    $clsOk = & $listCls (& $readCls)
+    $clsOf = { param($ListedRes, [string]$PluginId) @($ListedRes.Listing['plugins'] | Where-Object { $_['id'] -ceq $PluginId })[0] }
+    $holds = { param([scriptblock]$Condition) try { [bool](& $Condition) } catch { $false } }
+    $clsJson = ConvertTo-HarnessJsonText -Value $clsOk.Listing
+    & $add "class listing: each private entry is matched to its plugin by its file; selected marks the class the configuration uses (null when it names none); an entry of no configured plugin is dropped ($($clsOk.Detail))" $true (& $holds {
+        $clsOk.Status -ceq 'PASS' -and $clsOk.Listing['kind'] -ceq 'classes' -and (@($clsOk.Listing['plugins'] | ForEach-Object { "$($_['id'])/$($_['layout'])/$($_['status'])" }) -join ',') -ceq 'gain/bundle/PASS,comp/file/PASS' -and
+        (& $clsOf $clsOk 'gain')['classes'].Count -eq 1 -and (& $clsOf $clsOk 'gain')['classes'][0]['selected'] -eq $true -and (& $clsOf $clsOk 'gain')['classes'][0]['cid'] -ceq $cid -and
+        (& $clsOf $clsOk 'gain')['classes'][0]['params'] -eq 3 -and (& $clsOf $clsOk 'gain')['sha256'] -ceq 'abababababab' -and (& $clsOf $clsOk 'gain')['bundle'] -ceq 'Fixture Gain.vst3' -and
+        $null -eq (& $clsOf $clsOk 'comp')['classes'][0]['selected'] -and $clsJson -cnotmatch 'Stale|Old Vendor' -and $clsOk.Detail -ceq '2 plugins listed, 2 classes' -and $clsOk.Facts.classes -eq 2 })
+    $compClass = try { (& $clsOf $clsOk 'comp')['classes'][0] } catch { @{} }
+    & $add "class listing: the name REAPER shows is split at its last ' (' into name and vendor ($($compClass['name']) / $($compClass['vendor']))" $false (
+        $compClass['reaperName'] -ceq 'VST3: Comp (Wide) (Other Audio)' -and $compClass['name'] -ceq 'Comp (Wide)' -and $compClass['vendor'] -ceq 'Other Audio' -and $compClass['cid'] -ceq $compCid -and $compClass['params'] -eq 21)
+    & $add "class listing: a line per class to copy into the configuration ($($clsOk.Lines -join ' | '))" $false (
+        ($clsOk.Lines -join '|') -ceq ('gain: "class": {"name":"Fixture Gain","vendor":"Fixture Audio","cid":"' + $cid + '"}, 3 parameters, the class this configuration uses|comp: "class": {"name":"Comp (Wide)","vendor":"Other Audio","cid":"' + $compCid + '"}, 21 parameters'))
+    $synth = & $listCls (& $readCls { param($r) $r.c3_name = 'VST3i: Comp Synth (Other Audio)'; $r.c3_fxname = $r.c3_name })
+    $synthClass = try { (& $clsOf $synth 'comp')['classes'][0] } catch { @{} }
+    & $add "class listing: under another prefix (VST3i: for an instrument) name and vendor are null and the line says it cannot be configured ($(try { $synth.Lines[1] } catch { 'none' }))" $true (& $holds {
+        $synthClass.Count -and $null -eq $synthClass['name'] -and $null -eq $synthClass['vendor'] -and $synthClass['reaperName'] -ceq 'VST3i: Comp Synth (Other Audio)' -and
+        $synth.Lines[1] -ceq "comp: REAPER shows it as 'VST3i: Comp Synth (Other Audio)', which is not a VST3 effect: it cannot be configured (21 parameters)" })
+    $unlisted = & $listCls (& $readCls { param($r) $r.classes = '2' })
+    & $add 'class listing: a configured plugin REAPER did not list is INCOMPLETE, saying so (REAPER may leave a plugin out)' $true (& $holds {
+        $unlisted.Status -ceq 'INCOMPLETE' -and (& $clsOf $unlisted 'comp')['status'] -ceq 'INCOMPLETE' -and (& $clsOf $unlisted 'comp')['why'] -ceq 'REAPER listed no class of it' -and
+        (& $clsOf $unlisted 'gain')['status'] -ceq 'PASS' -and $unlisted.Detail -ceq 'comp: REAPER listed no class of it' })
+    $classWhy = { param([scriptblock]$Edit) $res = & $listCls (& $readCls $Edit); "$($res.Status)/$((& $clsOf $res 'comp')['classes'].Count)/$((& $clsOf $res 'comp')['why'])" }
+    & $add 'class listing: a class whose fx_ident names another file than the private copy is not listed: INCOMPLETE, saying why' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_fxident = "S:\VST3\Comp (x64).vst3<1357924680{$compCid" }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' was added from another file than the private copy (fx_ident)" -and
+        (& $classWhy { param($r) $r.c3_fxident = 'x.dll' }) -clike 'INCOMPLETE/0/*added from another file*' })
+    & $add 'class listing: a class that could not be added, was added as something else or has no parameter count is not listed: INCOMPLETE' $true (& $holds {
+        (& $classWhy { param($r) $r.c3_idx = '-1' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' could not be added by its name (index '-1')" -and
+        (& $classWhy { param($r) $r.c3_fxname = 'VST3: Comp (Other Audio)' }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' was added as 'VST3: Comp (Other Audio)' (another plugin matched the name)" -and
+        (& $classWhy { param($r) $r.Remove('c3_nparams') }) -ceq "INCOMPLETE/0/'VST3: Comp (Wide) (Other Audio)' has no parameter count" })
+    $foreignSeen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin); 'Comp (x64).vst3' = @('S:\VST3\Comp (x64).vst3') }
+    $unseen = & $listCls (& $readCls) @{ 'Fixture Gain.vst3' = @($privBin) }
+    & $add 'class listing: the private copy must be proven by the module list: a module of that name from elsewhere, or none seen, is INCOMPLETE' $true (& $holds {
+        (& $clsOf $foreignSeen 'comp')['why'] -ceq 'a module named Comp (x64).vst3 was loaded from outside the private plugins directory' -and $foreignSeen.Status -ceq 'INCOMPLETE' -and
+        (& $clsOf $unseen 'comp')['why'] -ceq 'the module list never showed Comp (x64).vst3 loaded, so the private copy is not proven' -and (& $clsOf $unseen 'gain')['status'] -ceq 'PASS' })
+    $capped = & $listCls (& $readCls { param($r) $r.classes_capped = '1' })
+    & $add 'class listing: more private entries than the step reads makes every plugin INCOMPLETE; so does a count that is not a whole number up to 256' $true (
+        @($capped.Listing['plugins'] | Where-Object { $_['status'] -cne 'INCOMPLETE' -or $_['why'] -cne 'not listed: more than 256 entries of REAPER''s list are in the private plugins directory' }).Count -eq 0 -and
+        (& $listCls (& $readCls { param($r) $r.classes = '257' })).Detail -clike "gain: not listed: the class count '257' is not a whole number from 0 to 256*" -and
+        (& $listCls (& $readCls { param($r) $r.Remove('classes') })).Status -ceq 'INCOMPLETE')
+    $notReadCls = & $listCls $null $seenBoth 'not listed: the round stopped'
+    $failedCls = & $listCls $null $seenBoth '' 'timed out after 30 s'
+    & $add 'class listing: before anything is read, or when the launch failed, every plugin is INCOMPLETE with no class, saying why' $true (& $holds {
+        @($notReadCls.Listing['plugins'] | Where-Object { $_['why'] -cne 'not listed: the round stopped' -or $_['classes'].Count }).Count -eq 0 -and $notReadCls.Listing['plugins'].Count -eq 2 -and
+        (& $clsOf $failedCls 'gain')['why'] -ceq 'the listing launch failed: timed out after 30 s' -and $failedCls.Status -ceq 'INCOMPLETE' })
+    $noneCls = Get-HarnessClassListing -Ctx @{ Config = [pscustomobject]@{ Plugins = [ordered]@{ delay = $null } }; Installed = @{} } -FromDriver $null
+    & $add 'class listing: nothing to list is INCOMPLETE, never PASS' $true ($noneCls.Status -ceq 'INCOMPLETE' -and $noneCls.Detail -ceq 'no plugin to list')
+    $pathCls = & $listCls (& $readCls { param($r) $r.c3_name = 'VST3: Comp D:\mixes\x (Other Audio)'; $r.c3_fxname = $r.c3_name })
+    & $add 'class listing: the listing of the result is masked: no path in a name REAPER shows reaches it' $true (& $holds {
+        (ConvertTo-HarnessJsonText -Value $pathCls.Listing) -cnotmatch 'mixes' -and (& $clsOf $pathCls 'comp')['classes'][0]['reaperName'] -clike '*<path>*' })
+    # The driver's classes step (FakeReaper stands in for it end to end; what only REAPER can run is pinned by its text)
+    $classStep = [regex]::Match([IO.File]::ReadAllText((Join-Path $RepoRoot 'lua/driver.lua')), '(?s)\nfunction steps\.classes\(\)\r?\n.*?\r?\nend\r?\n').Value
+    $filterAt = $classStep.IndexOf('if type(ident) == "string" and norm(ident):sub(1, #root) == root then')
+    & $add 'driver: the classes step keeps only entries whose file is in the private plugins directory (slashes made backslashes, case aside, the directory ending in a backslash)' $true (
+        $filterAt -gt 0 -and $classStep.Contains('local function norm(path) return (path:gsub("/", "\\")):lower() end') -and $classStep.Contains('local root = (norm(job.privateDir):gsub("\\+$", "")) .. "\\"'))
+    $putsBefore = @([regex]::Matches($classStep.Substring(0, [Math]::Max($filterAt, 0)), '\bput\(')).Count
+    & $add 'driver: the classes step writes nothing about an entry before that filter, not even a count; the count it writes is of kept entries' $true (
+        $filterAt -gt 0 -and $putsBefore -eq 0 -and $classStep -cmatch '\n    put\("classes", kept\)\r?\nend' -and @([regex]::Matches($classStep, '\bi\b')).Count -eq 4)
+    & $add 'driver: the classes step goes through EnumInstalledFX until its first value is false' $true ($classStep -cmatch 'while true do\r?\n\s+local ok, name, ident = reaper\.EnumInstalledFX\(i\)\r?\n\s+if not ok then break end\r?\n\s+i = i \+ 1')
+    & $add 'driver: the classes step reads at most job.max entries, and says so when there are more' $true (
+        $classStep -cmatch 'if kept == job\.max then\r?\n\s+put\("classes_capped", 1\)\r?\n\s+break\r?\n\s+end\r?\n\s+kept = kept \+ 1' -and $classStep.IndexOf('kept == job.max') -gt $filterAt)
+    & $add 'driver: the classes step adds each entry by its name on a track of its own, reads it, then deletes the FX and the track' $true (
+        $classStep -cmatch '(?s)InsertTrackAtIndex.*TrackFX_AddByName\(track, name, false, -1\).*put\(q \.\. "fxname", fxName\).*put\(q \.\. "fxident", named\(track, idx, "fx_ident"\)\).*put\(q \.\. "nparams", reaper\.TrackFX_GetNumParams\(track, idx\)\).*wait\(0\.5\)\r?\n\s+reaper\.TrackFX_Delete\(track, idx\)\r?\n\s+end\r?\n\s+reaper\.DeleteTrack\(track\)')
     $cases
 }
 
@@ -2858,6 +3132,9 @@ function Get-StateCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'state header: the block of the plugin described by moduleinfo matches' $false ((Test-HarnessStateHeader -State $h1 -Info $info) -eq '')
     & $add 'state header: the block of another plugin (name) does not match' $true ((Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Bus'; Vendor = 'Fixture Audio'; Cid = $cid })) -like "the block is of 'VST3: Fixture Gain (Fixture Audio)', the plugin is 'VST3: Fixture Bus (Fixture Audio)'")
     & $add 'state header: a block with another class ID does not match' $true ((Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF' })) -like '*class ID*')
+    & $add 'state header: the class ID check says where the class came from: the configured class, or moduleinfo.json' $true (
+        (Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF'; From = 'config' })) -ceq "the block has class ID $cid, the configured class says 0123456789ABCDEF0123456789ABCDEF" -and
+        (Test-HarnessStateHeader -State $h1 -Info ([pscustomobject]@{ Name = 'Fixture Gain'; Vendor = 'Fixture Audio'; Cid = '0123456789ABCDEF0123456789ABCDEF'; From = 'moduleinfo' })) -ceq "the block has class ID $cid, moduleinfo.json says 0123456789ABCDEF0123456789ABCDEF")
     $sha = Get-HarnessBlockSha @('a', 'b')
     & $add 'state hash: sha256 of the block lines; any change of a line changes it' $false ($sha -cmatch '^[0-9a-f]{64}$' -and $sha -ceq (Get-HarnessBlockSha @('a', 'b')) -and $sha -cne (Get-HarnessBlockSha @('a', 'c')))
     # The states of the fixture configuration
@@ -4552,6 +4829,15 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add "wiring: the listing and the learn launch are called only by Invoke-HarnessSuite, inside the round ($(@($listCallers | Sort-Object -Unique) -join ', '))" $false (
         (@($listCallers | Sort-Object -Unique) -join ',') -ceq 'Get-HarnessParamListing<-Suite.psm1:Invoke-HarnessSuite,Invoke-HarnessLearn<-Suite.psm1:Invoke-HarnessSuite' -and
         $snaps.Count -eq 2 -and $inRound.Count -eq 3 -and $inRound -notcontains $false)
+    $classCallers = @(& $callers @('Invoke-HarnessClassListing', 'Get-HarnessClassListing', 'Read-HarnessClassListing') | Sort-Object -Unique)
+    $classInRound = @(foreach ($n in 'Invoke-HarnessClassListing', 'Get-HarnessClassListing') { foreach ($pos in (& $at $suite $n)) { $pos -gt $snaps[0] -and $pos -lt $snaps[1] } })
+    & $add "wiring: the class listing launch is started only by Invoke-HarnessSuite, inside the round ($($classCallers -join ', '))" $false (
+        ($classCallers -join ',') -ceq 'Get-HarnessClassListing<-Learn.psm1:Invoke-HarnessClassListing,Get-HarnessClassListing<-Suite.psm1:Invoke-HarnessSuite,Invoke-HarnessClassListing<-Suite.psm1:Invoke-HarnessSuite,Read-HarnessClassListing<-Learn.psm1:Invoke-HarnessClassListing' -and
+        $classInRound.Count -eq 2 -and $classInRound -notcontains $false)
+    $suiteText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1'))
+    & $add 'wiring: only a class listing lets a plugin without a known class through the preflight and the install (AnyClass)' $true (
+        $suiteText -cmatch '\$classList = \$List -and \$List\.Kind -ceq ''classes''' -and $suiteText -cmatch 'Get-HarnessPreflight [^\r\n]*-AnyClass:\$classList\r?\n' -and
+        $suiteText -cmatch 'Install-HarnessPlugins [^\r\n]*-AnyClass:\$classList\r?\n' -and @([regex]::Matches($suiteText, '-AnyClass\b')).Count -eq 2)
     # The block hash of a kept render's manifest and of a listing is computed in one place, so the two cannot drift apart
     $shaCallers = @(& $callers @('Get-HarnessBlockTextSha') | Sort-Object -Unique)
     $ownHash = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1' | Where-Object { $_.Name -cne 'Rpp.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch 'HashData\([^\r\n]*Get-HarnessBlockText\b' } | ForEach-Object { $_.Name })
