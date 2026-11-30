@@ -11,12 +11,13 @@ configuration keys are optional and the result file only gains keys. A v0.1.0 co
 before, except for these, each with what to change: the scenario ids `learn` and `round-error` are refused (rename the
 scenario); one plugin setting asked to show two display texts is refused (ask for one of them); a plugin bundle that
 holds a link or junction is SKIPPED (copy the files themselves into the bundle); a plugin whose name REAPER shows for
-another installed effect too is not added and its learn is INCOMPLETE (remove the other effect of that name, such as
-an older build left in the private plugins directory under another name); an extension's launch does not start REAPER
-(INCOMPLETE) when an environment value it sets is not a full path inside the work directory or its name is on the deny
-list (set only such values). Three changes need nothing: no launch inherits the declared report names from your shell,
-more than 32 plugin settings are learned in several launches (`limits.learnBatchSize`), and the learn launch reads
-each latency a second after setting the parameters. The entries below give the details.
+another installed effect too is not added and its learn is INCOMPLETE (remove the other effect of that name: an older
+build left in the private plugins directory under another name, or a plugin installed on the machine that REAPER lists
+under the same name; the harness removes neither); an extension's launch does not start REAPER (INCOMPLETE) when an
+environment value it sets is not a full path inside the work directory or its name is on the deny list (set only such
+values). Three changes need nothing: no launch inherits the declared report names from your shell, more than 32 plugin
+settings are learned in several launches (`limits.learnBatchSize`), and the learn launch reads each latency a second
+after setting the parameters. The entries below give the details.
 
 - Learning, the sweeps of `-List params` and the `instances` kind add a plugin under test by name only when REAPER's
   list of installed effects does not show that name for another effect too (case aside), the rule `-List classes`
