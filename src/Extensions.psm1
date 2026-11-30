@@ -23,7 +23,7 @@ Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
 
 $script:NamePattern = '^[a-z][a-z0-9-]{0,39}$'
 $script:TakenKinds = 'render', 'device', 'savereopen', 'instances', 'transport', 'hang', 'guard'
-$script:TakenSteps = 'learn', 'device', 'savereopen', 'instances', 'transport', 'render', 'hang'
+$script:TakenSteps = 'learn', 'classes', 'device', 'savereopen', 'instances', 'transport', 'render', 'hang'
 $script:Loaded = @{}
 $script:OwnModules ='Capture', 'Config', 'Extensions', 'Guard', 'Host', 'Json', 'Learn', 'Locks', 'Plugins', 'Probe', 'Report', 'Rpp', 'Renders', 'Scenarios', 'Sources', 'States', 'Suite', 'Transport', 'Wav', 'SelfTest', 'TempDir'
 

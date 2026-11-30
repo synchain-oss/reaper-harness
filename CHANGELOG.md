@@ -6,6 +6,32 @@ stays backward compatible or raises that number, and the entry of that version s
 
 ## Unreleased
 
+- Plugins without `moduleinfo.json`, with several classes, or as a single file. `bundle` names a `.vst3` entry of
+  `-PluginDir`, a bundle directory or (new) a single `.vst3` file, which is its own binary; the result's `plugins`
+  says which (`layout`). A link or junction there is refused, also anywhere inside a bundle: a bundle that holds one
+  (a linked `Contents/Resources`, say) was copied through it before and is now SKIPPED in the preflight; copy the
+  files themselves. `class` (`name`, `vendor`, `cid`) on a VST3 plugin
+  names the class to test: optional with one Audio Module Class in `moduleinfo.json` (it must be that one), required
+  with several (`cid` picks one) and without `moduleinfo.json`; a class that does not fit is refused before REAPER
+  starts, naming the field. Messages and the result say where the class came from (`classFrom`: `moduleinfo` or
+  `config`); `version` is null without `moduleinfo.json`. VST3 instruments are not supported.
+- `resources` on a VST3 plugin: 1 to 8 files or directories of `-PluginDir` copied beside the private copies, checked
+  by their hash after copying, each recorded in the result's `plugins` (`name`, `files`, `bytes`, `sha256`). A name
+  ending in `.` or a space is a usage error. One that is missing (as an entry of exactly its name), is or holds a
+  link, holds a `*.dll`, `*.vst3` or `*.clap`, holds a directory that cannot be listed, or holds more than 2000 files,
+  more than 2000 directories or 256 MiB is refused before REAPER starts; the check stops going through a resource as
+  soon as either count is past 2000. Each install first removes the resources an earlier one copied.
+- `run.ps1 -List classes` (with `-ListPlugin` if wanted): one guarded launch with no learn that goes through REAPER's
+  list of installed effects (`EnumInstalledFX`), keeps only the entries whose file is the private copy of a plugin
+  being listed, adds each once by the name REAPER shows (as learning does) and reads its name, `fx_ident` and
+  parameter count. Per plugin its classes, with a line to copy into `class`; a plugin REAPER did not list is
+  INCOMPLETE. Nothing else of REAPER's list is selected, added or written, not even how many entries it has or a
+  plugin another configuration left in the private plugins directory, and the scan cache is not read. A kept entry
+  whose name REAPER shows for another installed effect too (case aside; one of the machine, or another plugin file in
+  the private plugins directory, such as an older build) is not added, since REAPER could load that one for the name:
+  its class is not listed and the plugin is INCOMPLETE. The driver counts the names for that in memory only. Otherwise
+  no other entry has that name, and its `fx_ident` is still checked. The result file ends `-list-classes.json`. The
+  configuration and the result stay `schema: 1`.
 - `windows.capture` on a transport state with `holdMs`: 1 to 8 rising offsets in ms of the hold, none after `holdMs`,
   at most 32 shots a scenario, none in a negative case (refused before REAPER starts otherwise). At each, a PNG of the
   client area of the first held window of the state, the plugin's floating window of this REAPER, taken by the harness

@@ -33,9 +33,11 @@ pwsh doctor.ps1 -Config my-plugin.json
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir D:\build\VST3
 ```
 
-`-PluginDir` holds the `.vst3` bundles named in the configuration. This runs the same preflight as `run.ps1` and
-never starts REAPER: REAPER found (`-ReaperExe`, default `%ProgramFiles%\REAPER (x64)\reaper.exe`), every bundle with
-a readable `moduleinfo.json` and a Windows binary, no other `reaper.exe` running, no skip marker present.
+`-PluginDir` holds the `.vst3` bundles and files named in the configuration, and their resources. This runs the same
+preflight as `run.ps1` and never starts REAPER: REAPER found (`-ReaperExe`, default
+`%ProgramFiles%\REAPER (x64)\reaper.exe`), every plugin there with a Windows binary and a known class (from a
+readable `moduleinfo.json` or its `class`, [CONFIG.md](CONFIG.md#class)), every resource there and fit to go beside
+it, no other `reaper.exe` running, no skip marker present.
 
 ### Listing parameters
 
@@ -96,6 +98,54 @@ for plugins with 17, 86 and 614 parameters, with a sweep of two or three paramet
 a learn launch of the same plugin with no listing; a launch that REAPER's evaluation reminder ended was done once more and
 took 10.1 to 13.8 s ([validation record](validation/2026-11-20-param-listing.md)). A plugin with thousands of parameters was not listed.
 
+### Listing classes
+
+A plugin without `moduleinfo.json` (a bundle without it, or a single `.vst3` file) and a bundle with several classes
+need their `class` in the configuration ([CONFIG.md](CONFIG.md#class)). `run.ps1 -List classes` shows the classes
+REAPER finds in them:
+
+```powershell
+pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+pwsh run.ps1 -List classes -ListPlugin comp -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+```
+
+Like a parameter listing it is a run of one round, under every guard of a run, and no scenario runs; it has one launch
+and no learn. The VST3 plugins of the configuration (or those `-ListPlugin` names; a JSFX there is a usage error) are
+installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is accepted for this
+listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver goes through REAPER's
+list of installed effects, keeps only the entries whose file is the private copy of a plugin being listed, adds each
+on a track of its own by the name REAPER shows (as learning does), reads that name, its `fx_ident` and its parameter
+count, and removes it again. No other entry is selected or added, also not one another configuration left in the
+private plugins directory. A name is not a file, though: a kept entry whose name REAPER shows for another installed
+effect too (case aside; one of the machine, or another plugin file in the private plugins directory, such as an older
+build) is not added, since REAPER could load that one for the name and its code would run. That class is not listed
+and the plugin is INCOMPLETE. Otherwise no other entry has that name, and its `fx_ident` is still checked.
+`-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
+runs within `limits.learnTimeoutSec`.
+
+The console shows the `classes` row and, per class, a line to copy into the configuration:
+
+```
+    comp: "class": {"name":"Comp (Wide)","vendor":"Some Vendor","cid":"3E7A1C5B9D2F4860A1B3C5D7E9F10243"}, 21 parameters
+```
+
+`, the class this configuration uses` ends the line of the class the configuration (its `class` or
+`moduleinfo.json`) names; when it names a class and none of those listed is that one (a `cid` that is not the
+plugin's, say), a line `<id>: none of these is the class this configuration uses (cid ...)` follows them. The listing
+does not judge that: a run with that class would. An entry REAPER shows under another prefix, such as `VST3i:` for an
+instrument, cannot be configured, and its line says so. A plugin REAPER did not list is INCOMPLETE: REAPER was seen
+to leave a plugin of the private plugins directory out of its list, for reasons not known, so a plugin missing from
+it is never taken to have no class. A class whose name REAPER shows for another installed effect too is not added, and
+its plugin's line says so (`<id>: REAPER shows the name '...' for another installed effect too, so it was not added
+(REAPER could load that one)`); a class added from another file than the private copy is not listed either. In both
+cases the plugin is INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the
+listing in its `listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was
+listed and 2 when one was not.
+
+Measured on REAPER 7.82: the one launch took 7.6 s for three plugins (a bundle with 23 parameters, a single file with
+33, a bundle with 614) and 4.0 s for the single file alone with `-ListPlugin`; a launch that REAPER's evaluation
+reminder ended and that was done once more took 21.2 s ([validation record](validation/2026-11-30-plugin-classes.md)).
+
 ## 4. Run
 
 ```powershell
@@ -113,6 +163,7 @@ pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\
 | `-KeepWork` | keep the projects, renders and driver files of green rounds (rounds that are not green are always kept) |
 | `-ReaperExe <path>` | another REAPER |
 | `-List params` | list the parameters of the plugins instead of testing ([listing parameters](#listing-parameters)); with it `-Only`, `-NoNegative` and `-Repeat` are usage errors, and without it every other `-List...` option is |
+| `-List classes` | list the classes REAPER shows for the VST3 plugins ([listing classes](#listing-classes)); with it `-Only`, `-NoNegative`, `-Repeat`, `-ListParam`, `-ListParamFile` and `-ListValues` are usage errors; `-ListPlugin` works with it |
 | `-ListPlugin <ids>` | the plugins to list, ids separated by commas; default: every plugin of the configuration |
 | `-ListParam <name>` | the exact name of one parameter to sweep; needs exactly one plugin in `-ListPlugin` |
 | `-ListParamFile <file>` | the names of 1 to 32 parameters to sweep, one a line (UTF-8); instead of `-ListParam` |

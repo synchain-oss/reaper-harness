@@ -34,7 +34,7 @@ parameter listing). A hash says nothing about the content it was taken of.
 | `skipReasons` | string[] | why the suite did not run (empty otherwise) |
 | `locks` | string[] | the GUI lock set, in the order taken |
 | `extensions` | string[] | registered extension names |
-| `plugins` | object[] | VST3: `id`, `bundle`, `name` (as REAPER shows it), `version`, `classId`, `sha256` (12 hex digits of the binary's hash); JSFX: `id`, `jsfx`, `name`, `sha256` (of the file) |
+| `plugins` | object[] | VST3: `id`, `bundle`, `layout` (`bundle` for a bundle directory, `file` for a single `.vst3` file), `name` (as REAPER shows it), `version` (from `moduleinfo.json`; null without it), `classId`, `classFrom` (`moduleinfo` when `moduleinfo.json` gave the class in use, `config` when the configuration did; in a [class listing](#class-listing) `name`, `version`, `classId` and `classFrom` are null for a plugin whose class neither says), `sha256` (12 hex digits of the binary's hash), `resources` (per resource of the plugin, [CONFIG.md](CONFIG.md#resources): `name`, `files`, `bytes` and `sha256`, 12 hex digits of the SHA-256 of the UTF-8 text of the lines `<path>`, a tab, `<sha256 of the file>` and a line feed, one per file in ordinal order of the path, which is relative to the resource with `/` between directories, or the file's own name for a resource that is a file; the copy was checked against its source by the whole hash; empty without resources); JSFX: `id`, `jsfx`, `name`, `sha256` (of the file) |
 | `states` | object[] | the named states of the configuration: `plugin`, `state`, `sha256` (12 hex digits of the hash of the block); never the block itself |
 | `sources` | object[] | the WAV files the layouts of the picked scenarios name, each once, as checked before the start ([CONFIG.md](CONFIG.md#source-files); a `transport` scenario checks and lists its file without playing it): `path` (relative to the configuration file, parts joined by `/`), `sha256` (all 64 hex digits: the files are the user's own, not plugins), `frames`, `channels`, `sampleRate`, `format`; empty when there are none |
 | `manifest` | string or null | `renders/<run stamp>/manifest.jsonl` when a scenario with `keep` wrote a line ([kept renders](#kept-renders)); null otherwise, also when only collected [probe](CONFIG.md#probes) files are there |
@@ -42,7 +42,7 @@ parameter listing). A hash says nothing about the content it was taken of.
 | `scanShield` | object | `directories`, `files` (scanned outside the private directory), `added`, `replaced`, `removed`, `unshielded` |
 | `runs` | object[] | one per round |
 | `error` | string or null | why the run stopped on an unexpected error (paths masked); null otherwise |
-| `listing` | object or null | the parameter listing of `run.ps1 -List params` ([parameter listing](#parameter-listing)); null for any other run |
+| `listing` | object or null | the parameter listing of `run.ps1 -List params` ([parameter listing](#parameter-listing)) or the class listing of `run.ps1 -List classes` ([class listing](#class-listing)); null for any other run |
 
 ## A round (`runs[]`)
 
@@ -65,7 +65,7 @@ parameter listing). A hash says nothing about the content it was taken of.
 
 | field | type | |
 |---|---|---|
-| `id` | string | scenario id, after matrix and variant expansion; `learn` for the learn launch (first, when any scenario needs it), `learn.1` … `learn.<n>` when learning took several launches ([`learnBatchSize`](CONFIG.md#limits)), one row each; `params` (last) in a [parameter listing](#parameter-listing); `round-error` (kind `internal`, last) when the round stopped on an unexpected error. A scenario that did not run for want of learned blocks says why and names the learn row: `not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)` |
+| `id` | string | scenario id, after matrix and variant expansion; `learn` for the learn launch (first, when any scenario needs it), `learn.1` … `learn.<n>` when learning took several launches ([`learnBatchSize`](CONFIG.md#limits)), one row each; `params` (last) in a [parameter listing](#parameter-listing); `classes` (the only one but `round-error`) in a [class listing](#class-listing); `round-error` (kind `internal`, last) when the round stopped on an unexpected error. A scenario that did not run for want of learned blocks says why and names the learn row: `not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)` |
 | `kind` | string | |
 | `status` | string | `PASS`, `FAIL` or `INCOMPLETE` |
 | `seconds` | number | |
@@ -132,7 +132,7 @@ A listing (`run.ps1 -List params`, [USAGE.md](USAGE.md#listing-parameters)) writ
 | `kind` | `params` |
 | `values` | the values of the sweep, null without one |
 | `readAt` | `sr` 48000, `block` 512: the learn launch, where everything was read |
-| `plugins` | per plugin of the configuration (or of `-ListPlugin`), in its order: `id`, `bundle` (VST3) or `jsfx`, `sha256` (12 hex digits), `name` (as REAPER shows it), `class` (`name`, `vendor`, `cid` from `moduleinfo.json`; null for a JSFX), `classFrom` (`moduleinfo`, null for a JSFX), `version`, `status`, `listed`, `why` (null when there is nothing to say), `blockSha256` (the hash of its block as learned at its defaults, taken like `blockSha256` of a kept render ([above](#kept-renders)): the two are equal for an FX of that plugin with no `params` and no `state`, when the plugin saves the same state every time), `pdc` (the latency REAPER reported at the learn launch), `nparams` (the count the learn step read), `paramCount` (the parameters listed), `hostBy` (`ident` and / or `names`: the rules of `host` below that told REAPER's own parameters), `params`, `sweeps`, `notFound` (swept names the plugin does not have) |
+| `plugins` | per plugin of the configuration (or of `-ListPlugin`), in its order: `id`, `bundle` (VST3) or `jsfx`, `sha256` (12 hex digits), `name` (as REAPER shows it), `class` (`name`, `vendor`, `cid` of the class in use; null for a JSFX), `classFrom` (`moduleinfo` or `config`, as in `plugins` of the result; null for a JSFX), `version` (null without `moduleinfo.json`), `status`, `listed`, `why` (null when there is nothing to say), `blockSha256` (the hash of its block as learned at its defaults, taken like `blockSha256` of a kept render ([above](#kept-renders)): the two are equal for an FX of that plugin with no `params` and no `state`, when the plugin saves the same state every time), `pdc` (the latency REAPER reported at the learn launch), `nparams` (the count the learn step read), `paramCount` (the parameters listed), `hostBy` (`ident` and / or `names`: the rules of `host` below that told REAPER's own parameters), `params`, `sweeps`, `notFound` (swept names the plugin does not have) |
 | `plugins[].params[]` | `index` (from 0), `name`, `normalized`, `display`, `ident` (REAPER's identifier, null when it gives none; REAPER 7.82 gives `<index>:<number>` to a plugin's own parameters and `<index>:bypass`, `<index>:wet`, `<index>:delta` to its own), `sameNameAs` (the index of the first parameter of that name, null for the first), `host` (one of REAPER's own `Bypass`, `Wet` and `Delta`: by `ident`, one that is `:bypass`, `:wet` or `:delta`, case-sensitive, with nothing or the parameter's own index in front, such as `612:wet` of parameter 612; without `ident`, one of the last three when they are named exactly `Bypass`, `Wet` and `Delta`), `exact` (the name has no control character and is valid UTF-8), `masked` (a path in the name or display text was masked), `settable`, `displayUsable` (the display text is exact, at most 128 characters and has no path), `problem` (why it could not be read cleanly, null otherwise) |
 | `plugins[].sweeps[]` | `name`, `index` (the parameter learning sets for that name), `values[]`: `normalized` (as asked), `readNormalized` and `display` (as REAPER read them back), `displayUsable` |
 
@@ -143,6 +143,33 @@ with an error) or some of its parameters could not be read cleanly (they are lis
 `problem`). The `params` row is the worst of them; with no plugin to list it is INCOMPLETE. Names and display texts
 come from the plugin and are masked like any text of a result file.
 
+## Class listing
+
+A class listing (`run.ps1 -List classes`, [USAGE.md](USAGE.md#listing-classes)) writes its result file as
+`<yyyyMMdd-HHmmss>-<config name>-<build label>-list-classes.json`. Its one round has one row, `classes` (kind
+`classes`, `facts`: `plugins`, `listed`, `classes`), and `listing` holds:
+
+| field | |
+|---|---|
+| `kind` | `classes` |
+| `plugins` | per VST3 plugin of the configuration (or of `-ListPlugin`), in its order: `id`, `bundle`, `layout`, `sha256` (12 hex digits), `status`, `why` (null when there is nothing to say), `classes` |
+| `plugins[].classes[]` | per entry of REAPER's list of installed effects whose file is the plugin's private copy, in REAPER's order: `reaperName` (the name REAPER shows), `name` and `vendor` (`reaperName` split as `VST3: <name> (<vendor>)` at its last ` (`; both null under another prefix, such as `VST3i:` for an instrument, which cannot be configured), `cid` (from `fx_ident` once added), `params` (its parameter count), `selected` (true for the class the configuration's `class` or `moduleinfo.json` names, false for another, null when neither names one) |
+
+A plugin is PASS when at least one class of it was listed, every entry of its file was added and read cleanly, and the
+module list showed its binary loaded from the private copy only. It is INCOMPLETE when REAPER listed no class of it
+(REAPER was seen to leave a plugin of the private plugins directory out of its list), when an entry's name is one
+REAPER shows for another installed effect too (it is not added), when an entry could not be added by its name, was
+added as something else, from another file than the private copy (`fx_ident`) or without a parameter count (that class
+is not listed), when a module of its binary's name was loaded from elsewhere or none was seen, or when the launch
+failed or more than 256 entries of REAPER's list are of the plugins listed. The `classes` row is the worst of them;
+with no plugin to list it is INCOMPLETE. Only the entries whose file is the private copy of a plugin being listed are
+selected, added and read at all; any other, a plugin another configuration left in the private plugins directory among
+them, is never selected or added, and nothing of it reaches the result or the console. Each is added by the name
+REAPER shows, though, so before adding anything the driver counts, in memory only, how often REAPER shows each name
+(case aside): an entry whose name REAPER shows for another installed effect too (one of the machine, or another plugin
+file in the private plugins directory, such as an older build) is not added, since REAPER could load that one for the
+name, and its plugin's `why` says so. Otherwise no other entry has that name, and its `fx_ident` is still checked.
+
 ## Example (shortened)
 
 ```json
@@ -151,8 +178,9 @@ come from the plugin and are masked like any text of a result file.
   "config": "my-plugin", "buildLabel": "3f2a9c41b0de-77e10c5a9b13",
   "startedUtc": "2026-11-01T09:12:44.1234567Z", "reaper": "7.82", "verdict": "PASS", "launches": 31,
   "skipReasons": [], "locks": ["Local\\ReaperHarness-gui"], "extensions": [],
-  "plugins": [ { "id": "gain", "bundle": "My Gain.vst3", "name": "VST3: My Gain (Me)", "version": "1.2.0",
-                 "classId": "5A1B2C3D4E5F60718293A4B5C6D7E8F9", "sha256": "3f2a9c41b0de" },
+  "plugins": [ { "id": "gain", "bundle": "My Gain.vst3", "layout": "bundle", "name": "VST3: My Gain (Me)",
+                 "version": "1.2.0", "classId": "5A1B2C3D4E5F60718293A4B5C6D7E8F9", "classFrom": "moduleinfo",
+                 "sha256": "3f2a9c41b0de", "resources": [] },
                { "id": "delay", "jsfx": "harness-pdc-delay", "name": "JS: reaper-harness PDC delay", "sha256": "9c0e5d27a1f4" } ],
   "states": [ { "plugin": "gain", "state": "quiet", "sha256": "60b1e4d2c7a9" } ],
   "sources": [ { "path": "audio/voice.wav", "sha256": "38377a01478d702ef0b6b01cfe2b71e3d3a9b2cec162b91e2df5e887de29da2d",

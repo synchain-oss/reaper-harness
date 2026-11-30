@@ -46,6 +46,11 @@ such as whether the host told it a render was offline; they are judged next to t
 is, what each track played and every FX as rendered, for analysis outside the tool. Extensions add
 product-specific kinds and driver steps ([docs/EXTENDING.md](docs/EXTENDING.md)).
 
+A plugin under test can be a VST3 bundle or a single `.vst3` file. One without `moduleinfo.json`, or a bundle with
+several classes, names its [class](docs/CONFIG.md#class) in the configuration; `run.ps1 -List classes` shows the
+classes REAPER finds, each as a line to copy. Files or folders a plugin needs beside it go along as its
+[resources](docs/CONFIG.md#resources).
+
 ## Quick start
 
 Requirements: Windows 10 or 11, PowerShell 7.4+, REAPER 7 (x64).
@@ -59,6 +64,9 @@ pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir 
 
 # list the parameters of the plugins (one REAPER launch, no scenario run)
 pwsh run.ps1 -List params -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+
+# list the classes REAPER shows for the plugins (one REAPER launch, no scenario run)
+pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
 # run
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results

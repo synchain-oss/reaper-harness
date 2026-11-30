@@ -33,6 +33,8 @@
 工具自带一个很小的 JSFX：把信号延迟若干样本，并（按设定）把这段延迟报成插件延迟，用来测延迟补偿，不依赖 REAPER
 自带的效果器；另有两个给 `transport` 用：一个数 FX 链被调用的块，一个给轨道的输入喂数据。插件的测试构建可以[自己报计数](docs/CONFIG.md#reports)，比如宿主有没有告诉它这次渲染是离线的，和音频一起判定。渲染场景可以[保留它的渲染文件与 stem](docs/CONFIG.md#keep)，放在结果文件旁边，每个场景在清单里记一行：每个文件是什么、每轨播放了什么、每个 FX 渲染时的样子，供工具之外分析。扩展可以加产品专用的 kind 和驱动步骤（[docs/EXTENDING.md](docs/EXTENDING.md)）。
 
+被测插件可以是 VST3 bundle，也可以是单个 `.vst3` 文件。没有 `moduleinfo.json` 的插件，或者含多个类的 bundle，在配置里写明它的[类](docs/CONFIG.md#class)；`run.ps1 -List classes` 列出 REAPER 在其中找到的类，每个类一行，可以直接抄进配置。插件需要放在自己旁边的文件或文件夹，作为它的 [resources](docs/CONFIG.md#resources) 一起复制。
+
 ## 快速开始
 
 需要：Windows 10 或 11、PowerShell 7.4+、REAPER 7（x64）。
@@ -46,6 +48,9 @@ pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir 
 
 # 列出插件的参数（启动一次 REAPER，不跑场景）
 pwsh run.ps1 -List params -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+
+# 列出 REAPER 给插件显示的类（启动一次 REAPER，不跑场景）
+pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
 # 运行
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results

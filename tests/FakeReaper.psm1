@@ -12,7 +12,15 @@
 # Plugins: a parameter named "Trim" is a gain of 2 x its value (0.5 = unchanged); every other parameter does
 # nothing. The PDC JSFX reports "Delay (samples)" as PDC and, being compensated, leaves the timing alone; with
 # "Report delay as PDC" off it delays the audio instead.
-#   Set-FakeReaper -Spec @{ Pwsh; CfgDir; Plugins (REAPER name -> @{ Bundle; Cid }); Seen (a list) }
+#   Set-FakeReaper -Spec @{ Pwsh; CfgDir; Plugins (REAPER name -> @{ Bundle; Cid; File (a single .vst3 file, its own
+#       binary, instead of a bundle) }); Seen (a list) }
+#       Classes (a list of @{ Name; Ident; FxIdent; Params; FxName }): REAPER's installed-FX list, in order, for the
+#       classes step: Name and Ident as EnumInstalledFX gives them, FxIdent as fx_ident gives it once added ($null: it
+#       cannot be added by that name), FxName as TrackFX_GetFXName gives it (default Name), Params its parameter count.
+#       Like the driver the step adds and reports only the entries whose Ident is one of job.binaries, at most job.max;
+#       with ClassesLeak it adds and reports every entry (a driver whose filter failed). An entry whose Name the list
+#       has more than once (case aside) is reported with shared=1 and not added. Its module list is the binaries it
+#       added. ClassesAdded (a list): the step appends the Name of each entry it adds.
 #       EnvName, EnvSeen (a list): the value of that variable in the environment of every launch ('' when unset)
 #       EnvNames (a list), EnvLog (a list): every launch adds [ordered]@{ args (its arguments joined); <name> (the value
 #       of each of EnvNames in its environment, '' when unset) }
@@ -113,11 +121,12 @@ function Get-FakeModuleSampler {
         ($script:Spec['OwnModules'] -and $null -ne $script:JobBinaries) ? @($script:JobBinaries) : @(Get-FakeBinaries)
     }
 }
-function Get-FakeBinary([string]$Bundle) { [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $Bundle, 'Contents', 'x86_64-win', $Bundle) }
+# The private binary of an entry of Spec.Plugins: inside its bundle, or the file itself (File)
+function Get-FakeBinary($p) { $p['File'] ? [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle) : [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle, 'Contents', 'x86_64-win', $p.Bundle) }
 function Get-FakePdcText($fx) { $script:Spec['PdcUnread'] ? '' : "$(Get-FakePdc $fx)" }
 
 function Get-FakeBinaries {
-    foreach ($p in $script:Spec.Plugins.get_Values()) { [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle, 'Contents', 'x86_64-win', $p.Bundle) }
+    foreach ($p in $script:Spec.Plugins.get_Values()) { Get-FakeBinary $p }
 }
 
 # ---- job files ----
@@ -177,17 +186,17 @@ function Get-FakeJsName([string]$ident) {
     $desc.Count ? ('JS: ' + ($desc[0] -replace '^desc:', '').Trim()) : ''
 }
 
-# A plugin by the name it is added by: @{ Kind; Name; Bundle; Cid; Ident } or $null when REAPER would not find it.
+# A plugin by the name it is added by: @{ Kind; Name; Bundle; Cid; Binary; Ident } or $null when REAPER would not find it.
 function Find-FakePlugin([string]$AddName) {
     if ($AddName.StartsWith('JS:')) {
         $ident = $AddName.Substring(3)
         $name = Get-FakeJsName $ident
         if (-not $name) { return $null }
-        return [pscustomobject]@{ Kind = 'JS'; Name = $name; Bundle = ''; Cid = ''; Ident = $ident }
+        return [pscustomobject]@{ Kind = 'JS'; Name = $name; Bundle = ''; Cid = ''; Binary = ''; Ident = $ident }
     }
     $p = $script:Spec.Plugins[$AddName]
     if (-not $p) { return $null }
-    [pscustomobject]@{ Kind = 'VST'; Name = $AddName; Bundle = $p.Bundle; Cid = $p.Cid; Ident = [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle, 'Contents', 'x86_64-win', $p.Bundle) + "<1234567890{$($p.Cid)" }
+    [pscustomobject]@{ Kind = 'VST'; Name = $AddName; Bundle = $p.Bundle; Cid = $p.Cid; Binary = (Get-FakeBinary $p); Ident = (Get-FakeBinary $p) + "<1234567890{$($p.Cid)" }
 }
 
 function New-FakeParams([string]$kind) {
@@ -467,7 +476,7 @@ function Invoke-FakeLearn($job, $report) {
         $null = $rpp.Append("  <TRACK`n    NAME `"$trackName`"`n")
         if (-not $fx) { $report.Add("${key}idx=-1"); $null = $rpp.Append("  >`n"); continue }
         $ident = ($fx.Kind -eq 'JS') ? $fx.Ident : $fx.Plugin.Ident
-        if ($fx.Kind -ne 'JS') { $script:JobBinaries = @($script:JobBinaries) + (Get-FakeBinary $fx.Plugin.Bundle) }
+        if ($fx.Kind -ne 'JS') { $script:JobBinaries = @($script:JobBinaries) + $fx.Plugin.Binary }
         $k = 0
         $made.Add([pscustomobject]@{ N = $n; Fx = $fx })
         $readBack = foreach ($prm in @($e['params'])) {
@@ -485,6 +494,27 @@ function Invoke-FakeLearn($job, $report) {
     [IO.File]::WriteAllText($job['saveAs'], $rpp.ToString())
     $report.Add('saved=true')
     Add-FakeListing $job $report $made
+}
+
+# The classes step over Spec.Classes (see the header), as the driver does it.
+function Invoke-FakeClasses($job, $report) {
+    $listed = @(@($job['binaries']) | ForEach-Object { ([string]$_).Replace('/', '\') })
+    $shown = @{}
+    foreach ($c in @($script:Spec['Classes'])) { $shown[[string]$c.Name] = 1 + ($shown[[string]$c.Name] ?? 0) }
+    $kept = 0
+    foreach ($c in @($script:Spec['Classes'])) {
+        if (-not $script:Spec['ClassesLeak'] -and ([string]$c.Ident).Replace('/', '\') -notin $listed) { continue }
+        if ($kept -eq [int]$job['max']) { $report.Add('classes_capped=1'); break }
+        $kept++
+        $q = "c${kept}_"
+        if ($shown[[string]$c.Name] -ne 1) { foreach ($kv in "name=$($c.Name)", "ident=$($c.Ident)", 'shared=1') { $report.Add($q + $kv) }; continue }
+        if ($null -ne $script:Spec['ClassesAdded']) { $script:Spec['ClassesAdded'].Add([string]$c.Name) }
+        foreach ($kv in "name=$($c.Name)", "ident=$($c.Ident)", "idx=$(($null -eq $c['FxIdent']) ? -1 : 0)") { $report.Add($q + $kv) }
+        if ($null -eq $c['FxIdent']) { continue }
+        foreach ($kv in "fxname=$($c['FxName'] ?? $c.Name)", "fxident=$($c.FxIdent)", "nparams=$($c.Params)") { $report.Add($q + $kv) }
+        $script:JobBinaries = @($script:JobBinaries) + ($c.FxIdent -replace '<.*$', '')
+    }
+    $report.Add("classes=$kept")
 }
 
 # A parameter listing after the save, as the driver reports it: every listed entry's parameters, then the sweeps of an
@@ -663,6 +693,11 @@ function Invoke-FakeStep([string]$JobFile) {
             $script:LearnLaunches++
             if ($script:Spec['LearnNoResult'] -eq $script:LearnLaunches) { return $behave }
             Invoke-FakeLearn $job $report
+        }
+        'classes' {
+            $behave = 'linger'
+            $script:JobBinaries = @()
+            Invoke-FakeClasses $job $report
         }
         'device' {
             foreach ($kv in @("dev_bsize=$(Get-FakeIniValue 'dummy_blocksize')", "dev_srate=$(Get-FakeIniValue 'dummy_srate')", 'dev_mode=dummy', 'project_srate=0', "cfg_workrender=$(Get-FakeIniValue 'workrender' '17')", "cfg_runallonstop=$(Get-FakeIniValue 'runallonstop' '1')", "cfg_vstfullstate=$(Get-FakeIniValue 'vstfullstate' '49989')")) { $report.Add($kv) }
