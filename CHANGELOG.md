@@ -6,6 +6,22 @@ stays backward compatible or raises that number, and the entry of that version s
 
 ## Unreleased
 
+- Plugins without `moduleinfo.json`, with several classes, or as a single file. `bundle` names a `.vst3` entry of
+  `-PluginDir`, a bundle directory or (new) a single `.vst3` file, which is its own binary; the result's `plugins`
+  says which (`layout`). A link or junction there is refused. `class` (`name`, `vendor`, `cid`) on a VST3 plugin
+  names the class to test: optional with one Audio Module Class in `moduleinfo.json` (it must be that one), required
+  with several (`cid` picks one) and without `moduleinfo.json`; a class that does not fit is refused before REAPER
+  starts, naming the field. Messages and the result say where the class came from (`classFrom`: `moduleinfo` or
+  `config`); `version` is null without `moduleinfo.json`. VST3 instruments are not supported.
+- `resources` on a VST3 plugin: 1 to 8 files or directories of `-PluginDir` copied beside the private copies, checked
+  by their hash after copying, each recorded in the result's `plugins` (`name`, `files`, `bytes`, `sha256`). One that
+  is missing, is or holds a link, holds a `*.dll`, `*.vst3` or `*.clap`, or holds more than 2000 files or 256 MiB is
+  refused before REAPER starts.
+- `run.ps1 -List classes` (with `-ListPlugin` if wanted): one guarded launch with no learn that goes through REAPER's
+  list of installed effects (`EnumInstalledFX`), keeps only the entries of the private plugins directory, adds each
+  once and reads its name, `fx_ident` and parameter count. Per plugin its classes, with a line to copy into `class`;
+  a plugin REAPER did not list is INCOMPLETE. Nothing else of REAPER's list is written or counted, and the scan cache
+  is not read. The result file ends `-list-classes.json`. The configuration and the result stay `schema: 1`.
 - `windows.capture` on a transport state with `holdMs`: 1 to 8 rising offsets in ms of the hold, none after `holdMs`,
   at most 32 shots a scenario, none in a negative case (refused before REAPER starts otherwise). At each, a PNG of the
   client area of the first held window of the state, the plugin's floating window of this REAPER, taken by the harness

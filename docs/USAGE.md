@@ -33,9 +33,11 @@ pwsh doctor.ps1 -Config my-plugin.json
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir D:\build\VST3
 ```
 
-`-PluginDir` holds the `.vst3` bundles named in the configuration. This runs the same preflight as `run.ps1` and
-never starts REAPER: REAPER found (`-ReaperExe`, default `%ProgramFiles%\REAPER (x64)\reaper.exe`), every bundle with
-a readable `moduleinfo.json` and a Windows binary, no other `reaper.exe` running, no skip marker present.
+`-PluginDir` holds the `.vst3` bundles and files named in the configuration, and their resources. This runs the same
+preflight as `run.ps1` and never starts REAPER: REAPER found (`-ReaperExe`, default
+`%ProgramFiles%\REAPER (x64)\reaper.exe`), every plugin there with a Windows binary and a known class (from a
+readable `moduleinfo.json` or its `class`, [CONFIG.md](CONFIG.md#class)), every resource there and fit to go beside
+it, no other `reaper.exe` running, no skip marker present.
 
 ### Listing parameters
 
@@ -95,6 +97,41 @@ for a plugin with thousands of parameters or a large sweep. Measured on REAPER 7
 for plugins with 17, 86 and 614 parameters, with a sweep of two or three parameters at five values too, about as long as
 a learn launch of the same plugin with no listing; a launch that REAPER's evaluation reminder ended was done once more and
 took 10.1 to 13.8 s ([validation record](validation/2026-11-20-param-listing.md)). A plugin with thousands of parameters was not listed.
+
+### Listing classes
+
+A plugin without `moduleinfo.json` (a bundle without it, or a single `.vst3` file) and a bundle with several classes
+need their `class` in the configuration ([CONFIG.md](CONFIG.md#class)). `run.ps1 -List classes` shows the classes
+REAPER finds in them:
+
+```powershell
+pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+pwsh run.ps1 -List classes -ListPlugin comp -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
+```
+
+Like a parameter listing it is a run of one round, under every guard of a run, and no scenario runs; it has one
+launch and no learn. The VST3 plugins of the configuration (or those `-ListPlugin` names; a JSFX there is a usage
+error) are installed with their resources as for a run; a plugin with neither `moduleinfo.json` nor `class` is
+accepted for this listing only (a run and `-List params` refuse it). REAPER starts on an empty project; the driver
+goes through REAPER's list of installed effects, keeps only the entries in the private plugins directory, adds each on
+a track of its own, reads the name it shows, its `fx_ident` and its parameter count, and removes it again.
+`-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
+runs within `limits.learnTimeoutSec`.
+
+The console shows the `classes` row and, per class, a line to copy into the configuration:
+
+```
+    comp: "class": {"name":"Comp (Wide)","vendor":"Some Vendor","cid":"3E7A1C5B9D2F4860A1B3C5D7E9F10243"}, 21 parameters
+```
+
+`, the class this configuration uses` ends the line of the class the configuration (its `class` or
+`moduleinfo.json`) names. An entry REAPER shows under another prefix, such as `VST3i:` for an instrument, cannot be
+configured, and its line says so. A plugin REAPER did not list is INCOMPLETE: REAPER was seen to leave a plugin of
+the private plugins directory out of its list, for reasons not known, so a plugin missing from it is never taken to
+have no class. A class added from another file than the private copy is not listed either, and its plugin is
+INCOMPLETE. The result file is `<time>-<config name>-<build label>-list-classes.json`, with the listing in its
+`listing` field ([RESULTS.md](RESULTS.md#class-listing)); the exit code is 0 when every plugin was listed and 2 when
+one was not.
 
 ## 4. Run
 

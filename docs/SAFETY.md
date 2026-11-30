@@ -381,13 +381,23 @@ proves which file was loaded, in two independent ways:
   never seen (`Unseen`) makes its learn row INCOMPLETE ("the private copy is not proven"). The first learn launch
   holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too.
 - **`fx_ident`.** After adding each plugin the Lua driver reads `fx_ident`, which for VST3 is the full path of the
-  binary followed by the class ID. It must be the private binary, and the class ID must equal the one in
-  `moduleinfo.json`.
+  binary followed by the class ID. It must be the private binary, and the class ID must equal the one of the class in
+  use: from `moduleinfo.json`, or the configured `class` of a plugin without it ([CONFIG.md](CONFIG.md#class)).
+
+A plugin that is a single `.vst3` file rather than a bundle is its own binary: its private copy is the file in the
+private plugins directory, and REAPER 7.82 was seen to show exactly that path in the module list and in `fx_ident`, as
+it shows the binary inside a bundle; the proof above is the same for both.
 
 Plugin scanning happens in a separate process, so only launches that instantiate the plugin can show it in the
 module list; the first learn launch always does (it holds every plugin), a later one only for the plugins of its
 settings. If a future REAPER resolves duplicate names differently, the result is INCOMPLETE with the reason, never a
 PASS about the wrong build.
+
+The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
+it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
+(`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
+(nothing is copied through one), and one over 2000 files or 256 MiB. A resource is copied the way a bundle is, inside
+the private plugins directory only, replacing an older copy there, and the copy must have the hash of its source.
 
 ## Keeping other plugins out
 
@@ -430,7 +440,7 @@ REAPER saves back must be the one it was given; a state used with parameters on 
 so this holds for every state. The track that holds a template state in the learn project is named like the template
 track (the `track` field of the configuration, not read from the template), because a plugin may keep the names of
 the tracks it sees in its state; any other track is `learn-<n>`. Before anything starts, the block's name and class
-ID must be the plugin's (from `moduleinfo.json`); a block of another plugin is a usage error. Of a template project
+ID must be the plugin's (those of the class in use); a block of another plugin is a usage error. Of a template project
 only that one block is read:
 other tracks, other plugins and file paths in it never reach the console, the logs or the result file, and the block
 itself only goes into projects in the work directory. A JSFX shipped with the tool is copied into the private
@@ -455,16 +465,43 @@ every guard, lock, the watchdog and the module check apply, the default resource
 after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters after the learn
 project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
 sets values only on an instance of its own, added on a track of its own at the end of the project and deleted again;
-that instance must show the name of the plugin learned and an `fx_ident` naming the private copy and the class ID from
-`moduleinfo.json` (a JSFX: its path in the private `Effects` directory), or the plugin is not listed. The project is
+that instance must show the name of the plugin learned and an `fx_ident` naming the private copy and the class ID of
+the class in use (a JSFX: its path in the private `Effects` directory), or the plugin is not listed. The project is
 not saved again; REAPER's save prompt on quitting is answered No as always ([dialogs](#dialogs)).
 
 A plugin that was not listed, or whose parameters were not all read cleanly, is INCOMPLETE, never PASS; a swept name
 the plugin does not have is FAIL. An error in the listing of one plugin is that plugin's, not the learn row's.
 Parameter names and display texts come from the plugin and are masked like any other text; a parameter with a path in
 its name or display text is marked `masked` and is never `settable`. The listing reads nothing of REAPER's plugin
-scan cache: names, class IDs and versions come from the plugin as REAPER loaded it and from `moduleinfo.json`, as in
-any run.
+scan cache: names, class IDs and versions come from the plugin as REAPER loaded it, from `moduleinfo.json` and from
+the configured `class`, as in any run.
+
+## Listing classes
+
+`run.ps1 -List classes` ([USAGE.md](USAGE.md#listing-classes)) is a round of the same run with one launch in it and
+no learn: every guard, lock, the watchdog, the dialog handling, the time limit and the module check apply, the default
+resource directory is listed before and after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it, as are
+the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
+`moduleinfo.json` nor a configured `class` is let through the preflight for this listing only; a run and a parameter
+listing still refuse it.
+
+REAPER's plugin scan cache still never goes into results, logs or the repository. The listing does not open or read
+`reaper-vstplugins64.ini` (the scan shield writes it exactly as for any run): it asks the REAPER it started, through
+REAPER's own `EnumInstalledFX`, which is the list of every plugin installed on the machine. So the driver keeps only
+the entries whose file, slashes made backslashes and compared without regard to case, is inside the private plugins
+directory the job names, at most 256 of them, and writes nothing about any other entry, not even how many there are.
+In PowerShell an entry that is no configured plugin's private copy (compared by file identity, as the module list is)
+is dropped too, so what reaches the result and the console are the classes of the plugins you configured, masked like
+any text.
+
+Each kept entry is added on a track of its own by the name REAPER shows, read (its name, `fx_ident` and parameter
+count) and deleted with its track; the project is never saved. Adding a plugin runs its code in the REAPER process, as
+learning does: a third-party plugin of the private plugins directory runs here as it would in a learn launch, and so
+does a plugin another configuration left there, which is added and then left out of what is written. A class
+is listed only when it was added under the name it is listed as and its `fx_ident` names the private copy, and its
+plugin is PASS only when the module list showed its binary loaded from the private copy and nowhere else. REAPER was
+seen to leave a plugin of the private plugins directory out of its list, for reasons not known, so a configured plugin
+it did not list is INCOMPLETE, never taken to have no class.
 
 ## No evidence is not a pass
 

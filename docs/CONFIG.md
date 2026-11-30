@@ -37,6 +37,9 @@ be unique across scenarios, negative cases and the built-in negative cases.
 "plugins": {
   "gain":  { "bundle": "My Gain.vst3" },
   "bus":   { "bundle": "My Bus.vst3", "expectPdc": 64 },
+  "comp":  { "bundle": "Comp (x64).vst3", "resources": ["comp"],
+             "class": { "name": "Comp (Wide)", "vendor": "Some Vendor",
+                        "cid": "3E7A1C5B9D2F4860A1B3C5D7E9F10243" } },
   "delay": { "jsfx": "harness-pdc-delay", "expectPdc": 64,
              "params": { "Delay (samples)": { "normalized": 0.0078125, "display": "64.0" } } }
 }
@@ -44,10 +47,16 @@ be unique across scenarios, negative cases and the built-in negative cases.
 
 A plugin has exactly one of `bundle` and `jsfx`.
 
-- `bundle`: the name of the `.vst3` bundle directory, looked up in `-PluginDir`. The bundle must contain
-  `Contents/Resources/moduleinfo.json` (the VST3 SDK writes it) with exactly one `Audio Module Class`, and
-  `Contents/x86_64-win/<bundle>` (the binary). The name REAPER shows, `VST3: <Name> (<Vendor>)`, is taken from that
-  class; two plugins with the same name cannot be told apart and are refused in the preflight.
+- `bundle`: the name of a `.vst3` entry in `-PluginDir`: a bundle directory, or a single `.vst3` file. What is on disk
+  decides, and the result says which (`layout`: `bundle` or `file`). A bundle's binary is
+  `Contents/x86_64-win/<bundle>` inside it; a single file is its own binary. A link or junction, the entry itself or
+  anything in it, is refused in the preflight: copy the files themselves. The name REAPER shows,
+  `VST3: <name> (<vendor>)`, is that of the class the plugin is tested as (see [class](#class)); two plugins with the
+  same name cannot be told apart and are refused in the preflight.
+- `class`: which class of the plugin is tested, required when `moduleinfo.json` does not say it, see [class](#class).
+  VST3 plugins only.
+- `resources`: files or directories of `-PluginDir` the plugin needs beside it, see [resources](#resources). VST3
+  plugins only.
 - `jsfx`: a JSFX shipped with the tool (see [JSFX](#jsfx)), instead of a bundle.
 - `expectPdc`: the latency in samples the plugin must report (default 0), checked by `device`, `savereopen` and
   `transport`; or `"report"`, for a plugin whose latency depends on its settings: what it reports is recorded, not
@@ -61,6 +70,75 @@ A plugin has exactly one of `bundle` and `jsfx`.
 - `probe`: environment variables of a test build whose values are paths the harness makes for one render: a copy of a
   file for the plugin to read, or a new directory for it to write into, whose files are collected. See
   [probes](#probes). VST3 plugins only.
+
+### class
+
+A VST3 bundle usually carries `Contents/Resources/moduleinfo.json` (the VST3 SDK writes it), which lists its classes.
+The harness tests one of its audio processors (an `Audio Module Class`):
+
+| `moduleinfo.json` | `class` |
+|---|---|
+| one Audio Module Class | optional; when given, it must be that class |
+| several | required: its `cid` picks one of them |
+| none (a bundle without it, or any single `.vst3` file) | required |
+
+```json
+"class": { "name": "Comp (Wide)", "vendor": "Some Vendor", "cid": "3E7A1C5B9D2F4860A1B3C5D7E9F10243" }
+```
+
+All three keys are required. `name` and `vendor` have 1 to 120 characters and no control character; `cid` is the
+class ID, 32 hex digits in any case (kept upper-case). A `class` checked against `moduleinfo.json` must have the `cid`
+of one of its Audio Module Classes, and that class's `name` and `vendor` exactly. The shape of `class` is checked with
+the rest of the configuration (exit code 64); whether it fits the plugin needs the files in `-PluginDir`, so that is a
+preflight reason (the run is SKIPPED and REAPER never starts), naming the field that differs and the class IDs
+`moduleinfo.json` lists. For a plugin without `moduleinfo.json` the class is only what you configure:
+[`run.ps1 -List classes`](USAGE.md#listing-classes) shows the classes REAPER finds in it, each with a line to copy
+into `class`.
+
+The class in use is checked as any class is: the name REAPER shows when the plugin is added is
+`VST3: <name> (<vendor>)`, and the class ID in REAPER's `fx_ident` and in the block it saves must be `cid`. Messages
+say where the class came from ("moduleinfo.json says" or "the configured class says"), the result too (`classFrom`:
+`moduleinfo` or `config`); `version` comes from `moduleinfo.json` and is null without it.
+
+Two plugins may not use the same `bundle`, so a configuration tests one class of a bundle: to test two classes of one
+bundle, use two configurations.
+
+A third-party plugin may show a dialog the first time it loads (a licence, a registration, an update notice). It is
+handled like any dialog ([SAFETY.md](SAFETY.md#dialogs)): the licence reminder is retried, anything unknown makes the
+launch INCOMPLETE, and a launch never waits for it forever.
+
+Not supported:
+
+- VST3 instruments. REAPER shows them as `VST3i: <name> (<vendor>)`, while the harness adds a plugin as
+  `VST3: <name> (<vendor>)` and checks the name it gets, so learning an instrument is a FAIL (it is not added by that
+  name, or shows another) and nothing that needs it runs. A class listing shows an instrument with `name` and `vendor`
+  null and says it cannot be configured.
+- More than one class of a bundle in one configuration (see above).
+- A plugin that needs files outside its own directory and its `resources`, such as folders of the user or entries in
+  the registry.
+- A resource that holds a binary REAPER would scan (see [resources](#resources)).
+
+### resources
+
+```json
+"resources": ["comp"]
+```
+
+1 to 8 names of entries of `-PluginDir`, files or directories, that the plugin needs beside it: some plugins look for
+a folder next to their own file and, without it, run with part of themselves silently missing (a plugin that loses
+its editor's look, for one). Each is copied into the private plugins directory beside the private copies the way the
+bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has no `\` or
+`/` and is not `.` or `..`, has 1 to 120 characters, is not the `bundle` of any plugin and is given once in a plugin
+(both case aside, as Windows compares file names); several plugins may list the same name, which is copied once.
+These are usage errors (exit code 64).
+
+The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir`, that is or
+holds a link or junction, that is or holds a file REAPER would load as a plugin (`*.dll`, `*.vst3`, `*.clap`, any
+case: REAPER scans the private plugins directory and would run it), or that holds more than 2000 files or more than
+256 MiB in all.
+
+The result's `plugins` entry lists each resource with its `name`, `files`, `bytes` and `sha256`
+([RESULTS.md](RESULTS.md#top-level)).
 
 ### states
 
