@@ -1356,10 +1356,12 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     $rawCls['plugins']['bus']['class'] = [ordered]@{ name = 'Fixture Bus (Stereo)'; vendor = ('v' * 120); cid = '0123456789abcdef0123456789ABCDEF' }
     $rawCls['plugins']['bus']['resources'] = @('skin', 'presets.txt', 'r3', 'r4', 'r5', 'r6', 'r7', ('r' * 120))
     $okCls = Test-HarnessConfigData -Raw $rawCls -Kinds $extensions.Kinds
-    $busCls = $okCls.Config.Plugins['bus']
-    & $add "configuration: a class and resources on a VST3 plugin are accepted (a vendor and a resource name of 120 characters too); the class ID is kept upper-case; a plugin without them has none ($($okCls.Problems -join ' | '))" $false (
-        $okCls.Problems.Count -eq 0 -and $busCls.Class.Cid -ceq '0123456789ABCDEF0123456789ABCDEF' -and $busCls.Class.Name -ceq 'Fixture Bus (Stereo)' -and $busCls.Class.Vendor -ceq ('v' * 120) -and
-        @($busCls.Resources).Count -eq 8 -and $busCls.Resources[1] -ceq 'presets.txt' -and $null -eq $okCls.Config.Plugins['gain'].Class -and @($okCls.Config.Plugins['gain'].Resources).Count -eq 0)
+    # (a configuration refused has no Config: the case is red then, never an error of the whole group)
+    & $add "configuration: a class and resources on a VST3 plugin are accepted (a vendor and a resource name of 120 characters too); the class ID is kept upper-case; a plugin without them has none ($($okCls.Problems -join ' | '))" $false $(try {
+            $busCls = $okCls.Config.Plugins['bus']
+            $okCls.Problems.Count -eq 0 -and $busCls.Class.Cid -ceq '0123456789ABCDEF0123456789ABCDEF' -and $busCls.Class.Name -ceq 'Fixture Bus (Stereo)' -and $busCls.Class.Vendor -ceq ('v' * 120) -and
+            @($busCls.Resources).Count -eq 8 -and $busCls.Resources[1] -ceq 'presets.txt' -and $null -eq $okCls.Config.Plugins['gain'].Class -and @($okCls.Config.Plugins['gain'].Resources).Count -eq 0
+        } catch { $false })
     # A report variable keeps the deny list of the released version: a name of the families a probe variable may not use
     # is accepted there, so a configuration valid before stays valid; -OnlyReports lists the report name alone
     $familyOk = @(foreach ($familyEnv in 'NODE_REPORT', 'HTTP_REPORT_PATH', 'MY_PROXY', 'SSLKEYLOGFILE') {
