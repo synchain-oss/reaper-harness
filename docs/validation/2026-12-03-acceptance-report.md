@@ -16,7 +16,7 @@ in [RESULTS.md](../RESULTS.md).
 | Plugin | ZL Equalizer 2 1.4.2 (open source), VST3, Windows x64, binary hash prefix `dc75178195be` (the `buildLabel` of every result), from a private copy of its bundle in the plugin directory given to the runs; nothing was installed on the machine, and the notes say nothing about which plugins a machine has |
 | Host | REAPER 7.82 x64, Dummy Audio device at 48 kHz and block 512, a private configuration directory, REAPER's default preferences with Run FX when stopped on; the display at 96 DPI |
 | System | Windows 10 |
-| Harness | the feature's working tree, not committed at the time, on top of the commit that every result file names as `toolCommit` (`7de0f5d46ce7`; the field does not see changes that are not committed); the self-test was not part of these runs |
+| Harness | commit `7de0f5d46ce7`, which every result file names as `toolCommit`: no code was changed or left uncommitted during the runs, only these notes and their link in USAGE.md were written; the self-test was not part of these runs |
 | Runs | three calls of `run.ps1` that start REAPER, one at a time, each with `-NoNegative` and the lock that other GUI tests on the same machine take next to the default GUI lock (the third with `-Repeat 2`); twelve calls of `report.ps1`, which never start REAPER |
 
 The configuration has `"schema": 1`, one plugin `eq`, one layout `one` with a source track `Vox` that has the plugin
@@ -171,6 +171,18 @@ The documents were found right in every respect these runs reached: the header l
 line, the generation directory, `current.txt` and its single line, the `-Threshold` count, the percent of a listed
 key with the percent of each round, the `-Out` file's format and the exit codes 0 and 64. [USAGE.md](../USAGE.md#acceptance-report)
 links to these notes.
+
+## Changes after these runs
+
+The review of the change made three changes after these runs, which the runs did not exercise; the self-test covers
+them:
+
+- a result that says SKIPPED makes the report exit 3, not 2, unless a check failed;
+- `-UpdateBaseline` writes nothing unless the report is PASS, and the header then says `baseline not updated: ...`;
+- a new generation is named by the UTC time of the update. The name above, `20261203-121748-955`, is the local time
+  of the machine, as the code of `7de0f5d46ce7` made it.
+
+Every report above was PASS or a usage error, so the first two change none of its outcomes.
 
 ## Known limitations
 
