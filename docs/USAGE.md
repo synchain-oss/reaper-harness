@@ -362,11 +362,13 @@ shown. The updater holds an exclusive lock on `update.lock` in the baseline root
 names the generation the report used. If publication fails, the update removes its own staging or generation
 directory and keeps the previous pointer. Old generations are kept until you remove them.
 
-Two things measured on a real plugin. An editor may need a few seconds after its window opens before its page shows,
-so take the shots after that: with a web-view editor, `at` of 3000 ms or more was late enough. And with the defaults
-(`-Tolerance 24`, `-Threshold 5`), 13 transport scenarios of one plugin gave no false change from one run to the next.
-A run of the report on a real REAPER, with a baseline made, one image of it edited by hand and a `-Repeat 2` run, is in
-a [validation record](validation/2026-12-03-acceptance-report.md).
+Two things a plugin project reported from runs of its own plugin; those runs are not recorded in this repository. An
+editor may need a few seconds after its window opens before its page shows, so take the shots after that: with a
+web-view editor, `at` of 3000 ms or more was late enough. And with the defaults (`-Tolerance 24`, `-Threshold 5`), 13
+transport scenarios of that plugin gave no false change from one run to the next. What is recorded here is a run of
+the report on a real REAPER, with a baseline made, one image of it edited by hand and a `-Repeat 2` run, in a
+[validation record](validation/2026-12-03-acceptance-report.md): one scenario, two images, three runs, no false
+change.
 
 | code | |
 |---|---|
@@ -376,8 +378,10 @@ a [validation record](validation/2026-12-03-acceptance-report.md).
 | 3 | a SKIPPED result with no FAIL |
 | 64 | guard refusal or usage error |
 
-A FAIL row gives exit 1 even when the result says PASS or SKIPPED. A SKIPPED scenario counts as INCOMPLETE.
-As with `run.ps1`, PowerShell refuses an option given without its value and exits 1.
+A FAIL row gives exit 1 even when the result says PASS or SKIPPED. A SKIPPED scenario counts as INCOMPLETE. A SKIPPED
+result has no rows because nothing ran: the scenarios it was to run are listed as INCOMPLETE with `no result row`, but
+the code stays 3, as `run.ps1` gave for that run. Treat 3 as "not run", never as passed. As with `run.ps1`, PowerShell
+refuses an option given without its value and exits 1.
 
 ## Self-test
 

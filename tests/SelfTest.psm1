@@ -5938,7 +5938,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         $parsed = & $parse $Doc
         $digest = Get-HarnessSummaryEntries -Result $parsed -Expect $Expect
         $all = @($digest.Entries | ForEach-Object { $_.Status }) + @($digest.RoundProblems | ForEach-Object { $_.Status })
-        $ver = Get-HarnessSummaryVerdict -Verdict ([string]$parsed['verdict']) -Statuses $all -BaselineFailed ($null -ne $Update -and -not $Update.Ok -and -not $Update.Held)
+        $ver = Get-HarnessSummaryVerdict -Verdict ([string]$parsed['verdict']) -Statuses $all -BaselineFailed ($null -ne $Update -and -not $Update.Ok)
         Format-HarnessSummary -Result $parsed -Reduced $digest -Verdict $ver -Shots $Shots -Update $Update -ResultName 'r.json' -MaxLines $Max
     }
     # --- reduction: one entry per id over the rounds
@@ -6087,7 +6087,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         $shared.Count -eq 20 -and $shared -ccontains '## Not passed (2)' -and $shared -ccontains '## Screenshots to look at (40) (30 more not shown)' -and @($shared -clike '- ``s/*').Count -eq 10)
     $crowded = & $parse $many
     $crowded['verdict'] = 'SKIPPED'; $crowded['skipReasons'] = @('a REAPER is running'); $crowded['error'] = 'it broke'; $crowded['selection']['only'] = 'f'
-    $crowdedFirst = @(Format-HarnessSummary -Result $crowded -Reduced (Get-HarnessSummaryEntries -Result $crowded) -Verdict ([pscustomobject]@{ Verdict = 'FAIL'; ExitCode = 1 }) -Shots $twelve -Update ([pscustomobject]@{ Ok = $false; Held = $false; Generation = $null; Reason = 'no room' }) -ResultName 'r.json' -MaxLines 10)
+    $crowdedFirst = @(Format-HarnessSummary -Result $crowded -Reduced (Get-HarnessSummaryEntries -Result $crowded) -Verdict ([pscustomobject]@{ Verdict = 'FAIL'; ExitCode = 1 }) -Shots $twelve -Update ([pscustomobject]@{ Ok = $false; Generation = $null; Reason = 'no room' }) -ResultName 'r.json' -MaxLines 10)
     $thin = @(& $report $many @() 10 $twelve)
     & $add 'report: the header counts first: when it leaves room for one heading only, the first section has it and the other is left out' $false (
         $crowdedFirst.Count -eq 10 -and $crowdedFirst -ccontains '- baseline update FAILED: no room' -and @($crowdedFirst -clike '## *').Count -eq 1 -and $crowdedFirst[-1] -ceq '## Not passed (12) (12 more in the result file)' -and

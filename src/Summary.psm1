@@ -215,10 +215,11 @@ function Get-HarnessSummaryVerdict {
 
 # ---- the report ----
 # Shots: Header (the screenshots line) and Lines (the section). Update: the result of Update-HarnessSummaryBaseline, or $null.
+# Held: why an asked-for update was not made (the report did not pass), or empty.
 # The header comes first; the lines left go to the sections one at a time in turn, after two lines (blank, heading) for each
 # section that has any. A section the cap leaves no room for at all is left out; the header still counts what it holds.
 function Format-HarnessSummary {
-    param([Parameter(Mandatory)]$Result, [Parameter(Mandatory)]$Reduced, [Parameter(Mandatory)]$Verdict, [Parameter(Mandatory)]$Shots, $Update = $null, [string]$ResultName = '', [int]$MaxLines = 40)
+    param([Parameter(Mandatory)]$Result, [Parameter(Mandatory)]$Reduced, [Parameter(Mandatory)]$Verdict, [Parameter(Mandatory)]$Shots, $Update = $null, [string]$Held = '', [string]$ResultName = '', [int]$MaxLines = 40)
     $field = { param($Which) Clear-SummaryText (Get-SummaryField $Result $Which) }
     $counted = @($Reduced.Entries | Where-Object { $_.Counted })
     $tally = { param($Bucket) @($counted | Where-Object { [string]::Equals($_.Status, $Bucket, [StringComparison]::Ordinal) }).Count }
@@ -249,10 +250,8 @@ function Format-HarnessSummary {
         if ($picks.Count) { $head.Add("- picked: $($picks -join " $script:Dot ")") }
     }
     $head.Add("- screenshots: $($Shots.Header)")
-    if ($Update) {
-        if ($Update.Held) { $head.Add("- baseline not updated: $($Update.Reason)") }
-        else { $head.Add($Update.Ok ? "- baseline updated: $($Update.Generation)" : "- baseline update FAILED: $($Update.Reason)") }
-    }
+    if ($Held) { $head.Add("- baseline not updated: $Held") }
+    elseif ($Update) { $head.Add($Update.Ok ? "- baseline updated: $($Update.Generation)" : "- baseline update FAILED: $($Update.Reason)") }
     $unfit = @(foreach ($level in 'FAIL', 'INCOMPLETE') {
             $Reduced.RoundProblems | Where-Object { [string]::Equals($_.Status, $level, [StringComparison]::Ordinal) } | ForEach-Object { $_.Line }
             $Reduced.Entries | Where-Object { [string]::Equals($_.Status, $level, [StringComparison]::Ordinal) } | ForEach-Object { $_.Line }
@@ -708,12 +707,12 @@ function Update-HarnessSummaryBaseline {
         [IO.File]::WriteAllText($temp, "$generation`n", [Text.UTF8Encoding]::new($false))
         [IO.Directory]::Move($pending, $dir); $ownedDir = $dir
         [IO.File]::Move($temp, (Join-Path $Root 'current.txt'), $true); $temp = $null
-        [pscustomobject]@{ Ok = $true; Held = $false; Generation = $generation; Reason = '' }
+        [pscustomobject]@{ Ok = $true; Generation = $generation; Reason = '' }
     } catch {
         $reason = Clear-SummaryText $_.Exception.Message
         if ($temp) { try { [IO.File]::Delete($temp) } catch { } }
         if ($ownedDir) { try { [IO.Directory]::Delete($ownedDir, $true) } catch { $reason += ' (the new generation directory could not be removed either)' } }
-        [pscustomobject]@{ Ok = $false; Held = $false; Generation = $null; Reason = $reason }
+        [pscustomobject]@{ Ok = $false; Generation = $null; Reason = $reason }
     } finally { if ($lock) { $lock.Dispose() } }
 }
 
@@ -801,19 +800,16 @@ function Invoke-HarnessSummary {
     $resultVerdict = $claimed -is [string] ? $claimed : 'INCOMPLETE'
     $pre = Get-HarnessSummaryVerdict -Verdict $resultVerdict -Statuses $all
     $pics = Get-HarnessSummaryShots -Result $data -ResultDir ([IO.Path]::GetDirectoryName($opts.Result)) -Baseline $base -Threshold $opts.Threshold -Tolerance $opts.Tolerance
-    $upd = $null
+    # Only a PASS report updates the baseline. A held update is not an update: $upd stays null, so a failed update is
+    # always the one test of $upd.Ok, and the held reason goes to the header alone.
+    $upd = $null; $holdWhy = ''
     if ($opts.Update) {
-        $upd = if ([string]::Equals($pre.Verdict, 'PASS', [StringComparison]::Ordinal)) {
-            Update-HarnessSummaryBaseline -Root $opts.Baseline -Previous $base -Shots $pics -Picked $digest.Picked
-        } else {
-            [pscustomobject]@{ Ok = $false; Held = $true; Generation = $null; Reason = "the report is $($pre.Verdict), not PASS" }
-        }
+        if ([string]::Equals($pre.Verdict, 'PASS', [StringComparison]::Ordinal)) {
+            $upd = Update-HarnessSummaryBaseline -Root $opts.Baseline -Previous $base -Shots $pics -Picked $digest.Picked
+        } else { $holdWhy = "the report is $($pre.Verdict), not PASS" }
     }
-    $ver = $pre
-    if ($null -ne $upd -and -not $upd.Ok -and -not $upd.Held) {
-        $ver = Get-HarnessSummaryVerdict -Verdict $resultVerdict -Statuses $all -BaselineFailed $true
-    }
-    $lines = @(Format-HarnessSummary -Result $data -Reduced $digest -Verdict $ver -Shots $pics -Update $upd -ResultName ([IO.Path]::GetFileName($opts.Result)) -MaxLines $opts.MaxLines)
+    $ver = ($null -ne $upd -and -not $upd.Ok) ? (Get-HarnessSummaryVerdict -Verdict $resultVerdict -Statuses $all -BaselineFailed $true) : $pre
+    $lines = @(Format-HarnessSummary -Result $data -Reduced $digest -Verdict $ver -Shots $pics -Update $upd -Held $holdWhy -ResultName ([IO.Path]::GetFileName($opts.Result)) -MaxLines $opts.MaxLines)
     $body = ($lines -join "`n") + "`n"
     if ($opts.Out) {
         $temp = "$($opts.Out).$([guid]::NewGuid().ToString('N')).tmp"
