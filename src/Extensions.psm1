@@ -72,6 +72,7 @@ function Test-HarnessRegistration {
         else {
             foreach ($k in $kinds.get_Keys()) {
                 if ($k -isnot [string] -or $k -cnotmatch $script:NamePattern) { $bad.Add("${Source}: kind name '$k' must match $($script:NamePattern)"); continue }
+                if ($k -cin (Get-HarnessRowKinds)) { $bad.Add("${Source}: kind '$k' is the kind of rows the harness writes itself"); continue }
                 if ($k -cin $Taken) { $bad.Add("${Source}: kind '$k' is already defined"); continue }
                 $d = $kinds[$k]
                 if ($d -isnot [System.Collections.IDictionary]) { $bad.Add("${Source}: kind '$k' must be a hashtable with Validate and Run"); continue }

@@ -3744,6 +3744,10 @@ function Get-ExtensionCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a Preflight that is not a script block'; R = @{ Name = 'demo'; Preflight = 'x' }; M = 'Preflight must be a script block' }
     )
     foreach ($b in $badRegs) { & $add "registration: $($b.L) is a problem" $true (@((& $reg $b.R) -match [regex]::Escape($b.M)).Count -gt 0) }
+    foreach ($rk in 'learn', 'internal', 'params', 'classes') {
+        & $add "registration: the kind '$rk' of rows the harness writes itself is a problem, also when not in the taken list" $true (
+            @((& $reg @{ Name = 'demo'; Kinds = @{ $rk = @{ Validate = { }; Run = { } } } } @()) -match [regex]::Escape("kind '$rk' is the kind of rows the harness writes itself")).Count -eq 1)
+    }
     & $add 'registration: an extension name registered before is a problem' $true (@((& $reg (& $valid) @('render') @('demo')) -match 'already registered').Count -eq 1)
     # Whole imports from small configurations
     $import = {
