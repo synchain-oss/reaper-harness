@@ -313,7 +313,7 @@ usage errors. A missing option value is handled by PowerShell's parameter binder
 ```text
 # reaper-harness FAIL · my-plugin · build abc123
 - scenarios: 1 PASS, 1 FAIL, 0 INCOMPLETE · 2 rounds · 25 s · REAPER started 6 times
-- tool 0.2.0 0123456789ab · started 2026-11-01T09:12:44.1234567Z · r2.json
+- tool 0.2.1 0123456789ab · started 2026-11-01T09:12:44.1234567Z · r2.json
 - picked: -Tags ui
 - screenshots: 1 compared with baseline 20261203-064401-199, 1 changed over 5% (tolerance 24)
 

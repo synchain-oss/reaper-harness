@@ -3361,7 +3361,7 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     & $add "tool commit: anything unexpected gives null, never an error or a path ($($got -join ', '))" $true ($got.Count -eq 0)
     $tv = Get-HarnessToolVersion
     & $add "tool version: one constant, and the commit of this checkout or null ($($tv.version), $($tv.commit))" $false (
-        $tv.version -ceq '0.2.0' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
+        $tv.version -ceq '0.2.1' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
 
     # Moving one file: only under the result directory, never over another file
     $res = Join-Path $root 'results'
@@ -5921,7 +5921,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
     $selOf = { param([string[]]$Ids, [int]$Repeat = 1) [ordered]@{ only = $null; tags = @(); rerun = $null; noNegative = $false; repeat = $Repeat; scenarios = @($Ids) } }
     $resultOf = {
         param($Runs, $Selection = $null, [string]$Overall = 'PASS')
-        $made = [ordered]@{ schema = 1; tool = 'reaper-harness'; toolVersion = '0.2.0'; toolCommit = '0123456789abcdef0123456789abcdef01234567'; config = 'demo'
+        $made = [ordered]@{ schema = 1; tool = 'reaper-harness'; toolVersion = '0.2.1'; toolCommit = '0123456789abcdef0123456789abcdef01234567'; config = 'demo'
             buildLabel = 'b1'; startedUtc = '2026-11-01T09:12:44.1234567Z'; reaper = '7.82'; verdict = $Overall; launches = 2 * @($Runs).Count; skipReasons = @(); locks = @(); extensions = @()
             plugins = @(); states = @(); sources = @(); manifest = $null; runs = @($Runs); error = $null; listing = $null }
         if ($null -ne $Selection) { $made.selection = $Selection }
@@ -6048,7 +6048,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
     $lines = @(& $report $mix)
     & $add 'report: the header names the verdict, the configuration, the build and counts the ids, not the rows, missing ones included' $false (
         $lines[0] -ceq "# reaper-harness FAIL $dot demo $dot build b1" -and $lines[1] -ceq "- scenarios: 2 PASS, 1 FAIL, 1 INCOMPLETE $dot 2 rounds $dot 20 s $dot REAPER started 4 times" -and
-        $lines[2] -ceq "- tool 0.2.0 0123456789ab $dot started 2026-11-01T09:12:44.1234567Z $dot r.json" -and $lines[3] -clike '- screenshots: *')
+        $lines[2] -ceq "- tool 0.2.1 0123456789ab $dot started 2026-11-01T09:12:44.1234567Z $dot r.json" -and $lines[3] -clike '- screenshots: *')
     $sel = [ordered]@{ only = '^ui-'; tags = @('ui', 'smoke'); rerun = 'failed'; noNegative = $false; repeat = 1; scenarios = @('a') }
     $pickedBy = { param($Selection) @((& $report (& $one1 (& $rowOf 'a') 'PASS' $Selection)) -clike '- picked: *') }
     $picked = @(& $pickedBy $sel)
@@ -6057,7 +6057,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         $picked.Count -eq 1 -and $picked[0] -ceq "- picked: -Only ^ui- $dot -Tags ui,smoke $dot rerun of the scenarios that failed last time" -and
         $pickedTags.Count -eq 1 -and $pickedTags[0] -ceq '- picked: -Tags x' -and @(& $pickedBy (& $selOf @('a'))).Count -eq 0 -and @(& $pickedBy $null).Count -eq 0)
     $unknownCommit = & $one1 (& $rowOf 'a'); $unknownCommit.toolCommit = $null
-    & $add 'report: a result without a commit says unknown commit' $false ((@(& $report $unknownCommit))[2] -clike "- tool 0.2.0 unknown commit $dot started *")
+    & $add 'report: a result without a commit says unknown commit' $false ((@(& $report $unknownCommit))[2] -clike "- tool 0.2.1 unknown commit $dot started *")
     $skipped = & $resultOf @() (& $selOf @('a', 'b')) 'SKIPPED'; $skipped.skipReasons = @('a REAPER is running', 'a skip marker is there')
     $lines = @(& $report $skipped)
     & $add 'report: a SKIPPED result says so in the header, with its reasons' $false ($lines[0] -clike '# reaper-harness SKIPPED *' -and $lines -ccontains '- skipped: a REAPER is running; a skip marker is there')
