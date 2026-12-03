@@ -582,6 +582,37 @@ not list is INCOMPLETE, never taken to have no class.
   is a row whose shots could not be collected: the capture service did not stop in time, the shot directory was
   replaced by a link or junction or is not there any more, or a process of the round is still running.
 
+## The acceptance report
+
+`report.ps1` reads the result file, its screenshots, and any requested baseline. It never starts REAPER or ends a
+process, and it never reads or writes the default REAPER resource directory. It writes `-Out` and, with
+`-UpdateBaseline`, the baseline directory
+([USAGE.md](USAGE.md#acceptance-report)).
+
+- `-Result`, `-Out`, and `-Baseline` use the default resource directory guard. The guard refuses paths in that
+  directory and paths that point there (exit 64). It also checks the parent of `-Out`, where the report's temporary
+  file is created. `-Out` requires a `.md` extension and must be outside the baseline. The output file and baseline
+  root must be free of links and junctions. The baseline guard looks for a `.git` file or directory in the root
+  and its ancestors, including on the resolved volume path. If it cannot prove the root is outside every working
+  tree, it refuses the report.
+- No local path is written to the report. Text of the result is shown with drive and UNC paths replaced by `<path>`,
+  line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
+  baseline keys are `<scenario id>/<file>`, never a path.
+- The exit code never favours: it is the worst of the result's own verdict, every scenario of the report (one with no
+  row is INCOMPLETE; so is any status that is not PASS, FAIL or INCOMPLETE, SKIPPED included) and a failed baseline
+  update. A SKIPPED result exits 3 unless a check failed, which gives exit 1. A round whose checks are missing from
+  the result or malformed, or that stopped, is INCOMPLETE too. An unreadable result or one that cannot be reduced
+  gives exit 2. Screenshot changes leave the exit code unchanged.
+- Image reads are limited to 64 MiB per file and refuse links anywhere under the result directory or baseline
+  generation. The current shot must match the SHA-256 recorded in the result. Images with the same hash are
+  unchanged. Decoding for pixel comparisons checks the PNG chunk CRCs and layout, zlib framing and exact inflated
+  size, and accepts up to 50 million pixels of non-interlaced 8-bit RGB or RGBA.
+- Only a PASS report can update the baseline. For other verdicts, the comparison is shown and the baseline root
+  receives no writes, including the lock file. An exclusive lock covers the baseline update. The updater checks
+  that the pointer still names the generation used for the comparison, writes and verifies the images in a staging
+  directory, moves the directory into place, and replaces `current.txt` last. A failed update removes only its own
+  staging or generation directory and gives exit 2.
+
 ## Scripts
 
 Every script runs under `Set-StrictMode -Version Latest`. PowerShell variable names are case insensitive, so a loop

@@ -2268,6 +2268,198 @@ $osState = & $stateOf $os.Row
 Write-Case "end to end: a state with one shot lists an array of one, in the facts and in their JSON ($($os.Row.detail))" $false (& $holds {
         $os.Run.verdict -ceq 'PASS' -and $osState.shots -is [array] -and $osState.shots.Count -eq 1 -and $osState.shots[0].taken -and $os.Row.detail -clike '* shots=1/1 *' -and
         (ConvertTo-HarnessJsonText -Value $osState) -cmatch '"shots":\[\{"at":1000,' })
+# The acceptance report (report.ps1) as a user runs it, a process of its own, over the result of the run with three real shots:
+# the report, the exit codes, and the baseline from its first run to a changed screenshot
+$rcScript = Join-Path $RepoRoot 'report.ps1'
+$rcDot = [string][char]0x00B7
+$rcRun = {
+    param([string[]]$ReportArgs, [string]$ReportScript = $rcScript)
+    $psi = [Diagnostics.ProcessStartInfo]::new($pwshExe)
+    foreach ($a in @('-NoProfile', '-NonInteractive', '-File', $ReportScript) + $ReportArgs) { $psi.ArgumentList.Add($a) }
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false); $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $p = [Diagnostics.Process]::Start($psi)
+    $so = $p.StandardOutput.ReadToEndAsync(); $se = $p.StandardError.ReadToEndAsync()
+    $p.WaitForExit()
+    [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
+}
+$rcFile = Write-HarnessResult -Data $sp.Run -ResultDir $e2e.ResultDir
+$rcHashBefore = Get-HarnessSha256 $rcFile
+$rcPlain = & $rcRun @('-Result', $rcFile)
+Write-Case "end to end: report.ps1 over a result with three real shots: exit 0, Markdown of LF lines on the console, the shots counted, no local path in it ($($rcPlain.Exit))" $false (& $holds {
+        $rcPlain.Exit -eq 0 -and $rcPlain.Out -clike "# reaper-harness PASS $rcDot *`n- scenarios: *" -and $rcPlain.Out -clike '*- screenshots: 3 in the result, not compared with a baseline*' -and
+        $rcPlain.Out -cnotmatch '[A-Za-z]:[\\/]|\r' -and $rcPlain.Out.EndsWith("`n") -and $rcPlain.Err -ceq '' })
+$rcOut = Join-Path $Work 'rc-report.md'
+$rcToFile = & $rcRun @('-Result', $rcFile, '-Out', $rcOut)
+$rcBytes = if (Test-Path -LiteralPath $rcOut -PathType Leaf) { [IO.File]::ReadAllBytes($rcOut) } else { [byte[]]@(0) }
+Write-Case 'end to end: report.ps1 -Out writes the same report as UTF-8 without BOM and with LF; the console gets its first line and the exit code only' $false (& $holds {
+        $rcToFile.Exit -eq 0 -and $rcBytes[0] -ne 0xEF -and $rcBytes -notcontains [byte]13 -and [Text.Encoding]::UTF8.GetString($rcBytes) -ceq $rcPlain.Out -and $rcToFile.Out -ceq ((($rcPlain.Out -split "`n")[0]) + " (exit 0)`n") })
+$rcRoot = Join-Path $Work 'rc-baseline'
+$rcFirst = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
+$rcRootMade = Test-Path -LiteralPath $rcRoot
+$rcUtcBefore = [DateTime]::UtcNow
+$rcMade = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot, '-UpdateBaseline')
+$rcUtcAfter = [DateTime]::UtcNow
+$rcPointer = Join-Path $rcRoot 'current.txt'
+$rcGeneration = (Test-Path -LiteralPath $rcPointer -PathType Leaf) ? (Get-Content -LiteralPath $rcPointer -Raw).Trim() : 'none'
+$rcKept = @(foreach ($n in $shotNames) { Join-Path $rcRoot "$rcGeneration/monitor-states/$n" })
+Write-Case "end to end: report.ps1 -Baseline of a root that is not there says no baseline yet and makes nothing; with -UpdateBaseline the root gets a generation of the three images, byte for byte those of the run ($rcGeneration)" $false (& $holds {
+        $rcFirst.Exit -eq 0 -and $rcFirst.Out -clike '*- screenshots: 3 in the result, no baseline yet*' -and -not $rcRootMade -and $rcMade.Exit -eq 0 -and $rcMade.Out -clike "*- baseline updated: $rcGeneration`n*" -and
+        $rcGeneration -cmatch '^\d{8}-\d{6}-\d{3}$' -and @(for ($i = 0; $i -lt 3; $i++) { if ((Test-Path -LiteralPath $rcKept[$i] -PathType Leaf) -and (Get-HarnessSha256 $rcKept[$i]) -ceq $shotList[$i].sha256) { $i } }).Count -eq 3 })
+$rcUtcLabel = if ([TimeZoneInfo]::Local.GetUtcOffset($rcUtcBefore) -eq [TimeSpan]::Zero) {
+    ' (local UTC offset is zero, so local time and UTC agree)'
+}
+Write-Case "end to end: the baseline generation name records the UTC time of the update${rcUtcLabel}" $false (& $holds {
+        $stamp = [DateTime]::ParseExact($rcGeneration, 'yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+        $rcMade.Exit -eq 0 -and $stamp -ge $rcUtcBefore.AddSeconds(-1) -and $stamp -le $rcUtcAfter.AddSeconds(1) })
+$rcAgain = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
+Write-Case 'end to end: the next report of that run against its baseline compares the three, has 0 changed and no screenshots section' $false (& $holds {
+        $rcAgain.Exit -eq 0 -and $rcAgain.Out -clike "*- screenshots: 3 compared with baseline $rcGeneration, 0 changed over 5% (tolerance 24)*" -and $rcAgain.Out -cnotlike '*## Screenshots*' })
+# One baseline image replaced by a real PNG (the capture module's own encoder) that is nothing like the window
+if (-not ('HarnessCapture' -as [type])) { Initialize-HarnessCapture }
+$rcWide = 640; $rcTall = 427
+$rcPixels = [byte[]]::new($rcWide * $rcTall * 4)
+for ($i = 0; $i -lt $rcPixels.Length; $i += 4) { $q = [int]($i / 4); $rcPixels[$i] = [byte]($q % 251); $rcPixels[$i + 1] = [byte]([int]($q / $rcWide) % 241); $rcPixels[$i + 2] = [byte](($q % $rcWide) * 7 % 256); $rcPixels[$i + 3] = 255 }
+[IO.File]::WriteAllBytes($rcKept[1], [HarnessCapture].GetMethod('Png', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @([byte[]]$rcPixels, $rcWide, $rcTall)))
+$rcPointerBefore = [IO.File]::ReadAllText($rcPointer)
+$rcDiff = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
+Write-Case 'end to end: a screenshot that differs from the baseline is listed with its percent, the file now and the baseline, and the exit code stays 0; the baseline is not touched' $true (& $holds {
+        $rcDiff.Exit -eq 0 -and $rcDiff.Out -clike '*## Screenshots to look at (1)*' -and $rcDiff.Out -cmatch "- ``monitor-states/stopped-armed-on-1000\.png`` $rcDot \d+\.\d\d% $rcDot now renders/[^/]+/run1/monitor-states\.shots/stopped-armed-on-1000\.png $rcDot baseline $rcGeneration/monitor-states/stopped-armed-on-1000\.png" -and
+        [IO.File]::ReadAllText($rcPointer) -ceq $rcPointerBefore -and @(Get-ChildItem -LiteralPath $rcRoot -Directory).Count -eq 1 -and (Get-HarnessSha256 $rcFile) -ceq $rcHashBefore })
+$rcVariant = {
+    param([string]$Leaf, [scriptblock]$Edit)
+    $doc = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($rcFile))
+    & $Edit $doc
+    $to = Join-Path $e2e.ResultDir $Leaf
+    [IO.File]::WriteAllText($to, (ConvertTo-HarnessJsonText -Value $doc), [Text.UTF8Encoding]::new($false))
+    $to
+}
+$rcRowOf = { param($Parsed) @($Parsed['runs'][0]['scenarios'] | Where-Object { $_['id'] -ceq 'monitor-states' })[0] }
+# Begin with an existing baseline that has no lock file, to catch even an attempted update.
+[IO.File]::Delete((Join-Path $rcRoot 'update.lock'))
+$rcSnapshot = {
+    @(Get-ChildItem -LiteralPath $rcRoot -Force | Sort-Object -Property Name -CaseSensitive | ForEach-Object { $_.Name }) -join "`n"
+}
+$rcListingBefore = & $rcSnapshot
+$rcPointerBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($rcPointer))
+$rcUpdateCases = @(
+    @{ L = 'a FAIL result'; S = 'FAIL'; X = 1; E = { param($d) $d['verdict'] = 'FAIL' } }
+    @{ L = 'an INCOMPLETE result'; S = 'INCOMPLETE'; X = 2; ExistingBaseline = $true; E = { param($d) $d['verdict'] = 'INCOMPLETE' } }
+    @{ L = 'a SKIPPED result'; S = 'SKIPPED'; X = 3; E = { param($d) $d['verdict'] = 'SKIPPED' } }
+    @{ L = 'a PASS result with a FAIL row'; S = 'FAIL'; X = 1; E = { param($d) (& $rcRowOf $d)['status'] = 'FAIL' } }
+    @{ L = 'a PASS result with a round problem'; S = 'INCOMPLETE'; X = 2; E = { param($d) $d['runs'][0]['index'] = 2 } }
+    @{ L = 'a PASS result with a run error'; S = 'INCOMPLETE'; X = 2; E = { param($d) $d['error'] = 'the run broke' } }
+)
+for ($rcUpdateIndex = 0; $rcUpdateIndex -lt $rcUpdateCases.Count; $rcUpdateIndex++) {
+    $c = $rcUpdateCases[$rcUpdateIndex]
+    $rcHeldFile = & $rcVariant "report-e2e-held-$rcUpdateIndex.json" $c.E
+    $rcHeldRoot = $c.ContainsKey('ExistingBaseline') ? $rcRoot : (Join-Path $Work "rc-baseline-held-$rcUpdateIndex")
+    $rcHeldUpdate = & $rcRun @('-Result', $rcHeldFile, '-Baseline', $rcHeldRoot, '-UpdateBaseline')
+    Write-Case "end to end: report.ps1 holds -UpdateBaseline for $($c.L) and exits $($c.X)" $true (& $holds {
+            $heldLine = "- baseline not updated: the report is $($c.S), not PASS"
+            $rcHeldUpdate.Exit -eq $c.X -and $rcHeldUpdate.Out.Contains("$heldLine`n", [StringComparison]::Ordinal) -and
+            $(if ($c.ContainsKey('ExistingBaseline')) {
+                    [string]::Equals((& $rcSnapshot), $rcListingBefore, [StringComparison]::Ordinal) -and
+                    [string]::Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($rcPointer)), $rcPointerBytes, [StringComparison]::Ordinal) -and
+                    $rcHeldUpdate.Out.Contains("- screenshots: 3 compared with baseline $rcGeneration, 1 changed over 5% (tolerance 24)", [StringComparison]::Ordinal)
+                } else { -not (Test-Path -LiteralPath $rcHeldRoot) })
+        })
+}
+$rcLongFile = & $rcVariant 'report-e2e-long-title.json' {
+    param($d)
+    $d['config'] = 'c' * (299 - "# reaper-harness PASS $rcDot  $rcDot build b1".Length)
+    $d['buildLabel'] = 'b1'
+}
+$rcLongOut = Join-Path $Work 'rc-long-title.md'
+$rcLong = & $rcRun @('-Result', $rcLongFile, '-Out', $rcLongOut)
+Write-Case 'end to end: report.ps1 -Out keeps the console title and exit suffix within 300 characters' $false (& $holds {
+        $consoleTitle = $rcLong.Out.TrimEnd("`n")
+        $rcLong.Exit -eq 0 -and ([IO.File]::ReadLines($rcLongOut) | Select-Object -First 1).Length -eq 299 -and
+        $consoleTitle.Length -le 300 -and $consoleTitle -cnotmatch '[\r\n]' -and
+        $consoleTitle.EndsWith(' (exit 0)', [StringComparison]::Ordinal) })
+$rcSameFile = & $rcVariant 'x.md' { param($d) }
+$rcSameHash = Get-HarnessSha256 $rcSameFile
+$rcSame = & $rcRun @('-Result', $rcSameFile, '-Out', $rcSameFile)
+Write-Case 'end to end: report.ps1 rejects the same x.md as -Result and -Out with exit 64' $true (& $holds {
+        $rcSame.Exit -eq 64 -and $rcSame.Out -clike 'USAGE: -Out is the result file itself*' -and
+        (Get-HarnessSha256 $rcSameFile) -ceq $rcSameHash })
+
+$rcCases = @(
+    @{ L = 'a FAIL row'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'FAIL'; $d['verdict'] = 'FAIL' }; A = @(); X = 1; W = '*- monitor-states FAIL*' }
+    @{ L = 'a FAIL row in a result that says PASS'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'FAIL' }; A = @(); X = 1; W = '# reaper-harness FAIL*' }
+    @{ L = 'an INCOMPLETE row'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'INCOMPLETE'; $d['verdict'] = 'INCOMPLETE' }; A = @(); X = 2; W = '*- monitor-states INCOMPLETE*' }
+    @{ L = 'a result that says SKIPPED'; E = { param($d) $d['verdict'] = 'SKIPPED'; $d['skipReasons'] = @('a REAPER is running'); $d['runs'] = @() }; A = @(); X = 3; W = '*- skipped: a REAPER is running*' }
+    @{ L = 'a SKIPPED result with an INCOMPLETE row'; E = { param($d) $d['verdict'] = 'SKIPPED'; (& $rcRowOf $d)['status'] = 'INCOMPLETE' }; A = @(); X = 3; W = '# reaper-harness SKIPPED*' }
+    @{ L = 'a SKIPPED result with a FAIL row'; E = { param($d) $d['verdict'] = 'SKIPPED'; (& $rcRowOf $d)['status'] = 'FAIL' }; A = @(); X = 1; W = '# reaper-harness FAIL*' }
+    @{ L = 'an error of the run in a result whose rows all passed'; E = { param($d) $d['error'] = 'the run broke' }; A = @(); X = 2; W = '*- stopped on an unexpected error: the run broke*' }
+    @{ L = '-Expect with an id that has no row'; E = { param($d) }; A = @('-Expect', 'no-such-scenario'); X = 2; W = '*- no-such-scenario INCOMPLETE: no result row (run 1)*' }
+    @{ L = 'a listing'; E = { param($d) $d['listing'] = [ordered]@{ kind = 'scenarios' } }; A = @(); X = 64; W = 'USAGE: -Result is a listing*' }
+)
+$rcCount = 0
+foreach ($c in $rcCases) {
+    $rcCount++
+    $got = & $rcRun (@('-Result', (& $rcVariant "report-e2e-$rcCount.json" $c.E)) + $c.A)
+    Write-Case "end to end: report.ps1 over $($c.L): exit $($c.X) ($($got.Exit))" $true (& $holds { $got.Exit -eq $c.X -and $got.Out -clike $c.W })
+}
+$rcHeld = & $rcVariant 'report-e2e-locked.json' { param($d) }
+$rcLock = [IO.File]::Open($rcHeld, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+try { $rcLocked = & $rcRun @('-Result', $rcHeld) } finally { $rcLock.Dispose() }
+Write-Case "end to end: report.ps1 over a result file that is locked: exit 2, no verdict and no usage error ($($rcLocked.Exit))" $true (& $holds { $rcLocked.Exit -eq 2 -and $rcLocked.Out -clike 'INCOMPLETE: the report stopped on an unexpected error and gives no verdict: *' })
+$rcDefault = Join-Path (Get-HarnessDefaultCfgDir) 'baseline'
+$rcUsage = @(
+    @{ L = 'no result file'; A = @('-Result', (Join-Path $Work 'nowhere.json')); W = 'USAGE: -Result must be an existing file*' }
+    @{ L = '-MaxLines 9'; A = @('-Result', $rcFile, '-MaxLines', '9'); W = 'USAGE: -MaxLines*' }
+    @{ L = '-UpdateBaseline without -Baseline'; A = @('-Result', $rcFile, '-UpdateBaseline'); W = 'USAGE: -UpdateBaseline needs -Baseline*' }
+    @{ L = 'an option it does not have'; A = @('-Result', $rcFile, '-Bogus', '1'); W = 'USAGE: unexpected argument: -Bogus*' }
+    @{ L = 'a stray value'; A = @($rcFile); W = 'USAGE: unexpected argument*' }
+    @{ L = '-Baseline in the default REAPER resource directory'; A = @('-Result', $rcFile, '-Baseline', $rcDefault, '-UpdateBaseline'); W = 'REFUSED: -Baseline is the default REAPER resource directory*' }
+    @{ L = '-Result in the default REAPER resource directory'; A = @('-Result', (Join-Path (Get-HarnessDefaultCfgDir) 'result.json')); W = 'REFUSED: -Result is the default REAPER resource directory*' }
+    @{ L = '-Out without .md'; A = @('-Result', $rcFile, '-Out', $rcPointer); W = 'USAGE: -Out must end in .md*' }
+    @{ L = '-Out inside -Baseline'; A = @('-Result', $rcFile, '-Baseline', $rcRoot, '-Out', (Join-Path $rcRoot 'report.md')); W = 'USAGE: -Out must be outside -Baseline*' }
+    @{ L = 'an exponent threshold'; A = @('-Result', $rcFile, '-Threshold', '5e0'); W = 'USAGE: -Threshold*' }
+    @{ L = 'a fractional tolerance'; A = @('-Result', $rcFile, '-Tolerance', '0.5'); W = 'USAGE: -Tolerance*' }
+)
+foreach ($c in $rcUsage) {
+    $got = & $rcRun $c.A
+    Write-Case "end to end: report.ps1 with $($c.L): exit 64 and the reason ($($got.Exit))" $true (& $holds { $got.Exit -eq 64 -and $got.Out -clike $c.W })
+}
+Write-Case 'end to end: report.ps1 refused a baseline in the default REAPER resource directory without making anything there' $true (-not (Test-Path -LiteralPath $rcDefault))
+$rcDefaultLink = Join-Path (Get-HarnessDefaultCfgDir) 'outgoing.md'
+$null = New-Item -ItemType Junction -Path $rcDefaultLink -Target (Split-Path -Parent $rcFile)
+try {
+    $rcOutRefused = & $rcRun @('-Result', $rcFile, '-Out', $rcDefaultLink)
+    Write-Case 'end to end: the parent of -Out is refused even when the output points away from the default directory' $true (
+        $rcOutRefused.Exit -eq 64 -and $rcOutRefused.Out -clike 'REFUSED: -Out is the default REAPER resource directory*')
+} finally { [IO.Directory]::Delete($rcDefaultLink) }
+$rcLinkedOut = Join-Path $Work 'linked-output.md'
+$null = New-Item -ItemType Junction -Path $rcLinkedOut -Target (Split-Path -Parent $rcFile)
+try {
+    $rcRejectedLink = & $rcRun @('-Result', $rcFile, '-Out', $rcLinkedOut)
+    Write-Case 'end to end: a reparse point at -Out is refused with exit 64' $true (
+        $rcRejectedLink.Exit -eq 64 -and $rcRejectedLink.Out -clike 'REFUSED: -Out is a link or junction*')
+} finally { [IO.Directory]::Delete($rcLinkedOut) }
+foreach ($rcThreshold in '.5', '5.0000001', '5.') {
+    $rcDecimal = & $rcRun @('-Result', $rcFile, '-Threshold', $rcThreshold, '-Tolerance', '0255')
+    Write-Case "end to end: report.ps1 accepts threshold $rcThreshold and integer tolerance 0255" $false (
+        $rcDecimal.Exit -eq 0 -and $rcDecimal.Out -clike '# reaper-harness PASS*')
+}
+$rcMissingValue = & $rcRun @('-Result', $rcFile, '-Threshold')
+Write-Case 'end to end: the PowerShell binder still gives exit 1 for a missing option value' $true ($rcMissingValue.Exit -eq 1)
+$rcIsolated = Join-Path $Work 'report-missing-module'
+$rcIsolatedSrc = [IO.Directory]::CreateDirectory((Join-Path $rcIsolated 'src')).FullName
+$rcIsolatedScript = Join-Path $rcIsolated 'report.ps1'
+Copy-Item -LiteralPath $rcScript -Destination $rcIsolatedScript
+foreach ($rcMissingModule in 'Scenarios.psm1', 'Summary.psm1') {
+    if ($rcMissingModule -ceq 'Summary.psm1') {
+        Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -File -Filter '*.psm1' |
+            Where-Object Name -cne 'Summary.psm1' | Copy-Item -Destination $rcIsolatedSrc
+    }
+    $rcImportFailure = & $rcRun @('-Result', $rcFile) $rcIsolatedScript
+    Write-Case "end to end: missing $rcMissingModule gives a masked INCOMPLETE with exit 2" $true (
+        $rcImportFailure.Exit -eq 2 -and $rcImportFailure.Out -clike 'INCOMPLETE: the report stopped on an unexpected error*' -and
+        $rcImportFailure.Out -cnotmatch '[A-Za-z]:[\\/]|\\\\' -and $rcImportFailure.Err -ceq '')
+}
 # A render judged by what the plugin reports: the driver renders between two readings, the audio is compared as ever
 $reportRenderChange = {
     param($c)
