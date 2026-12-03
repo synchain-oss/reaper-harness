@@ -55,6 +55,9 @@ pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg 
 # 运行
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
+# 把一个结果文件做成简短的 Markdown 报告，并给出相对基线变了的截图（不会启动 REAPER）
+pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\reaper-harness\baseline
+
 # 工具自己的自测（不需要 REAPER）
 pwsh run.ps1 -SelfTest
 ```
@@ -63,6 +66,8 @@ pwsh run.ps1 -SelfTest
 参见[选择场景](docs/USAGE.md#picking-scenarios)。
 
 退出码：0 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
+
+`report.ps1` 把一个结果文件做成简短的报告，写出哪些没通过、哪些截图有变化（[验收报告](docs/USAGE.md#acceptance-report)）；退出码：0 全部 PASS，1 FAIL，2 INCOMPLETE 或 SKIPPED，64 被护栏拒绝或用法错误。
 
 ## 在你的插件项目里使用
 

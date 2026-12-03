@@ -282,6 +282,100 @@ file was written.
 
 `doctor.ps1` exits 0 when ready, 2 when the check itself stopped on an unexpected error, 3 when `run.ps1` would be SKIPPED, 64 when refused.
 
+## Acceptance report
+
+```powershell
+pwsh report.ps1 -Result D:\reaper-harness\results\<time>-my-plugin-<label>.json -Out report.md
+pwsh report.ps1 -Result <result.json> -Baseline D:\reaper-harness\baseline [-UpdateBaseline]
+```
+
+`report.ps1` reads one result file and writes a short Markdown report: what did not pass, and which screenshots look
+different from the ones you accepted before. It never starts REAPER and never reads or writes the default resource
+directory. It writes `-Out` and, with `-UpdateBaseline`, the baseline directory. The full detail stays in the result
+file ([RESULTS.md](RESULTS.md)).
+
+| option | |
+|---|---|
+| `-Result <file>` | required result JSON from a run, outside the default REAPER resource directory |
+| `-Expect <id,id...>` | extra scenario ids that must have a result row in every round |
+| `-Out <file.md>` | write the report to a Markdown file; the console gets the first line and the exit code |
+| `-MaxLines <n>` | 10 to 1000, default 40: the report never has more lines |
+| `-Baseline <dir>` | the screenshots are compared with the baseline kept there |
+| `-UpdateBaseline` | after the report, make the screenshots of this result the new baseline; needs `-Baseline` |
+| `-Threshold <percent>` | decimal from 0 to 100, default 5; use a dot for decimals |
+| `-Tolerance <n>` | integer from 0 to 255, default 24; a pixel changes if any channel differs by more than this |
+
+`-Out` uses UTF-8 without a BOM and LF line endings. Its parent directory must exist. The file must end in `.md`, be
+outside the baseline and the default REAPER resource directory, and be separate from the result file. Links and
+junctions at the output path are refused. A listing, a result from another tool or schema, and invalid JSON are
+usage errors. A missing option value is handled by PowerShell's parameter binder, which exits with code 1.
+
+```text
+# reaper-harness FAIL · my-plugin · build abc123
+- scenarios: 1 PASS, 1 FAIL, 0 INCOMPLETE · 2 rounds · 25 s · REAPER started 6 times
+- tool 0.2.0 0123456789ab · started 2026-11-01T09:12:44.1234567Z · r2.json
+- picked: -Tags ui
+- screenshots: 1 compared with baseline 20261203-064401-199, 1 changed over 5% (tolerance 24)
+
+## Not passed (1)
+- scn-a FAIL (runs 1, 2 of 2): armed: the window of gain was held 1000 of 2000 ms
+
+## Screenshots to look at (1)
+- `scn-a/armed-0.png` · 41.00% (run 1), 43.50% (run 2) · rounds differ · now renders/20261101-091244/run2/scn-a.shots/armed-0.png · baseline 20261203-064401-199/scn-a/armed-0.png
+```
+
+The scenario counts are of ids, not of rows: an id is the worst status of its rounds. The first line of each entry
+under "Not passed" is the problem of its first row with that status, in the words of the result file, and says in
+which rounds the id was not PASS. A scenario of the result's selection or of `-Expect` that has no row in some round
+is INCOMPLETE ("no result row"). A round whose own checks failed has a line of its own (`- round 1 FAIL: ...`): the
+module check, a changed default resource directory, a REAPER process left behind, a REAPER that could not be ended, or
+a stop of the rounds. Text taken from the result is shown on one line with drive and UNC paths replaced by `<path>`
+(whatever follows a path on its line goes with it, as in the result file) and cut at 300 characters.
+
+`-MaxLines` is a hard cap. The header comes first; the lines left go one at a time to "Not passed" and "Screenshots to
+look at" in turn, and a section that is cut ends its heading with `(k more in the result file)` or `(k more not
+shown)`. With no room at all for a heading the section is left out, and the screenshots line of the header still says
+how many changed.
+
+Screenshots are named `<scenario id>/<file>` and compared pixel by pixel with `<baseline>/<generation>/<key>`. One is
+listed when more than `-Threshold` percent of its pixels changed, when the baseline has no image of it (100%), when
+its size differs (100%, both sizes given), when it could not be decoded (the reason given), when its file is missing
+or is not the file the result recorded (its SHA-256), and, with several rounds, when round 2 or later differs from
+round 1. A key first seen in a later round is listed as `not in run 1`. The most changed come first. Identical
+files are reported as unchanged without decoding. Other comparisons decode non-interlaced 8-bit RGB or RGBA PNGs
+with at most 50 million pixels and check the chunk CRCs and zlib checksum. Images over 64 MiB and paths through
+links in the screenshot or baseline tree are listed as unusable for comparison.
+
+The header counts keys that could be compared with the baseline in at least one round and keys that exceeded the
+threshold against it. It also counts keys with a comparison problem, including those without a baseline image.
+**Changed screenshots never change the exit code**.
+
+The baseline is a directory of your own that is neither inside a git working tree, nor a link or junction, nor the
+default resource directory (exit 64: screenshots stay on this machine and out of every repository). It holds
+`current.txt`, one line with the name of the current generation, and a directory per generation named
+`<yyyyMMdd-HHmmss-fff>`, each with `<scenario id>/<file>.png`. Without `current.txt` (or without the directory) there
+is no baseline yet, and the report says so; nothing is made unless you give `-UpdateBaseline`. That makes a new
+generation from the images in round 1, verifies the written images by SHA-256, carries over the images of scenarios
+this run did not pick, and moves `current.txt` last. The updater holds an exclusive lock on `update.lock` in the
+baseline root and checks that `current.txt` still names the generation the report used. If publication fails, the
+update removes its own staging or generation directory and keeps the previous pointer. Old generations are kept
+until you remove them.
+
+Two things measured on a real plugin. An editor may need a few seconds after its window opens before its page shows,
+so take the shots after that: with a web-view editor, `at` of 3000 ms or more was late enough. And with the defaults
+(`-Tolerance 24`, `-Threshold 5`), 13 transport scenarios of one plugin gave no false change from one run to the next.
+
+| code | |
+|---|---|
+| 0 | PASS: the result and every scenario of the report passed |
+| 1 | a FAIL, in the result's verdict or in any scenario |
+| 2 | INCOMPLETE, including missing evidence, a SKIPPED result, an unexpected error, or a failed update |
+| 64 | guard refusal or usage error |
+
+The code is the worst of the result's own verdict and every scenario of the report, so a result file that says PASS
+but holds a FAIL row exits 1. As with `run.ps1`, an option given without its value never reaches the script:
+PowerShell refuses it and exits 1.
+
 ## Self-test
 
 ```powershell

@@ -53,6 +53,7 @@ $script:SendModes = @{ post = 0; prefx = 1; pre = 3 } # REAPER's send modes: pos
 $script:JsfxNames = 'harness-pdc-delay' # the JSFX in jsfx/ a configuration can name (the others are tools of the transport kind)
 
 function Get-HarnessTagPattern { $script:TagPattern }
+function Get-HarnessScenarioIdPattern { $script:ScenarioIdPattern }
 function Get-TagSpec { SArr (SStr $script:TagPattern) -Min 1 -Max 16 -Unique }
 
 function New-HarnessSpec {
@@ -1268,4 +1269,4 @@ function Read-HarnessConfigExtensions([Parameter(Mandatory)][string]$Path) {
 }
 
 Export-ModuleMember -Function Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
-    Get-HarnessTagPattern, Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames
+    Get-HarnessTagPattern, Get-HarnessScenarioIdPattern, Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames
