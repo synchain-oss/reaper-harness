@@ -364,6 +364,8 @@ until you remove them.
 Two things measured on a real plugin. An editor may need a few seconds after its window opens before its page shows,
 so take the shots after that: with a web-view editor, `at` of 3000 ms or more was late enough. And with the defaults
 (`-Tolerance 24`, `-Threshold 5`), 13 transport scenarios of one plugin gave no false change from one run to the next.
+A run of the report on a real REAPER, with a baseline made, one image of it edited by hand and a `-Repeat 2` run, is in
+a [validation record](validation/2026-12-03-acceptance-report.md).
 
 | code | |
 |---|---|
