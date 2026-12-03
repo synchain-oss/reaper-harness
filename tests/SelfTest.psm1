@@ -5963,10 +5963,10 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'report: a line of 300 characters stays as it is, one of 301 is cut to 299 and an ellipsis' $false ((& $cutOf 290).Length -eq 300 -and (& $cutOf 290) -cnotlike "*$ellipsis" -and (& $cutOf 291).Length -eq 300 -and (& $cutOf 291) -ceq ((& $cutOf 291).Substring(0, 299) + $ellipsis) -and (& $cutOf 5000).Length -eq 300)
     $pair = [string][char]0xD83D + [char]0xDE00
     foreach ($pairAt in 299, 300) {
-        $prefix = 'x' * ($pairAt - 1 - '- a FAIL: '.Length)
-        $pairLine = @(& $report (& $one1 (& $rowOf 'a' 'FAIL' ($prefix + $pair + 'tail')) 'FAIL'))[-1]
+        $pairPad = 'x' * ($pairAt - 1 - '- a FAIL: '.Length)
+        $pairLine = @(& $report (& $one1 (& $rowOf 'a' 'FAIL' ($pairPad + $pair + 'tail')) 'FAIL'))[-1]
         & $add "report: a surrogate pair starting at character $pairAt is cut as a unit" $false (
-            $pairLine.Length -eq $pairAt -and [string]::Equals($pairLine, "- a FAIL: $prefix$ellipsis", [StringComparison]::Ordinal))
+            $pairLine.Length -eq $pairAt -and [string]::Equals($pairLine, "- a FAIL: $pairPad$ellipsis", [StringComparison]::Ordinal))
     }
     $maskedRow = & $rowOf 'a' 'FAIL' "file C:\sample\clip.png`nnext line survived"
     & $add 'report: masking a path on one line preserves the next line' $false (
@@ -6536,7 +6536,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         -not $contended.Ok -and $contended.Reason -ceq 'another baseline update is running' -and $elapsed.ElapsedMilliseconds -ge 9900 -and
         @(Get-ChildItem -LiteralPath $waiting.Root -Directory -Force).Count -eq 1)
     $summaryModule = (Get-Command Update-HarnessSummaryBaseline).Module
-    $shareLock = & $summaryModule { param($Root) Open-SummaryBaselineLock $Root } $waiting.Root
+    $shareLock = & $summaryModule { param($LockRoot) Open-SummaryBaselineLock $LockRoot } $waiting.Root
     try {
         $readable = @(foreach ($share in (0..7 + 16..23)) {
             try {
