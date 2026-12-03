@@ -55,7 +55,7 @@ Import-Module (Join-Path $PSScriptRoot 'Scenarios.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Capture.psm1') -ErrorAction Stop
 
-$script:ToolVersion = '0.2.0'
+$script:ToolVersion = '0.2.1'
 $script:Hex40 = '^[0-9a-f]{40}$'
 
 function Get-HarnessGitCommit([string]$Root) {
