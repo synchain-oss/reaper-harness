@@ -164,7 +164,7 @@ function Get-HarnessSummaryEntries {
         if ($claimIndex -isnot [long] -or $claimIndex -lt 1 -or $claimIndex -gt $runList.Count -or -not $indices.Add($claimIndex)) { $brokenIndex = $true }
         foreach ($row in @(Get-SummaryList (Get-SummaryField $runList[$k - 1] 'scenarios'))) {
             $kind = Get-SummaryField $row 'kind'
-            $aux = $kind -is [string] -and $kind -cmatch '\A(?:learn|internal|params|classes)\z' # learning and a round's own error: no scenario
+            $aux = $kind -is [string] -and $kind -cmatch '\A(?:learn|internal|params|classes)\z' # learning, a round's own error, the listings: no scenario has these kinds (extensions cannot register them)
             $groupKey = $aux ? "aux:$($row['id'])" : [string]$row['id']
             if (-not $rowsOf.ContainsKey($groupKey)) { $rowsOf[$groupKey] = [Collections.Generic.List[object]]::new(); $order.Add($groupKey) }
             $rowsOf[$groupKey].Add([pscustomobject]@{ Round = $k; Status = (Get-SummaryStatus (Get-SummaryField $row 'status')); Data = $row; Missing = $false; Aux = $aux })

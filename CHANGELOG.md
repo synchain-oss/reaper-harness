@@ -6,16 +6,17 @@ stays backward compatible or raises that number, and the entry of that version s
 
 ## v0.2.1 (2026-12-03)
 
-The third preview release, with #31 to #33. Configuration `schema: 1`, result file `schema: 1`, as in v0.2.0: the new
-configuration key `tags` is optional and the result file only gains `selection`. A v0.2.0 configuration runs as
-before, except for these, each with what to change: a send whose `to` names its track in another case is refused
+The third preview release, with #31 to #33 and #36. Configuration `schema: 1`, result file `schema: 1`, as in v0.2.0:
+the new configuration key `tags` is optional and the result file only gains `selection`. A v0.2.0 configuration runs
+as before, except for these, each with what to change: a send whose `to` names its track in another case is refused
 before REAPER starts (write the track's name exactly; before, the send was left out of the project without a word); a
 `parent` in another case was refused before too and now says why (write the parent's name exactly); a name or
 reference that matched another only through an ignorable character, such as a soft hyphen, no longer matches it and is
-refused like any other unknown name (write it exactly as the name it refers to). One change needs nothing: every
-completed run, except a listing or a SKIPPED run, records the statuses of its scenarios for `-Rerun failed` in a file
-of the private configuration directory, which REAPER never reads. `report.ps1`, `-Tags` and `-Rerun` are new. The
-entries below give the details.
+refused like any other unknown name (write it exactly as the name it refers to); an extension that registers the kind
+`learn`, `internal`, `params` or `classes` is refused (rename the kind: these are the kinds of the rows the harness
+writes itself). One change needs nothing: every completed run, except a listing or a SKIPPED run, records the statuses
+of its scenarios for `-Rerun failed` in a file of the private configuration directory, which REAPER never reads.
+`report.ps1`, `-Tags` and `-Rerun` are new. The entries below give the details.
 
 ### Added
 
@@ -32,6 +33,8 @@ entries below give the details.
 ### Fixed
 
 - Configuration validation uses ordinal string comparisons so ignorable characters cannot make distinct values match.
+- An extension cannot register `learn`, `internal`, `params` or `classes`, the kinds of the rows the harness writes
+  itself. `report.ps1` tells those rows apart by their kind, so a scenario of such a kind was reported as missing.
 - Runs that end before picking scenarios preserve the existing rerun record, including when that record is corrupt.
 - A send that names a track in another case is refused; before, the send was left out of the project without a word.
   A folder parent in another case was refused before too, and the message now gives the reason. Projects match send
