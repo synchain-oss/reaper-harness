@@ -478,6 +478,6 @@ function Update-HarnessScanCache {
     [pscustomobject]@{ Dirs = $scanDirs.Count; Scanned = $scan.Items.Count; Added = $r.Added; Replaced = $r.Replaced; Removed = $r.Removed; Unshielded = $scan.Unshielded }
 }
 
-Export-ModuleMember -Function Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
+Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
     Get-HarnessResourceHash, Get-HarnessResourceCheck, Get-HarnessPluginEntry, Install-HarnessPlugins, Get-HarnessJsfxInfo, Install-HarnessJsfx, Install-HarnessToolJsfx, Install-HarnessFeedWav, Get-HarnessCacheKey, ConvertTo-HarnessCacheStamp, Update-HarnessScanCacheText,
     Get-HarnessForeignScanDirs, Get-HarnessScanItems, Update-HarnessScanCache, Get-HarnessSha256, Get-HarnessPluginPathValue, Set-HarnessPluginPath

@@ -4,7 +4,7 @@
 #   Get-HarnessPreflight        reasons to skip the whole suite (nothing is started when there is one)
 #   Test-HarnessListRequest     what the -List options of run.ps1 ask for (a parameter or class listing instead of the
 #                               scenarios)
-#   Select-HarnessScenarios     what -Only and -NoNegative pick (nothing picked is a usage error)
+#   Select-HarnessScenarios     what -Only, -Tags, -Rerun failed and -NoNegative pick
 #   Get-HarnessWorstStatus      worst of a set of outcomes; an empty set is INCOMPLETE, never PASS
 #   Get-HarnessRunVerdict       a round: the worst row, but FAIL whenever the default resource directory changed or a
 #                               process of this round was left behind, and at least INCOMPLETE when that directory could
@@ -228,14 +228,35 @@ function Invoke-HarnessNegativeRow {
 # cases come after the configuration's own (the one of the transport kind only when the configuration has a transport
 # scenario). An invalid regex, or nothing picked, is a usage error: a round with
 # zero cases has no conclusion and must not end as PASS.
+function Get-HarnessConfiguredNegatives($Config) {
+    @($Config.Negative) + @(Get-HarnessBuiltinNegatives -Transport:(@($Config.Scenarios | Where-Object { $_.kind -ceq 'transport' }).Count -gt 0))
+}
+
 function Select-HarnessScenarios {
-    param([Parameter(Mandatory)]$Config, [string]$Only = '', [switch]$NoNegative)
+    param([Parameter(Mandatory)]$Config, [string]$Only = '', [string[]]$TagFilter = @(), [string[]]$Pick, [switch]$NoNegative)
+    $all = @(Get-HarnessConfiguredNegatives $Config)
+    $tagSet = $null
+    if ($TagFilter.Count) {
+        $knownTags = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($item in (@($Config.Scenarios) + @($Config.Negative))) { foreach ($itemTag in $item.tags) { $null = $knownTags.Add($itemTag) } }
+        foreach ($tag in $TagFilter) { if (-not $knownTags.Contains($tag)) { Stop-Usage "-Tags: the configuration has no scenario tagged '$tag'" } }
+        $tagSet = [Collections.Generic.HashSet[string]]::new([string[]]$TagFilter, [StringComparer]::Ordinal)
+    }
     if ($Only) { try { $null = [regex]::new($Only) } catch { Stop-Usage "-Only is not a valid regex: $($_.Exception.Message)" } }
-    $positive = @($Config.Scenarios | Where-Object { -not $Only -or $_.id -match $Only })
-    $all = @($Config.Negative) + @(Get-HarnessBuiltinNegatives -Transport:(@($Config.Scenarios | Where-Object { $_.kind -ceq 'transport' }).Count -gt 0))
-    $negative = $NoNegative ? @() : @($all | Where-Object { -not $Only -or $_.id -match $Only })
+    $isPicked = {
+        (-not $Only -or $_.id -match $Only) -and
+        ($null -eq $tagSet -or (-not $_.builtin -and @($_.tags | Where-Object { $tagSet.Contains($_) }).Count -gt 0))
+    }
+    $positive = @($Config.Scenarios | Where-Object $isPicked)
+    $negative = $NoNegative ? @() : @($all | Where-Object $isPicked)
     if ($positive.Count + $negative.Count -eq 0) {
+        if ($TagFilter.Count) { Stop-Usage '-Tags and the other selection options picked no scenario' }
         Stop-Usage ("-Only '{0}' picked no scenario{1}" -f $Only, ($NoNegative ? ' (negative cases are not run with -NoNegative)' : ''))
+    }
+    if ($PSBoundParameters.ContainsKey('Pick')) {
+        $exactIds = [Collections.Generic.HashSet[string]]::new([string[]]@($Pick), [StringComparer]::Ordinal)
+        $positive = @($positive | Where-Object { $exactIds.Contains($_.id) })
+        $negative = @($negative | Where-Object { $exactIds.Contains($_.id) })
     }
     [pscustomobject]@{ Positive = $positive; Negative = $negative }
 }
@@ -245,28 +266,39 @@ function Select-HarnessScenarios {
 # commas (or blanks: PowerShell hands an array to a string parameter joined by blanks). $null without -List; otherwise
 # @{ Kind (params or classes); Plugins (ids, $null: every plugin); Params (exact names to sweep, $null: no sweep); Values
 # (normalized values of the sweep, in order; $null without one) }. A listing runs once and runs no scenario: -Only,
-# -NoNegative and -Repeat do not go with it (-Repeat 1 neither: given is given). A sweep needs exactly one plugin, and a
+# -Tags, -Rerun, -NoNegative and -Repeat do not go with it (-Repeat 1 neither: given is given). A sweep needs exactly one plugin, and a
 # class listing has none. Invoke-HarnessSuite checks
 # the ids against the configuration.
 $script:ListOptions = 'ListPlugin', 'ListParam', 'ListParamFile', 'ListValues'
 # A sweep is for writing a configuration: its names follow the configuration's parameter-name rule, anchored with \A..\z
 $script:SweepNamePattern = (Get-HarnessParamNamePattern) -replace '^\^', '\A' -replace '\$$', '\z'
 $script:SweepDefault = 0, 0.25, 0.5, 0.75, 1
+function Split-HarnessOptionList([string]$Joined) { $Joined.Trim() -split '\s*,\s*|\s+' }
+
+function Get-HarnessTagFilter([string]$Text) {
+    $pattern = Get-HarnessTagPattern
+    $anchoredPattern = $pattern -replace '^\^', '\A' -replace '\$$', '\z'
+    $once = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($tag in (Split-HarnessOptionList $Text)) {
+        if ($tag -cnotmatch $anchoredPattern) { Stop-Usage "-Tags: '$tag' must match $pattern" }
+        if ($once.Add($tag)) { $tag }
+    }
+}
+
 function Test-HarnessListRequest {
     param([Parameter(Mandatory)][System.Collections.IDictionary]$Bound)
     $given = [Collections.Generic.HashSet[string]]::new([string[]]@($Bound.get_Keys()), [StringComparer]::OrdinalIgnoreCase)
-    $split = { param([string]$Joined) $Joined.Trim() -split '\s*,\s*|\s+' }
     if (-not $given.Contains('List')) {
         foreach ($o in $script:ListOptions) { if ($given.Contains($o)) { Stop-Usage "-$o needs -List params$(($o -ceq 'ListPlugin') ? ' or -List classes' : '')" } }
         return $null
     }
     $kind = [string]$Bound['List']
     if ($kind -cnotin 'params', 'classes') { Stop-Usage '-List: only "params" or "classes" can be listed' }
-    foreach ($o in 'Only', 'NoNegative', 'Repeat') { if ($given.Contains($o)) { Stop-Usage "-$o does not go with -List: a listing runs no scenario, and runs once" } }
+    foreach ($o in 'Only', 'NoNegative', 'Repeat', 'Tags', 'Rerun') { if ($given.Contains($o)) { Stop-Usage "-$o does not go with -List: a listing runs no scenario, and runs once" } }
     if ($kind -ceq 'classes') { foreach ($o in 'ListParam', 'ListParamFile', 'ListValues') { if ($given.Contains($o)) { Stop-Usage "-$o does not go with -List classes: it is for a parameter sweep" } } }
     $ids = $null
     if ($given.Contains('ListPlugin')) {
-        $ids = @(& $split ([string]$Bound['ListPlugin']))
+        $ids = @(Split-HarnessOptionList ([string]$Bound['ListPlugin']))
         $once = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($id in $ids) {
             if (-not $id) { Stop-Usage '-ListPlugin: an empty plugin id (ids are separated by commas)' }
@@ -291,7 +323,7 @@ function Test-HarnessListRequest {
     if ($given.Contains('ListValues')) {
         if ($null -eq $sweep) { Stop-Usage '-ListValues needs -ListParam or -ListParamFile: values are for a sweep' }
         $picked = [Collections.Generic.List[double]]::new()
-        foreach ($t in (& $split ([string]$Bound['ListValues']))) {
+        foreach ($t in (Split-HarnessOptionList ([string]$Bound['ListValues']))) {
             $v = 0.0
             if (-not [double]::TryParse($t, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v) -or -not [double]::IsFinite($v) -or $v -lt 0 -or $v -gt 1) {
                 Stop-Usage "-ListValues: '$t' is not a number from 0 to 1 (values are separated by commas, with a dot as the decimal point)"
@@ -349,13 +381,132 @@ function Get-HarnessLearnGap {
     ''
 }
 
+function Get-HarnessRerunKey([string]$ConfigPath) {
+    $baseDir = (Get-Location -PSProvider FileSystem).ProviderPath
+    $bytes = [Text.Encoding]::UTF8.GetBytes([IO.Path]::GetFullPath($ConfigPath, $baseDir).ToLowerInvariant())
+    [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+
+$script:RerunSubdir = 'Data\reaper-harness\rerun'
+
+function Get-HarnessRerunPath([string]$key) {
+    $path = Get-HarnessPinnedCfgDir
+    foreach ($part in (($script:RerunSubdir -split '\\') + "$key.json")) {
+        $path = Join-Path $path $part
+        $attributes = try { [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'the rerun record or one of its parent directories is a link' }
+    }
+    $path
+}
+
+function Test-HarnessRerunTime($Value) {
+    $Value -is [string] -and $Value -cmatch '\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\z' -and
+        [DateTimeOffset]::TryParse($Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]([DateTimeOffset]::MinValue))
+}
+
+# A missing file is distinct from one that exists but cannot be used.
+function Read-HarnessRerunState([string]$RecordPath) {
+    $rawText = try { [IO.File]::ReadAllText($RecordPath) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
+    if (-not $rawText.TrimStart().StartsWith([char]'{')) { throw [FormatException]::new('invalid rerun record') } # a root array would unroll to its element
+    $record = try { ConvertFrom-HarnessJson $rawText }
+    catch { throw [FormatException]::new("invalid rerun record: $($_.Exception.Message)") }
+    if ($record -isnot [Collections.IDictionary] -or $record.get_Count() -ne 4 -or
+        $record['schema'] -isnot [long] -or $record['schema'] -ne 1 -or
+        $record['config'] -isnot [string] -or $record['config'] -cnotmatch '\A[a-z0-9-]{1,40}\z' -or
+        -not (Test-HarnessRerunTime $record['updatedUtc']) -or $record['scenarios'] -isnot [array]) {
+        throw [FormatException]::new('invalid rerun record')
+    }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $record['scenarios']) {
+        if ($entry -isnot [Collections.IDictionary] -or $entry.get_Count() -ne 3 -or
+            $entry['id'] -isnot [string] -or $entry['id'] -cnotmatch '\A[a-z0-9][a-z0-9-]{0,79}\z' -or
+            $entry['status'] -isnot [string] -or $entry['status'] -cnotmatch '\A(?:PASS|FAIL|INCOMPLETE)\z' -or
+            -not (Test-HarnessRerunTime $entry['startedUtc']) -or -not $ids.Add($entry['id'])) { throw [FormatException]::new('invalid rerun scenario entry') }
+    }
+    $record
+}
+
+function Get-HarnessRerunPick($ConfigData, [string]$ConfigPath) {
+    try { $record = Read-HarnessRerunState (Get-HarnessRerunPath (Get-HarnessRerunKey $ConfigPath)) }
+    catch { Stop-Usage '-Rerun failed: the earlier record could not be read; run once without -Rerun' }
+    if ($null -eq $record) { Stop-Usage '-Rerun failed: no earlier run of this configuration is recorded in this configuration directory' }
+    $knownIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($item in (@($ConfigData.Scenarios) + @(Get-HarnessConfiguredNegatives $ConfigData))) { $null = $knownIds.Add($item.id) }
+    $failedIds = @($record['scenarios'] | Where-Object { $_['status'] -cmatch '\A(?:FAIL|INCOMPLETE)\z' } | ForEach-Object { $_['id'] })
+    $removedIds = @($failedIds | Where-Object { -not $knownIds.Contains($_) })
+    if ($removedIds.Count) { Write-HarnessLine "-Rerun failed: ignoring ids no longer in the configuration: $($removedIds -join ', ')" }
+    $failedIds | Where-Object { $knownIds.Contains($_) }
+}
+
+# Pure reduction. A row's own status and shared round checks determine its status independently of other rows.
+function Get-HarnessRerunEntries($Outcome) {
+    $checks = @{}
+    $rowsByRound = @{}
+    foreach ($round in $Outcome.runs) {
+        $shared = @{
+            RowStatuses = @($round.moduleCheck.status); CfgChanged = $round.defaultCfgDir.changed.Count -gt 0
+            CfgUnreadable = $round.defaultCfgDir.unreadable.Count -gt 0; Residual = $round.UnreportedProcesses
+            StillRunning = $round.stillRunning
+        }
+        $checks[$round.index] = Get-HarnessRunVerdict @shared
+        $rowsById = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+        foreach ($row in $round.scenarios) {
+            if (-not $row.PSObject.Properties['AuxiliaryRow']) { $rowsById[$row.id] = $row.status }
+        }
+        $rowsByRound[$round.index] = $rowsById
+    }
+    foreach ($id in $Outcome.selection.scenarios) {
+        $statuses = @(for ($index = 1; $index -le $Outcome.selection.repeat; $index++) {
+            if (-not $rowsByRound.ContainsKey($index) -or -not $rowsByRound[$index].ContainsKey($id)) { 'INCOMPLETE'; continue }
+            Get-HarnessWorstStatus @('PASS', $rowsByRound[$index][$id], $checks[$index])
+        })
+        [ordered]@{ id = $id; status = (Get-HarnessWorstStatus $statuses); startedUtc = $Outcome.startedUtc }
+    }
+}
+
+# Called only by the entry script after completion. Serialize the read/merge/replace for this configuration path.
+function Save-HarnessRerunState($Outcome, [string]$ConfigPath) {
+    if ($Outcome.listing -or [string]::Equals([string]$Outcome.verdict, 'SKIPPED', [StringComparison]::Ordinal)) { return }
+    $path = $null
+    $tempPath = $null
+    $held = $null
+    try {
+        $key = Get-HarnessRerunKey $ConfigPath
+        $path = Get-HarnessRerunPath $key
+        $held = Enter-HarnessLocks -Names "Local\ReaperHarness-rerun-$key" -TimeoutSeconds 30 -Quiet
+        if (-not $held) { throw 'the rerun record is locked by another run' }
+        $path = Get-HarnessRerunPath $key
+        $entries = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
+        $prior = try { Read-HarnessRerunState $path } catch [FormatException] { $null } # a normal run can replace a corrupt record
+        if ($prior) { foreach ($entry in $prior['scenarios']) { $entries[$entry['id']] = $entry } }
+        foreach ($entry in (Get-HarnessRerunEntries $Outcome)) { $entries[$entry['id']] = $entry }
+        $stateDocument = [ordered]@{ schema = 1; config = $Outcome.config; updatedUtc = [DateTime]::UtcNow.ToString('o'); scenarios = @($entries.get_Values()) }
+        $folder = Get-HarnessPrivateSubdir $script:RerunSubdir
+        $tempPath = Join-Path $folder "$key.$([guid]::NewGuid().ToString('N')).tmp"
+        [IO.File]::WriteAllText($tempPath, (ConvertTo-HarnessJsonText -Value $stateDocument -Indent 2) + [char]10, [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($tempPath, $path, $true)
+    } catch {
+        $reason = Hide-HarnessPaths ($_.Exception.Message -replace '\s+', ' ')
+        $removal = 'the old record was not removed'
+        if ($path) {
+            try { [IO.File]::Delete((Get-HarnessRerunPath $key)); $removal = 'the old record was removed or absent' } catch {}
+        }
+        Write-HarnessLine "Rerun statuses could not be recorded ($removal): $reason"
+    } finally {
+        if ($tempPath) { try { [IO.File]::Delete($tempPath) } catch {} }
+        Exit-HarnessLocks $held
+    }
+}
+
 function Write-HarnessLine([string]$Text) { Write-Host (Hide-HarnessPaths $Text) }
 
 function Invoke-HarnessSuite {
     param(
         [string]$CfgDir = '', [Parameter(Mandatory)][string]$Config, [Parameter(Mandatory)][string]$PluginDir, [Parameter(Mandatory)][string]$ResultDir,
         [Parameter(Mandatory)][string]$ReaperExe, [string[]]$SkipMarker = @(), [string[]]$ExtraGuiLock = @(), [string]$Only = '', [int]$Repeat = 1,
-        [switch]$NoNegative, [string]$BuildLabel = '', [switch]$KeepWork,
+        [string]$Tags = '', [string]$Rerun = '', [switch]$NoNegative, [string]$BuildLabel = '', [switch]$KeepWork,
         [hashtable]$List = $null, # Test-HarnessListRequest: list the parameters or classes of these plugins instead of running the scenarios
         [hashtable]$SelfTestHooks = @{} # self-test only: Launcher (a stand-in for REAPER), ModuleSampler, Stopper, RoundFault (runs after the rows of a round)
     )
@@ -364,10 +515,10 @@ function Invoke-HarnessSuite {
     if ($Repeat -lt 1) { Stop-Usage '-Repeat must be at least 1' }
     if ($BuildLabel -and $BuildLabel -cnotmatch $script:LabelPattern) { Stop-Usage "-BuildLabel must match $($script:LabelPattern)" }
     $locks = Get-HarnessGuiLockSet -Extra $ExtraGuiLock
+    $TagFilter = @(if ($PSBoundParameters.ContainsKey('Tags')) { Get-HarnessTagFilter $Tags })
+    if ($PSBoundParameters.ContainsKey('Rerun') -and -not [string]::Equals($Rerun, 'failed', [StringComparison]::Ordinal)) { Stop-Usage '-Rerun: only "failed" is supported' }
     $ext = Import-HarnessExtensions (Read-HarnessConfigExtensions $Config)
     $conf = Read-HarnessConfig -Path $Config -Kinds $ext.Kinds
-    $states = Read-HarnessStates -Config $conf # a template or state file that does not hold the block: usage error
-    Read-HarnessFeeds -Config $conf # a feed file that is not there, not a WAV or at another rate: usage error
     # A listing picks plugins, not scenarios: an id the configuration does not have is a usage error, nothing started
     $listIds = $null
     if ($List) {
@@ -381,7 +532,22 @@ function Invoke-HarnessSuite {
         $listIds = @($listIds | Where-Object { $conf.Plugins[$_].Kind -cne 'jsfx' })
         if (-not $listIds.Count) { Stop-Usage '-List classes: the configuration has no VST3 plugin to list' }
     }
-    $picked = $List ? [pscustomobject]@{ Positive = @(); Negative = @() } : (Select-HarnessScenarios -Config $conf -Only $Only -NoNegative:$NoNegative) # nothing picked: usage error, nothing started
+    $pickParams = @{ Config = $conf; Only = $Only; TagFilter = $TagFilter; NoNegative = $NoNegative }
+    $picked = $List ? [pscustomobject]@{ Positive = @(); Negative = @() } : (Select-HarnessScenarios @pickParams)
+    if ($Rerun) {
+        $picked = Select-HarnessScenarios @pickParams -Pick @(Get-HarnessRerunPick -ConfigData $conf -ConfigPath $Config)
+        $rerunIds = @((@($picked.Positive) + @($picked.Negative)) | ForEach-Object { $_.id })
+        if (-not $rerunIds.Count) {
+            $filterText = ($Only -or $TagFilter.Count) ? ' picked by -Only/-Tags' : ''
+            Write-Host "-Rerun failed: nothing to run: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration"
+            return [pscustomobject]@{ NothingToRun = $true }
+        }
+        $shown = ($rerunIds | Select-Object -First 20) -join ', '
+        if ($rerunIds.Count -gt 20) { $shown += " and $($rerunIds.Count - 20) more" }
+        Write-HarnessLine "-Rerun failed: running $shown"
+    }
+    $states = Read-HarnessStates -Config $conf # a template or state file that does not hold the block: usage error
+    Read-HarnessFeeds -Config $conf # a feed file that is not there, not a WAV or at another rate: usage error
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
     $sourceFiles = [ordered]@{}
     if (-not $List) { $sourceFiles = Read-HarnessSourceFiles -Config $conf -Scenarios (@($picked.Positive) + @($picked.Negative)) }
@@ -394,6 +560,11 @@ function Invoke-HarnessSuite {
     foreach ($id in $pre.Plugins.get_Keys()) { $Shas[$id] = $pre.Plugins[$id].Sha256 }
     $result = [ordered]@{
         schema = 1; tool = 'reaper-harness'; toolVersion = $tool.version; toolCommit = $tool.commit; config = $conf.Name; buildLabel = ($BuildLabel ? $BuildLabel : (Get-HarnessDefaultLabel $Shas))
+        selection = ($List ? $null : [ordered]@{
+            only = ($Only ? (Hide-HarnessPaths $Only) : $null); tags = [string[]]$TagFilter; rerun = ($Rerun ? 'failed' : $null)
+            noNegative = [bool]$NoNegative; repeat = $Repeat
+            scenarios = [string[]]@((@($picked.Positive) + @($picked.Negative)) | ForEach-Object { $_.id })
+        })
         startedUtc = [DateTime]::UtcNow.ToString('o'); reaper = $pre.ReaperVersion; verdict = 'SKIPPED'; launches = 0
         skipReasons = @($pre.Reasons | ForEach-Object { Hide-HarnessPaths $_ }); locks = $locks; extensions = @($ext.Modules)
         plugins = @(); states = @(); sources = @($sourceFiles.get_Values() | ForEach-Object { ConvertTo-HarnessSourceFact $_ }); manifest = $null; pluginPath = $null; scanShield = $null; runs = @(); error = $null
@@ -447,6 +618,7 @@ function Invoke-HarnessSuite {
                 @($picked.Positive).Count, @($picked.Negative).Count, ($needLearn ? $variants.Count : 0), $plan.Count, (($plan.Count -eq 1) ? '' : 'es'))
         }
         $firstId = @($conf.Scenarios)[0].id
+        # The guard negatives choose exactly one scenario with their own -Only, so omit -Tags and -Rerun.
         $guardSet = @{ CfgDir = $CfgDir; Config = $Config; PluginDir = $PluginDir; ResultDir = $ResultDir; ReaperExe = $ReaperExe; SkipMarker = $SkipMarker; ExtraGuiLock = $ExtraGuiLock; SelfTestHooks = $SelfTestHooks }
         $rounds = $List ? 1 : $Repeat # a listing reads once
         for ($k = 1; $k -le $rounds; $k++) {
@@ -495,6 +667,8 @@ function Invoke-HarnessSuite {
                     # No path in these today (counts, verdicts, file names, state names); masked like every other row all the same.
                     # A batch not started, or one that threw, has its place and size all the same, and nothing learned.
                     $row.facts = Hide-HarnessFacts ($o.PSObject.Properties['Facts'] ? $o.Facts : [ordered]@{ variants = @($batch.Entries).Count; batch = $batch.No; batches = $plan.Count; learned = 0 })
+                    # A configured scenario can have the same id as a numbered learn row.
+                    $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                     $rows.Add($row); $learnRows.Add($row)
                     Write-HarnessLine ("  [{0}] {1}  {2} s  {3}" -f $o.Status, $rowId, $row.seconds, $o.Detail)
                 }
@@ -504,6 +678,7 @@ function Invoke-HarnessSuite {
                     $t0 = [Diagnostics.Stopwatch]::StartNew()
                     $listed = Invoke-HarnessClassListing -Ctx $ctx
                     $row = [ordered]@{ id = 'classes'; kind = 'classes'; status = $listed.Status; seconds = [math]::Round($t0.Elapsed.TotalSeconds, 1); detail = (Hide-HarnessPaths $listed.Detail); facts = (Hide-HarnessFacts $listed.Facts) }
+                    $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                     $rows.Add($row)
                     Write-HarnessLine ("  [{0}] classes  {1} s  {2}" -f $listed.Status, $row.seconds, $listed.Detail)
                     foreach ($line in $listed.Lines) { Write-HarnessLine "    $line" }
@@ -512,6 +687,7 @@ function Invoke-HarnessSuite {
                     # The listing row: what the learn launch read of each plugin it learned (Invoke-HarnessLearn -WithListing)
                     $listed = Get-HarnessParamListing -Ctx $ctx -Request $List
                     $row = [ordered]@{ id = 'params'; kind = 'params'; status = $listed.Status; seconds = 0; detail = (Hide-HarnessPaths $listed.Detail); facts = (Hide-HarnessFacts $listed.Facts) }
+                    $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                     $rows.Add($row)
                     Write-HarnessLine ("  [{0}] params  {1}" -f $listed.Status, $listed.Detail)
                     foreach ($line in $listed.Lines) { Write-HarnessLine "    $line" }
@@ -581,6 +757,7 @@ function Invoke-HarnessSuite {
                 # resource directory and the processes of this round
                 $brokenRound = $true
                 $row = [ordered]@{ id = 'round-error'; kind = 'internal'; status = 'INCOMPLETE'; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); detail = (Hide-HarnessPaths "the round stopped on an unexpected error: $($_.Exception.Message -replace '\s+', ' ')") }
+                $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                 $rows.Add($row)
                 Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
             }
@@ -609,6 +786,8 @@ function Invoke-HarnessSuite {
                 moduleCheck = [ordered]@{ status = $mods.Status; detail = (Hide-HarnessPaths $mods.Detail); launches = $mods.Facts.launches; foreign = @($mods.Facts.foreign); otherPlugins = $mods.Facts.otherPlugins }
                 scenarios = $rows.ToArray()
             }
+            # Keep the exact count for rerun reduction. The JSON writer only writes dictionary keys.
+            $runRow | Add-Member -NotePropertyName UnreportedProcesses -NotePropertyValue $unreported.Count
             $result.runs += $runRow
             Write-HarnessLine ("round {0}/{1}: {2}, {3} s, REAPER started {4} times, module check {5}, default resource directory {6}" -f $k, $rounds, $verdict, $runRow.seconds, $ctx.Launches, $mods.Status,
                 ($cmp.Same ? 'unchanged' : "$($dirChanged ? "CHANGED: $(@($changesSeen | Select-Object -First 8) -join ', ')" : 'not shown unchanged')$($dirUnreadable ? "; could not be listed: $(@($cmp.Unreadable | Select-Object -First 8) -join ', ')" : '')"))
@@ -655,5 +834,5 @@ function Complete-HarnessRun {
     $exitCodes[$Outcome.verdict]
 }
 
-Export-ModuleMember -Function Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
+Export-ModuleMember -Function Save-HarnessRerunState, Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
     Invoke-HarnessGuardNegative, Invoke-HarnessNegativeRow, Select-HarnessScenarios, Test-HarnessNeedsLearn, Get-HarnessLearnGap, Invoke-HarnessSuite, Write-HarnessResult, Complete-HarnessRun

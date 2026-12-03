@@ -120,8 +120,8 @@ private plugins directory. A name is not a file, though: a kept entry whose name
 effect too (case aside; one of the machine, or another plugin file in the private plugins directory, such as an older
 build) is not added, since REAPER could load that one for the name and its code would run. That class is not listed
 and the plugin is INCOMPLETE. Otherwise no other entry has that name, and its `fx_ident` is still checked.
-`-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-NoNegative` and `-Repeat` are refused with it. The launch
-runs within `limits.learnTimeoutSec` ([CONFIG.md](CONFIG.md#limits)): each class takes about half a second plus its
+`-ListParam`, `-ListParamFile`, `-ListValues`, `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are refused
+with it. The launch runs within `limits.learnTimeoutSec` ([CONFIG.md](CONFIG.md#limits)): each class takes about half a second plus its
 load time in it, so raise it when listing many classes.
 
 The console shows the `classes` row and, per class, a line to copy into the configuration:
@@ -157,14 +157,16 @@ pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\
 |---|---|
 | `-Only <regex>` | run only scenarios (and negative cases) whose id matches; picking nothing is a usage error |
 | `-NoNegative` | leave out all negative cases, the built-in ones included (faster, but proves less) |
+| `-Tags <tag,tag...>` | run scenarios with any of the given tags |
+| `-Rerun failed` | run scenarios last recorded as FAIL or INCOMPLETE |
 | `-Repeat <n>` | run the whole set n times in a row (rounds); a changed default resource directory stops all further rounds |
 | `-BuildLabel <label>` | `[0-9A-Za-z._-]{1,40}`, goes into the result file name; default: from the sha256 of the plugin binaries |
 | `-SkipMarker <file>` | repeatable; while any of these files exists the suite is SKIPPED and REAPER is never started |
 | `-ExtraGuiLock <Local\name>` | repeatable; GUI locks to take in addition to `Local\ReaperHarness-gui` before every launch |
 | `-KeepWork` | keep the projects, renders and driver files of green rounds (rounds that are not green are always kept) |
 | `-ReaperExe <path>` | another REAPER |
-| `-List params` | list the parameters of the plugins instead of testing ([listing parameters](#listing-parameters)); with it `-Only`, `-NoNegative` and `-Repeat` are usage errors, and without it every other `-List...` option is |
-| `-List classes` | list the classes REAPER shows for the VST3 plugins ([listing classes](#listing-classes)); with it `-Only`, `-NoNegative`, `-Repeat`, `-ListParam`, `-ListParamFile` and `-ListValues` are usage errors; `-ListPlugin` works with it |
+| `-List params` | list the parameters of the plugins instead of testing ([listing parameters](#listing-parameters)); with it `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are usage errors, and without it every other `-List...` option is |
+| `-List classes` | list the classes REAPER shows for the VST3 plugins ([listing classes](#listing-classes)); with it `-Only`, `-Tags`, `-Rerun`, `-NoNegative`, `-Repeat`, `-ListParam`, `-ListParamFile` and `-ListValues` are usage errors; `-ListPlugin` works with it |
 | `-ListPlugin <ids>` | the plugins to list, ids separated by commas; default: every plugin of the configuration |
 | `-ListParam <name>` | the exact name of one parameter to sweep; needs exactly one plugin in `-ListPlugin` |
 | `-ListParamFile <file>` | the names of 1 to 32 parameters to sweep, one a line (UTF-8); instead of `-ListParam` |
@@ -194,6 +196,32 @@ The work directory of a round holds every render of the round until the round en
 renders (two for a `repeat` or a compare variant, one for `dry` and `none`, plus one dry reference per layout and
 setting) x the size of one render. A [tail](CONFIG.md#tails) of 60 s adds about 23 MB to each render of stereo float32
 at 48 kHz.
+
+### Picking scenarios
+
+`-Only <regex>` matches expanded scenario ids, including negative cases. `-Tags <tag,tag...>` picks scenarios
+carrying any given tag. Separate tags with commas or spaces and quote a space-separated list. Repeated tags are
+deduplicated. An empty list, an invalid tag, or a tag absent from the expanded configuration is a usage error.
+Together, `-Only` and `-Tags` pick only scenarios that match both. Built-in negatives have no tags, so any tag
+filter leaves them out. `-NoNegative` removes all negative cases. A selection that picks nothing at this stage
+is a usage error.
+
+`-Rerun failed` then limits the selection to ids last recorded as FAIL or INCOMPLETE, including built-in
+negatives. Removed or renamed ids are reported and ignored. If no recorded failure matches the current selection,
+the command exits 0 without preflight, a REAPER launch, a result file or a state update. If the record is missing
+or unreadable, run once without `-Rerun`. A sequence of runs with tags, a fix and reruns on a real REAPER is in a
+[validation record](validation/2026-12-03-rerun-and-tags.md).
+
+The harness keeps one record per configuration path in `<CfgDir>/Data/reaper-harness/rerun/<key>.json`. The key
+is the SHA-256 hash of the lowercased absolute configuration path. Each completed run updates just the selected
+ids, so a partial run preserves earlier results for the other ids. Listings and SKIPPED runs leave the record
+untouched. One bad round is enough to mark an id for rerun. A missing row or requested round counts as INCOMPLETE.
+The module check, default resource directory check and leftover process checks affect every selected row of the
+round. A failure in another scenario's row has no effect on that id.
+
+The record lock, like the GUI lock, is per Windows session: two sessions writing the same record at the same time
+can lose one run's statuses. If a run is stopped after the result file is written and before the record is
+replaced, the record keeps the earlier statuses; run once without `-Rerun` to refresh it.
 
 ### Is the plugin deterministic?
 
@@ -238,7 +266,7 @@ audio criteria and at least `min` files were collected; what the files say is fo
 
 | code | |
 |---|---|
-| 0 | PASS: every row of every round passed |
+| 0 | PASS: every row of every round passed, or `-Rerun failed` found no matching failures |
 | 1 | FAIL, also when the result file could not be written |
 | 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error, or the result file of anything but a FAIL could not be written; this is never a PASS |
 | 3 | SKIPPED: the suite did not run (the reasons are printed and in the result file) |

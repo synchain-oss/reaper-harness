@@ -59,7 +59,10 @@ pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\
 pwsh run.ps1 -SelfTest
 ```
 
-退出码：0 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
+用 `-Tags` 选择带有指定标签的场景，或用 `-Rerun failed` 重跑失败和未完成的场景。
+参见[选择场景](docs/USAGE.md#picking-scenarios)。
+
+退出码：0 全部 PASS，或 `-Rerun failed` 没有需要重跑的场景（不启动 REAPER，不写结果文件）；1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
 
 ## 在你的插件项目里使用
 

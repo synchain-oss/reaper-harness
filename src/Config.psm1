@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+﻿# SPDX-License-Identifier: MIT
 #
 # The configuration file (schema 1): strict reading, validation and normalisation.
 #   Read-HarnessConfig -Path <file> [-Kinds <extension kind table>]
@@ -34,6 +34,7 @@ function SAny([object[]]$Options, [string]$Label, [string]$Doc = '') { @{ t = 'a
 function SRef([string]$Name) { @{ t = 'ref'; name = $Name } }
 
 $script:IdPattern = '^[a-z][a-z0-9-]{0,39}$'
+$script:TagPattern = '^[a-z0-9][a-z0-9._-]{0,31}$'
 $script:ScenarioIdPattern = '^[a-z0-9][a-z0-9-]{0,59}$'
 $script:StatePattern = '^[a-z0-9][a-z0-9-]{0,39}$'
 $script:TrackNamePattern = '^[^"\u0000-\u001f]{1,64}$'
@@ -50,6 +51,9 @@ $script:BuiltinKinds = 'render', 'device', 'savereopen', 'instances', 'transport
 $script:InternalKinds = 'hang', 'guard' # built-in negative cases only; never accepted from a configuration file
 $script:SendModes = @{ post = 0; prefx = 1; pre = 3 } # REAPER's send modes: post-fader, pre-FX, post-FX (pre-fader)
 $script:JsfxNames = 'harness-pdc-delay' # the JSFX in jsfx/ a configuration can name (the others are tools of the transport kind)
+
+function Get-HarnessTagPattern { $script:TagPattern }
+function Get-TagSpec { SArr (SStr $script:TagPattern) -Min 1 -Max 16 -Unique }
 
 function New-HarnessSpec {
     $defs = [ordered]@{}
@@ -177,7 +181,7 @@ function New-HarnessSpec {
     $stemProps = [ordered]@{ track = (SStr $script:TrackNamePattern); compare = (SStr -Enum 'reference', 'none' -Doc 'reference: with the same stem of the reference render (default unless the scenario compares with none); none: on its own') }
     foreach ($e in $criteria.GetEnumerator()) { $stemProps[$e.Key] = $e.Value }
     $defs.stem = SAny @((SStr $script:TrackNamePattern), (SObj $stemProps @('track'))) 'a track name or { track, criteria }'
-    $common = { [ordered]@{ id = (SStr $script:ScenarioIdPattern); kind = (SStr -Enum $args[0]) } }
+    $common = { [ordered]@{ id = (SStr $script:ScenarioIdPattern); kind = (SStr -Enum $args[0]); tags = (Get-TagSpec) } }
     $Kinds = [ordered]@{}
     # The render criteria are fields of the scenario itself (not an "expect" object): in negative cases "expect" is
     # the expected outcome
@@ -347,8 +351,9 @@ function Test-ScenarioItem($Value, [string]$Path, [Collections.Generic.List[stri
             if ($Value['expect'] -cnotin $script:Expectable) { $Problems.Add("${Path}: 'expect' must be one of $($script:Expectable -join ', ')") }
             if ($Value['expectDetail'] -isnot [string]) { $Problems.Add("${Path}: missing 'expectDetail' (a regex string)") }
         }
+        if ($Value.Contains('tags')) { Test-SpecValue (Get-TagSpec) $Value['tags'] "$Path.tags" $Problems }
         $copy = [ordered]@{}
-        foreach ($k in $Value.get_Keys()) { if ($k -cnotin 'id', 'kind', 'expect', 'expectDetail') { $copy[$k] = $Value[$k] } }
+        foreach ($k in $Value.get_Keys()) { if ($k -cnotmatch '\A(?:id|kind|expect|expectDetail|tags)\z') { $copy[$k] = $Value[$k] } }
         try { foreach ($x in @(& $Kinds[$Kind].Validate $copy)) { if ($x) { $Problems.Add("${Path}: $x") } } }
         catch { $Problems.Add("${Path}: the validator of extension kind '$Kind' threw: $($_.Exception.Message)") }
         return
@@ -411,6 +416,7 @@ function ConvertTo-ScenarioSchema([switch]$Negative) {
     }
     $req = $Negative ? @('id', 'kind', 'expect', 'expectDetail') : @('id', 'kind')
     $Props = [ordered]@{ id = [ordered]@{ type = 'string'; pattern = $script:ScenarioIdPattern }; kind = [ordered]@{ type = 'string'; not = [ordered]@{ enum = @($script:InternalKinds) } } }
+    $Props.tags = ConvertTo-SchemaNode (Get-TagSpec)
     if ($Negative) { $Props.expect = [ordered]@{ enum = @($script:Expectable) }; $Props.expectDetail = [ordered]@{ type = 'string' } }
     [ordered]@{ type = 'object'; required = $req; properties = $Props; allOf = @($branches) }
 }
@@ -861,7 +867,7 @@ function ConvertTo-Host($Raw) {
 function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $PluginTable, $Limits, $Problems, [hashtable]$Kinds) {
     $Plugins = @($PluginTable.get_Keys())
     $Kind = [string]$Raw['kind']
-    $o = [ordered]@{ id = [string]$Raw['id']; kind = $Kind; negative = $Negative; builtin = $false }
+    $o = [ordered]@{ id = [string]$Raw['id']; kind = $Kind; negative = $Negative; builtin = $false; tags = [string[]]@(Get-Or $Raw 'tags' @()) }
     if ($Negative) {
         $o.expect = [string]$Raw['expect']; $o.expectDetail = [string]$Raw['expectDetail']
         # A regex that matches the empty text (nothing at all, .*, ^, a?) matches every reason: the case would pass on its outcome alone
@@ -1252,4 +1258,4 @@ function Read-HarnessConfigExtensions([Parameter(Mandatory)][string]$Path) {
 }
 
 Export-ModuleMember -Function Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
-    Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames
+    Get-HarnessTagPattern, Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames

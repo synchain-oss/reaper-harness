@@ -391,6 +391,10 @@ full speed; `1x` is REAPER's 1x offline render, at real-time speed but still an 
 render, in real time. Whether a plugin is told that it runs offline depends on REAPER's preference to inform plugins
 of the offline rendering state, which the tool sets per scenario (`informOfflineState`, see [host](#host)).
 
+Optional `tags` selects groups of scenarios with `-Tags`. Give an array of 1 to 16 distinct strings.
+Each is case-sensitive and must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Matrix and variant expansions inherit
+their source scenario's tags.
+
 ### host
 
 `"host": { "anticipativeFx": true | false }` turns REAPER's anticipative FX processing on or off for the scenario
@@ -1073,6 +1077,8 @@ A negative case is a scenario that must come out a certain way: the same fields 
 |---|---|
 | `expect` | `PASS`, `FAIL`, `SKIPPED`, `INCOMPLETE` or `REFUSED` |
 | `expectDetail` | a .NET regex, case sensitive, that the outcome detail must match; one that matches the empty text (`.*`, `^`) would accept any reason and is refused |
+
+Configuration negative cases accept the same optional `tags` array as other scenarios.
 
 A negative row is PASS only when both the outcome and the detail match. Outcomes alone can come about without the
 case having run (a lock that was busy, a render that never started); a matching outcome with another detail is

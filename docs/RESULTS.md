@@ -26,6 +26,7 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | `toolVersion` | string | the version of the harness (`0.2.0`) |
 | `toolCommit` | string or null | the commit the harness ran from (40 hex digits), read from its own `.git` without running git: a `.git` directory or a `gitdir:` file (a worktree), `HEAD` as a commit or as a branch found as a loose ref or in `packed-refs`; null for anything else (no `.git`, an unusual layout). Changes not committed are not detected: the commit does not prove the code was exactly that |
 | `config` | string | `name` of the configuration |
+| `selection` | object or null | scenario selection, also present when SKIPPED. Listings use null. |
 | `buildLabel` | string | `-BuildLabel`, or derived from the plugin hashes: up to five plugins their hash prefixes joined by `-`, more plugins the first 12 hex digits of one hash over all of them |
 | `startedUtc` | string | ISO 8601 |
 | `reaper` | string | product version of `reaper.exe` (empty when not found) |
@@ -43,6 +44,17 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | `runs` | object[] | one per round |
 | `error` | string or null | why the run stopped on an unexpected error (paths masked); null otherwise |
 | `listing` | object or null | the parameter listing of `run.ps1 -List params` ([parameter listing](#parameter-listing)) or the class listing of `run.ps1 -List classes` ([class listing](#class-listing)); null for any other run |
+
+A scenario run's `selection` has these fields.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `only` | string or null | path-masked `-Only` regex, if supplied and nonempty |
+| `tags` | string array | deduplicated `-Tags` values, or an empty array |
+| `rerun` | string or null | `failed` for a failed-scenario rerun |
+| `noNegative` | boolean | whether `-NoNegative` was supplied |
+| `repeat` | integer | requested number of rounds |
+| `scenarios` | string array | picked ids in run order, positive scenarios followed by negative cases |
 
 ## A round (`runs[]`)
 
@@ -239,6 +251,8 @@ Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-r
 {
   "schema": 1, "tool": "reaper-harness", "toolVersion": "0.2.0", "toolCommit": "0123456789abcdef0123456789abcdef01234567",
   "config": "my-plugin", "buildLabel": "3f2a9c41b0de-77e10c5a9b13",
+  "selection": { "only": null, "tags": [], "rerun": null, "noNegative": false, "repeat": 1,
+                 "scenarios": ["chain-offline-48000", "neg-offset-1-sample"] },
   "startedUtc": "2026-11-01T09:12:44.1234567Z", "reaper": "7.82", "verdict": "PASS", "launches": 31,
   "skipReasons": [], "locks": ["Local\\ReaperHarness-gui"], "extensions": [],
   "plugins": [ { "id": "gain", "bundle": "My Gain.vst3", "layout": "bundle", "name": "VST3: My Gain (Me)",
