@@ -921,7 +921,7 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 }
             }
             $Channels = $o.mono ? 1 : 2
-            $hasRef = -not [string]::Equals($o.compare.Kind, 'none', [StringComparison]::OrdinalIgnoreCase)
+            $hasRef = -not [string]::Equals($o.compare.Kind, 'none', [StringComparison]::Ordinal)
             $crit = ConvertTo-Criteria $Raw (New-CriteriaDefaults) $Path $Channels $hasRef $Problems
             foreach ($k in $crit.get_Keys()) { $o[$k] = $crit[$k] }
             # A stem takes the scenario's maxDiffDb, lag, peakMaxDb and notSilent unless it gives its own; levels and
@@ -941,11 +941,11 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 if ($seenStems.ContainsKey($tn.ToLowerInvariant())) { $Problems.Add("${sp}: '$tn' is listed twice (file names ignore case)") }
                 $seenStems[$tn.ToLowerInvariant()] = $true
                 $sc = [string](Get-Or $sraw 'compare' ($hasRef ? 'reference' : 'none'))
-                if ([string]::Equals($sc, 'reference', [StringComparison]::OrdinalIgnoreCase) -and -not $hasRef) { $Problems.Add("${sp}: compare reference needs a reference, but the scenario compares with none") }
-                if ([string]::Equals($sc, 'reference', [StringComparison]::OrdinalIgnoreCase) -and [string]::Equals($o.compare.Kind, 'variant', [StringComparison]::OrdinalIgnoreCase) -and $variantLayout -and -not @($variantLayout.Tracks | Where-Object { [string]::Equals($_.Name, $tn, [StringComparison]::Ordinal) }).Count) {
+                if ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal) -and -not $hasRef) { $Problems.Add("${sp}: compare reference needs a reference, but the scenario compares with none") }
+                if ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal) -and [string]::Equals($o.compare.Kind, 'variant', [StringComparison]::Ordinal) -and $variantLayout -and -not @($variantLayout.Tracks | Where-Object { [string]::Equals($_.Name, $tn, [StringComparison]::Ordinal) }).Count) {
                     $Problems.Add("${sp}: the layout compared with ('$($o.compare.Layout)') has no track '$tn'")
                 }
-                $sCrit = ConvertTo-Criteria $sraw $stemBase $sp $Channels ([string]::Equals($sc, 'reference', [StringComparison]::OrdinalIgnoreCase)) $Problems
+                $sCrit = ConvertTo-Criteria $sraw $stemBase $sp $Channels ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal)) $Problems
                 $stems.Add([pscustomobject]@{ Track = $tn; Compare = $sc; Criteria = [pscustomobject]$sCrit })
                 $si++
             }
@@ -955,12 +955,12 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
             $reports = Test-HarnessScenarioReports $o
             # The second render would be the driver's render step and the first -renderproject: a difference between the
             # two ways of rendering would read as a plugin that is not deterministic
-            if ($o.report.get_Count() -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::OrdinalIgnoreCase) -and $reports) { $Problems.Add("$Path.report: a repeat that reports its residual cannot judge plugin reports as well: its two renders would be made in two different ways") }
+            if ($o.report.get_Count() -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::Ordinal) -and $reports) { $Problems.Add("$Path.report: a repeat that reports its residual cannot judge plugin reports as well: its two renders would be made in two different ways") }
             $o.probe = ConvertTo-ScenarioProbe (Get-Or $Raw 'probe' $null) $Path $layout $PluginTable $o.compare.Kind $Problems
             $o.mutate = $null
             $o.keep = [bool](Get-Or $Raw 'keep' $false)
             $o.keepFirst = [bool](Get-Or $Raw 'keepFirst' $false)
-            if ($Raw.Contains('keepFirst') -and -not ($o.keep -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::OrdinalIgnoreCase) -and $reports)) { $Problems.Add("$Path.keepFirst: needs keep true, compare ""repeat"" and maxDiffDb ""report"" (on the scenario or a stem compared with the reference)") }
+            if ($Raw.Contains('keepFirst') -and -not ($o.keep -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::Ordinal) -and $reports)) { $Problems.Add("$Path.keepFirst: needs keep true, compare ""repeat"" and maxDiffDb ""report"" (on the scenario or a stem compared with the reference)") }
             # Per leg: the frames of the tail at this leg's rate
             $o.tailSeconds = [double](Get-Or $Raw 'tailSeconds' 0)
             $o.tailFrames = [long][Math]::Round($o.tailSeconds * $o.sr, [MidpointRounding]::AwayFromZero)
