@@ -2297,13 +2297,22 @@ Write-Case 'end to end: report.ps1 -Out writes the same report as UTF-8 without 
 $rcRoot = Join-Path $Work 'rc-baseline'
 $rcFirst = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
 $rcRootMade = Test-Path -LiteralPath $rcRoot
+$rcUtcBefore = [DateTime]::UtcNow
 $rcMade = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot, '-UpdateBaseline')
+$rcUtcAfter = [DateTime]::UtcNow
 $rcPointer = Join-Path $rcRoot 'current.txt'
 $rcGeneration = (Test-Path -LiteralPath $rcPointer -PathType Leaf) ? (Get-Content -LiteralPath $rcPointer -Raw).Trim() : 'none'
 $rcKept = @(foreach ($n in $shotNames) { Join-Path $rcRoot "$rcGeneration/monitor-states/$n" })
 Write-Case "end to end: report.ps1 -Baseline of a root that is not there says no baseline yet and makes nothing; with -UpdateBaseline the root gets a generation of the three images, byte for byte those of the run ($rcGeneration)" $false (& $holds {
         $rcFirst.Exit -eq 0 -and $rcFirst.Out -clike '*- screenshots: 3 in the result, no baseline yet*' -and -not $rcRootMade -and $rcMade.Exit -eq 0 -and $rcMade.Out -clike "*- baseline updated: $rcGeneration`n*" -and
         $rcGeneration -cmatch '^\d{8}-\d{6}-\d{3}$' -and @(for ($i = 0; $i -lt 3; $i++) { if ((Test-Path -LiteralPath $rcKept[$i] -PathType Leaf) -and (Get-HarnessSha256 $rcKept[$i]) -ceq $shotList[$i].sha256) { $i } }).Count -eq 3 })
+$rcUtcLabel = if ([TimeZoneInfo]::Local.GetUtcOffset($rcUtcBefore) -eq [TimeSpan]::Zero) {
+    ' (local UTC offset is zero, so local time and UTC agree)'
+}
+Write-Case "end to end: the baseline generation name records the UTC time of the update${rcUtcLabel}" $false (& $holds {
+        $stamp = [DateTime]::ParseExact($rcGeneration, 'yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+        $rcMade.Exit -eq 0 -and $stamp -ge $rcUtcBefore.AddSeconds(-1) -and $stamp -le $rcUtcAfter.AddSeconds(1) })
 $rcAgain = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
 Write-Case 'end to end: the next report of that run against its baseline compares the three, has 0 changed and no screenshots section' $false (& $holds {
         $rcAgain.Exit -eq 0 -and $rcAgain.Out -clike "*- screenshots: 3 compared with baseline $rcGeneration, 0 changed over 5% (tolerance 24)*" -and $rcAgain.Out -cnotlike '*## Screenshots*' })
@@ -2318,7 +2327,6 @@ $rcDiff = & $rcRun @('-Result', $rcFile, '-Baseline', $rcRoot)
 Write-Case 'end to end: a screenshot that differs from the baseline is listed with its percent, the file now and the baseline, and the exit code stays 0; the baseline is not touched' $true (& $holds {
         $rcDiff.Exit -eq 0 -and $rcDiff.Out -clike '*## Screenshots to look at (1)*' -and $rcDiff.Out -cmatch "- ``monitor-states/stopped-armed-on-1000\.png`` $rcDot \d+\.\d\d% $rcDot now renders/[^/]+/run1/monitor-states\.shots/stopped-armed-on-1000\.png $rcDot baseline $rcGeneration/monitor-states/stopped-armed-on-1000\.png" -and
         [IO.File]::ReadAllText($rcPointer) -ceq $rcPointerBefore -and @(Get-ChildItem -LiteralPath $rcRoot -Directory).Count -eq 1 -and (Get-HarnessSha256 $rcFile) -ceq $rcHashBefore })
-# The exit code is the worst of the result's verdict and every scenario, whatever the file's own verdict says
 $rcVariant = {
     param([string]$Leaf, [scriptblock]$Edit)
     $doc = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($rcFile))
@@ -2328,6 +2336,36 @@ $rcVariant = {
     $to
 }
 $rcRowOf = { param($Parsed) @($Parsed['runs'][0]['scenarios'] | Where-Object { $_['id'] -ceq 'monitor-states' })[0] }
+# Begin with an existing baseline that has no lock file, to catch even an attempted update.
+[IO.File]::Delete((Join-Path $rcRoot 'update.lock'))
+$rcSnapshot = {
+    @(Get-ChildItem -LiteralPath $rcRoot -Force | Sort-Object -Property Name -CaseSensitive | ForEach-Object { $_.Name }) -join "`n"
+}
+$rcListingBefore = & $rcSnapshot
+$rcPointerBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($rcPointer))
+$rcUpdateCases = @(
+    @{ L = 'a FAIL result'; S = 'FAIL'; X = 1; E = { param($d) $d['verdict'] = 'FAIL' } }
+    @{ L = 'an INCOMPLETE result'; S = 'INCOMPLETE'; X = 2; ExistingBaseline = $true; E = { param($d) $d['verdict'] = 'INCOMPLETE' } }
+    @{ L = 'a SKIPPED result'; S = 'SKIPPED'; X = 3; E = { param($d) $d['verdict'] = 'SKIPPED' } }
+    @{ L = 'a PASS result with a FAIL row'; S = 'FAIL'; X = 1; E = { param($d) (& $rcRowOf $d)['status'] = 'FAIL' } }
+    @{ L = 'a PASS result with a round problem'; S = 'INCOMPLETE'; X = 2; E = { param($d) $d['runs'][0]['index'] = 2 } }
+    @{ L = 'a PASS result with a run error'; S = 'INCOMPLETE'; X = 2; E = { param($d) $d['error'] = 'the run broke' } }
+)
+for ($rcUpdateIndex = 0; $rcUpdateIndex -lt $rcUpdateCases.Count; $rcUpdateIndex++) {
+    $c = $rcUpdateCases[$rcUpdateIndex]
+    $rcHeldFile = & $rcVariant "report-e2e-held-$rcUpdateIndex.json" $c.E
+    $rcHeldRoot = $c.ContainsKey('ExistingBaseline') ? $rcRoot : (Join-Path $Work "rc-baseline-held-$rcUpdateIndex")
+    $rcHeldUpdate = & $rcRun @('-Result', $rcHeldFile, '-Baseline', $rcHeldRoot, '-UpdateBaseline')
+    Write-Case "end to end: report.ps1 holds -UpdateBaseline for $($c.L) and exits $($c.X)" $true (& $holds {
+            $heldLine = "- baseline not updated: the report is $($c.S), not PASS"
+            $rcHeldUpdate.Exit -eq $c.X -and $rcHeldUpdate.Out.Contains("$heldLine`n", [StringComparison]::Ordinal) -and
+            $(if ($c.ContainsKey('ExistingBaseline')) {
+                    [string]::Equals((& $rcSnapshot), $rcListingBefore, [StringComparison]::Ordinal) -and
+                    [string]::Equals([Convert]::ToBase64String([IO.File]::ReadAllBytes($rcPointer)), $rcPointerBytes, [StringComparison]::Ordinal) -and
+                    $rcHeldUpdate.Out.Contains("- screenshots: 3 compared with baseline $rcGeneration, 1 changed over 5% (tolerance 24)", [StringComparison]::Ordinal)
+                } else { -not (Test-Path -LiteralPath $rcHeldRoot) })
+        })
+}
 $rcLongFile = & $rcVariant 'report-e2e-long-title.json' {
     param($d)
     $d['config'] = 'c' * (299 - "# reaper-harness PASS $rcDot  $rcDot build b1".Length)
@@ -2351,7 +2389,9 @@ $rcCases = @(
     @{ L = 'a FAIL row'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'FAIL'; $d['verdict'] = 'FAIL' }; A = @(); X = 1; W = '*- monitor-states FAIL*' }
     @{ L = 'a FAIL row in a result that says PASS'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'FAIL' }; A = @(); X = 1; W = '# reaper-harness FAIL*' }
     @{ L = 'an INCOMPLETE row'; E = { param($d) $r = & $rcRowOf $d; $r['status'] = 'INCOMPLETE'; $d['verdict'] = 'INCOMPLETE' }; A = @(); X = 2; W = '*- monitor-states INCOMPLETE*' }
-    @{ L = 'a result that says SKIPPED'; E = { param($d) $d['verdict'] = 'SKIPPED'; $d['skipReasons'] = @('a REAPER is running'); $d['runs'] = @() }; A = @(); X = 2; W = '*- skipped: a REAPER is running*' }
+    @{ L = 'a result that says SKIPPED'; E = { param($d) $d['verdict'] = 'SKIPPED'; $d['skipReasons'] = @('a REAPER is running'); $d['runs'] = @() }; A = @(); X = 3; W = '*- skipped: a REAPER is running*' }
+    @{ L = 'a SKIPPED result with an INCOMPLETE row'; E = { param($d) $d['verdict'] = 'SKIPPED'; (& $rcRowOf $d)['status'] = 'INCOMPLETE' }; A = @(); X = 3; W = '# reaper-harness SKIPPED*' }
+    @{ L = 'a SKIPPED result with a FAIL row'; E = { param($d) $d['verdict'] = 'SKIPPED'; (& $rcRowOf $d)['status'] = 'FAIL' }; A = @(); X = 1; W = '# reaper-harness FAIL*' }
     @{ L = 'an error of the run in a result whose rows all passed'; E = { param($d) $d['error'] = 'the run broke' }; A = @(); X = 2; W = '*- stopped on an unexpected error: the run broke*' }
     @{ L = '-Expect with an id that has no row'; E = { param($d) }; A = @('-Expect', 'no-such-scenario'); X = 2; W = '*- no-such-scenario INCOMPLETE: no result row (run 1)*' }
     @{ L = 'a listing'; E = { param($d) $d['listing'] = [ordered]@{ kind = 'scenarios' } }; A = @(); X = 64; W = 'USAGE: -Result is a listing*' }

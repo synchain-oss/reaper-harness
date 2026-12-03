@@ -5938,7 +5938,7 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         $parsed = & $parse $Doc
         $digest = Get-HarnessSummaryEntries -Result $parsed -Expect $Expect
         $all = @($digest.Entries | ForEach-Object { $_.Status }) + @($digest.RoundProblems | ForEach-Object { $_.Status })
-        $ver = Get-HarnessSummaryVerdict -Verdict ([string]$parsed['verdict']) -Statuses $all -BaselineFailed ($null -ne $Update -and -not $Update.Ok)
+        $ver = Get-HarnessSummaryVerdict -Verdict ([string]$parsed['verdict']) -Statuses $all -BaselineFailed ($null -ne $Update -and -not $Update.Ok -and -not $Update.Held)
         Format-HarnessSummary -Result $parsed -Reduced $digest -Verdict $ver -Shots $Shots -Update $Update -ResultName 'r.json' -MaxLines $Max
     }
     # --- reduction: one entry per id over the rounds
@@ -6087,20 +6087,20 @@ function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
         $shared.Count -eq 20 -and $shared -ccontains '## Not passed (2)' -and $shared -ccontains '## Screenshots to look at (40) (30 more not shown)' -and @($shared -clike '- ``s/*').Count -eq 10)
     $crowded = & $parse $many
     $crowded['verdict'] = 'SKIPPED'; $crowded['skipReasons'] = @('a REAPER is running'); $crowded['error'] = 'it broke'; $crowded['selection']['only'] = 'f'
-    $crowdedFirst = @(Format-HarnessSummary -Result $crowded -Reduced (Get-HarnessSummaryEntries -Result $crowded) -Verdict ([pscustomobject]@{ Verdict = 'FAIL'; ExitCode = 1 }) -Shots $twelve -Update ([pscustomobject]@{ Ok = $false; Generation = $null; Reason = 'no room' }) -ResultName 'r.json' -MaxLines 10)
+    $crowdedFirst = @(Format-HarnessSummary -Result $crowded -Reduced (Get-HarnessSummaryEntries -Result $crowded) -Verdict ([pscustomobject]@{ Verdict = 'FAIL'; ExitCode = 1 }) -Shots $twelve -Update ([pscustomobject]@{ Ok = $false; Held = $false; Generation = $null; Reason = 'no room' }) -ResultName 'r.json' -MaxLines 10)
     $thin = @(& $report $many @() 10 $twelve)
     & $add 'report: the header counts first: when it leaves room for one heading only, the first section has it and the other is left out' $false (
         $crowdedFirst.Count -eq 10 -and $crowdedFirst -ccontains '- baseline update FAILED: no room' -and @($crowdedFirst -clike '## *').Count -eq 1 -and $crowdedFirst[-1] -ceq '## Not passed (12) (12 more in the result file)' -and
         $thin.Count -eq 10 -and @($thin -clike '## *').Count -eq 2)
     # --- exit codes
     $table = @(
-        @('PASS', @(), $false, 0), @('FAIL', @(), $false, 1), @('INCOMPLETE', @(), $false, 2), @('SKIPPED', @(), $false, 2), @('weird', @(), $false, 2), @('', @(), $false, 2),
+        @('PASS', @(), $false, 0), @('FAIL', @(), $false, 1), @('INCOMPLETE', @(), $false, 2), @('SKIPPED', @(), $false, 3), @('weird', @(), $false, 2), @('', @(), $false, 2),
         @('PASS', @('PASS', 'PASS'), $false, 0), @('PASS', @('PASS', 'FAIL'), $false, 1), @('PASS', @('INCOMPLETE'), $false, 2), @('PASS', @('unknown'), $false, 2), @('PASS', @('SKIPPED'), $false, 2),
-        @('FAIL', @('INCOMPLETE'), $false, 1), @('INCOMPLETE', @('FAIL'), $false, 1), @('INCOMPLETE', @('PASS'), $false, 2), @('SKIPPED', @('INCOMPLETE'), $false, 2), @('SKIPPED', @('FAIL'), $false, 1),
+        @('FAIL', @('INCOMPLETE'), $false, 1), @('INCOMPLETE', @('FAIL'), $false, 1), @('INCOMPLETE', @('PASS'), $false, 2), @('SKIPPED', @('INCOMPLETE'), $false, 3), @('SKIPPED', @('FAIL'), $false, 1),
         @('PASS', @('PASS'), $true, 2), @('FAIL', @('FAIL'), $true, 1), @('INCOMPLETE', @(), $true, 2)
     )
     $wrong = @($table | Where-Object { (& $codeOf $_[0] $_[1] $_[2]) -ne $_[3] } | ForEach-Object { "$($_[0])/$($_[1] -join '+')/$($_[2])" })
-    & $add "report: the exit code is the worst of the result's verdict, every status of the report and a failed baseline update, FAIL over INCOMPLETE ($($wrong -join ', '))" $true ($wrong.Count -eq 0)
+    & $add "report: exit codes for result verdicts, row statuses and baseline failures, including SKIPPED unless a row failed ($($wrong -join ', '))" $true ($wrong.Count -eq 0)
     & $add 'report: a skipped run stays SKIPPED in the header, unless something failed' $false (
         (Get-HarnessSummaryVerdict -Verdict 'SKIPPED' -Statuses @('INCOMPLETE')).Verdict -ceq 'SKIPPED' -and (Get-HarnessSummaryVerdict -Verdict 'SKIPPED' -Statuses @('FAIL')).Verdict -ceq 'FAIL' -and (Get-HarnessSummaryVerdict -Verdict 'PASS' -Statuses @('INCOMPLETE')).Verdict -ceq 'INCOMPLETE')
     # --- no path in the report
@@ -6699,7 +6699,7 @@ public static class HarnessAcceptanceLockRelease
     $brokeFile = & $fileOf 'broke.json' $broke
     $missingFile = & $fileOf 'missing.json' $partial
     $codes = @($okFile, $failFile, $incFile, $skipFile, $brokeFile, $missingFile | ForEach-Object { (& $runReport @{ Result = $_ }).Code })
-    & $add "report.ps1: the exit code of PASS, FAIL, INCOMPLETE, SKIPPED, an error of the run and a scenario with no row is 0, 1, 2, 2, 2, 2 ($($codes -join ','))" $true (($codes -join ',') -ceq '0,1,2,2,2,2')
+    & $add "report.ps1: the exit code of PASS, FAIL, INCOMPLETE, SKIPPED, an error of the run and a scenario with no row is 0, 1, 2, 3, 2, 2 ($($codes -join ','))" $true ([string]::Equals(($codes -join ','), '0,1,2,3,2,2', [StringComparison]::Ordinal))
     $withExpect = & $runReport @{ Result = $okFile; Expect = 'a, zz' }
     & $add 'report.ps1: -Expect names an id the result has no row of: INCOMPLETE, exit 2, and the line says so' $true ($withExpect.Code -eq 2 -and $withExpect.Text -clike '*- zz INCOMPLETE: no result row (run 1)*' -and (& $runReport @{ Result = $okFile; Expect = 'a' }).Code -eq 0)
     $plain = & $runReport @{ Result = $failFile }
@@ -7048,8 +7048,10 @@ public static class HarnessAcceptanceLockRelease
     & $add 'report.ps1: a failed -UpdateBaseline exits 2 and says so in the header' $true ($broken.Code -eq 2 -and $broken.Text -clike '*- baseline update FAILED: *' -and @(Get-ChildItem -LiteralPath $root -Directory).Count -eq 2)
     $failedRoot = Join-Path $invDir 'baseline-fail'
     $failedUpdate = & $runReport @{ Result = $failFile; Baseline = $failedRoot; UpdateBaseline = $true }
-    & $add 'report.ps1: FAIL wins over a failed update, which leaves no pointer, generation or temporary artifact' $true (
-        $failedUpdate.Code -eq 1 -and $failedUpdate.Text -clike '*- baseline update FAILED: *no image to take*' -and (& $noPublication $failedRoot))
+    & $add 'report.ps1: a FAIL holds the update and leaves the baseline root absent' $true (
+        $failedUpdate.Code -eq 1 -and
+        [string]::Equals(($failedUpdate.Text -split "`n" | Where-Object { $_.StartsWith('- baseline ', [StringComparison]::Ordinal) }), '- baseline not updated: the report is FAIL, not PASS', [StringComparison]::Ordinal) -and
+        -not (Test-Path -LiteralPath $failedRoot))
     & $add 'report.ps1: a -Baseline in the default REAPER resource directory is refused before the result is read, and nothing is made there' $true (
         (Test-Refused { $null = & $runReport @{ Result = (Join-Path $invDir 'nope.json'); Baseline = (Join-Path $defaultDir 'baseline') } } '*-Baseline is the default REAPER resource directory*never touched*') -and -not (Test-Path -LiteralPath (Join-Path $defaultDir 'baseline')))
     $cases

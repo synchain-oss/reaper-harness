@@ -67,7 +67,7 @@ pwsh run.ps1 -SelfTest
 
 退出码：0 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
 
-`report.ps1` 把一个结果文件做成简短的报告，写出哪些没通过、哪些截图有变化（[验收报告](docs/USAGE.md#acceptance-report)）；退出码：0 全部 PASS，1 FAIL，2 INCOMPLETE 或 SKIPPED，64 被护栏拒绝或用法错误。
+`report.ps1` 把一个结果文件做成简短的报告，写出哪些没通过、哪些截图有变化（[验收报告](docs/USAGE.md#acceptance-report)）；退出码：0 全部 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
 
 ## 在你的插件项目里使用
 

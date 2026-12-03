@@ -84,7 +84,7 @@ See [picking scenarios](docs/USAGE.md#picking-scenarios).
 Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE, 3 SKIPPED, 64 refused or usage error.
 
 `report.ps1` turns one result file into a short report of what did not pass and which screenshots changed
-([acceptance report](docs/USAGE.md#acceptance-report)); it exits 0 all PASS, 1 FAIL, 2 INCOMPLETE or SKIPPED,
+([acceptance report](docs/USAGE.md#acceptance-report)); it exits 0 all PASS, 1 FAIL, 2 INCOMPLETE, 3 SKIPPED,
 64 refused or usage error.
 
 ## Using it in your plugin project

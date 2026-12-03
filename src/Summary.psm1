@@ -203,14 +203,14 @@ function Get-HarnessSummaryEntries {
 }
 
 # The verdict the report shows and the exit code. FAIL wins over INCOMPLETE, as in Get-HarnessWorstStatus. The result's own
-# verdict counts, so does every status of the report and a failed baseline update. SKIPPED and INCOMPLETE exit 2 alike; a
-# skipped run stays SKIPPED in the header unless something failed.
+# verdict counts, so does every status of the report and a failed baseline update. A skipped run stays SKIPPED and
+# exits 3 unless something failed. A skipped scenario counts as INCOMPLETE.
 function Get-HarnessSummaryVerdict {
     param([string]$Verdict, [string[]]$Statuses = @(), [bool]$BaselineFailed = $false)
     $own = ($Verdict -cmatch '\A(?:PASS|FAIL|SKIPPED)\z') ? $Verdict : 'INCOMPLETE'
     $worst = Get-HarnessWorstStatus (@($own) + @($Statuses | ForEach-Object { Get-SummaryStatus $_ }) + @(if ($BaselineFailed) { 'INCOMPLETE' }))
     $shown = ([string]::Equals($own, 'SKIPPED', [StringComparison]::Ordinal) -and -not [string]::Equals($worst, 'FAIL', [StringComparison]::Ordinal)) ? 'SKIPPED' : $worst
-    [pscustomobject]@{ Verdict = $shown; ExitCode = @{ PASS = 0; FAIL = 1; INCOMPLETE = 2; SKIPPED = 2 }[$shown] }
+    [pscustomobject]@{ Verdict = $shown; ExitCode = @{ PASS = 0; FAIL = 1; INCOMPLETE = 2; SKIPPED = 3 }[$shown] }
 }
 
 # ---- the report ----
@@ -249,7 +249,10 @@ function Format-HarnessSummary {
         if ($picks.Count) { $head.Add("- picked: $($picks -join " $script:Dot ")") }
     }
     $head.Add("- screenshots: $($Shots.Header)")
-    if ($Update) { $head.Add($Update.Ok ? "- baseline updated: $($Update.Generation)" : "- baseline update FAILED: $($Update.Reason)") }
+    if ($Update) {
+        if ($Update.Held) { $head.Add("- baseline not updated: $($Update.Reason)") }
+        else { $head.Add($Update.Ok ? "- baseline updated: $($Update.Generation)" : "- baseline update FAILED: $($Update.Reason)") }
+    }
     $unfit = @(foreach ($level in 'FAIL', 'INCOMPLETE') {
             $Reduced.RoundProblems | Where-Object { [string]::Equals($_.Status, $level, [StringComparison]::Ordinal) } | ForEach-Object { $_.Line }
             $Reduced.Entries | Where-Object { [string]::Equals($_.Status, $level, [StringComparison]::Ordinal) } | ForEach-Object { $_.Line }
@@ -671,7 +674,7 @@ function Update-HarnessSummaryBaseline {
             throw 'the baseline changed while this report ran; run the report again'
         }
         if ($Shots.UpdateProblem) { throw $Shots.UpdateProblem }
-        $generation = [DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture)
+        $generation = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff', [Globalization.CultureInfo]::InvariantCulture)
         $dir = Join-Path $Root $generation
         $pending = Join-Path $Root ".$generation.$([guid]::NewGuid().ToString('N')).tmp"
         $null = New-Item -ItemType Directory -Path $pending
@@ -705,12 +708,12 @@ function Update-HarnessSummaryBaseline {
         [IO.File]::WriteAllText($temp, "$generation`n", [Text.UTF8Encoding]::new($false))
         [IO.Directory]::Move($pending, $dir); $ownedDir = $dir
         [IO.File]::Move($temp, (Join-Path $Root 'current.txt'), $true); $temp = $null
-        [pscustomobject]@{ Ok = $true; Generation = $generation; Reason = '' }
+        [pscustomobject]@{ Ok = $true; Held = $false; Generation = $generation; Reason = '' }
     } catch {
         $reason = Clear-SummaryText $_.Exception.Message
         if ($temp) { try { [IO.File]::Delete($temp) } catch { } }
         if ($ownedDir) { try { [IO.Directory]::Delete($ownedDir, $true) } catch { $reason += ' (the new generation directory could not be removed either)' } }
-        [pscustomobject]@{ Ok = $false; Generation = $null; Reason = $reason }
+        [pscustomobject]@{ Ok = $false; Held = $false; Generation = $null; Reason = $reason }
     } finally { if ($lock) { $lock.Dispose() } }
 }
 
@@ -792,12 +795,24 @@ function Invoke-HarnessSummary {
         }
     }
     $digest = Get-HarnessSummaryEntries -Result $data -Expect $opts.Expect
-    $pics = Get-HarnessSummaryShots -Result $data -ResultDir ([IO.Path]::GetDirectoryName($opts.Result)) -Baseline $base -Threshold $opts.Threshold -Tolerance $opts.Tolerance
-    $upd = $opts.Update ? (Update-HarnessSummaryBaseline -Root $opts.Baseline -Previous $base -Shots $pics -Picked $digest.Picked) : $null
     $fault = Get-SummaryField $data 'error'
     $all = @($digest.Entries | ForEach-Object { $_.Status }) + @($digest.RoundProblems | ForEach-Object { $_.Status }) + @(if ($null -ne $fault -and ($fault -isnot [string] -or $fault.Length)) { 'INCOMPLETE' })
     $claimed = Get-SummaryField $data 'verdict'
-    $ver = Get-HarnessSummaryVerdict -Verdict ($claimed -is [string] ? $claimed : 'INCOMPLETE') -Statuses $all -BaselineFailed ($null -ne $upd -and -not $upd.Ok)
+    $resultVerdict = $claimed -is [string] ? $claimed : 'INCOMPLETE'
+    $pre = Get-HarnessSummaryVerdict -Verdict $resultVerdict -Statuses $all
+    $pics = Get-HarnessSummaryShots -Result $data -ResultDir ([IO.Path]::GetDirectoryName($opts.Result)) -Baseline $base -Threshold $opts.Threshold -Tolerance $opts.Tolerance
+    $upd = $null
+    if ($opts.Update) {
+        $upd = if ([string]::Equals($pre.Verdict, 'PASS', [StringComparison]::Ordinal)) {
+            Update-HarnessSummaryBaseline -Root $opts.Baseline -Previous $base -Shots $pics -Picked $digest.Picked
+        } else {
+            [pscustomobject]@{ Ok = $false; Held = $true; Generation = $null; Reason = "the report is $($pre.Verdict), not PASS" }
+        }
+    }
+    $ver = $pre
+    if ($null -ne $upd -and -not $upd.Ok -and -not $upd.Held) {
+        $ver = Get-HarnessSummaryVerdict -Verdict $resultVerdict -Statuses $all -BaselineFailed $true
+    }
     $lines = @(Format-HarnessSummary -Result $data -Reduced $digest -Verdict $ver -Shots $pics -Update $upd -ResultName ([IO.Path]::GetFileName($opts.Result)) -MaxLines $opts.MaxLines)
     $body = ($lines -join "`n") + "`n"
     if ($opts.Out) {

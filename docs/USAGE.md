@@ -291,8 +291,8 @@ pwsh report.ps1 -Result <result.json> -Baseline D:\reaper-harness\baseline [-Upd
 
 `report.ps1` reads one result file and writes a short Markdown report: what did not pass, and which screenshots look
 different from the ones you accepted before. It never starts REAPER and never reads or writes the default resource
-directory. It writes `-Out` and, with `-UpdateBaseline`, the baseline directory. The full detail stays in the result
-file ([RESULTS.md](RESULTS.md)).
+directory. It writes `-Out` when requested and updates the baseline only with `-UpdateBaseline` and a PASS report.
+The full detail stays in the result file ([RESULTS.md](RESULTS.md)).
 
 | option | |
 |---|---|
@@ -301,7 +301,7 @@ file ([RESULTS.md](RESULTS.md)).
 | `-Out <file.md>` | write the report to a Markdown file; the console gets the first line and the exit code |
 | `-MaxLines <n>` | 10 to 1000, default 40: the report never has more lines |
 | `-Baseline <dir>` | the screenshots are compared with the baseline kept there |
-| `-UpdateBaseline` | after the report, make the screenshots of this result the new baseline; needs `-Baseline` |
+| `-UpdateBaseline` | make the screenshots of a PASS report the new baseline; needs `-Baseline` |
 | `-Threshold <percent>` | decimal from 0 to 100, default 5; use a dot for decimals |
 | `-Tolerance <n>` | integer from 0 to 255, default 24; a pixel changes if any channel differs by more than this |
 
@@ -353,13 +353,14 @@ threshold against it. It also counts keys with a comparison problem, including t
 The baseline is a directory of your own that is neither inside a git working tree, nor a link or junction, nor the
 default resource directory (exit 64: screenshots stay on this machine and out of every repository). It holds
 `current.txt`, one line with the name of the current generation, and a directory per generation named
-`<yyyyMMdd-HHmmss-fff>`, each with `<scenario id>/<file>.png`. Without `current.txt` (or without the directory) there
-is no baseline yet, and the report says so; nothing is made unless you give `-UpdateBaseline`. That makes a new
-generation from the images in round 1, verifies the written images by SHA-256, carries over the images of scenarios
-this run did not pick, and moves `current.txt` last. The updater holds an exclusive lock on `update.lock` in the
-baseline root and checks that `current.txt` still names the generation the report used. If publication fails, the
-update removes its own staging or generation directory and keeps the previous pointer. Old generations are kept
-until you remove them.
+`<yyyyMMdd-HHmmss-fff>` for the UTC time of the update, each with `<scenario id>/<file>.png`. Without `current.txt`
+(or without the directory) there is no baseline yet, and the report says so. With `-UpdateBaseline`, a PASS report
+makes a new generation from the images in round 1, verifies the written images by SHA-256, carries over the images
+of scenarios this run did not pick, and moves `current.txt` last. For any other verdict, the header says
+`baseline not updated: ...` and nothing is written to the baseline. The comparison with the old baseline is still
+shown. The updater holds an exclusive lock on `update.lock` in the baseline root and checks that `current.txt` still
+names the generation the report used. If publication fails, the update removes its own staging or generation
+directory and keeps the previous pointer. Old generations are kept until you remove them.
 
 Two things measured on a real plugin. An editor may need a few seconds after its window opens before its page shows,
 so take the shots after that: with a web-view editor, `at` of 3000 ms or more was late enough. And with the defaults
@@ -371,12 +372,12 @@ a [validation record](validation/2026-12-03-acceptance-report.md).
 |---|---|
 | 0 | PASS: the result and every scenario of the report passed |
 | 1 | a FAIL, in the result's verdict or in any scenario |
-| 2 | INCOMPLETE, including missing evidence, a SKIPPED result, an unexpected error, or a failed update |
+| 2 | INCOMPLETE, including missing evidence, an unexpected error, or a failed update |
+| 3 | a SKIPPED result with no FAIL |
 | 64 | guard refusal or usage error |
 
-The code is the worst of the result's own verdict and every scenario of the report, so a result file that says PASS
-but holds a FAIL row exits 1. As with `run.ps1`, an option given without its value never reaches the script:
-PowerShell refuses it and exits 1.
+A FAIL row gives exit 1 even when the result says PASS or SKIPPED. A SKIPPED scenario counts as INCOMPLETE.
+As with `run.ps1`, PowerShell refuses an option given without its value and exits 1.
 
 ## Self-test
 

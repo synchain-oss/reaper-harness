@@ -7,9 +7,9 @@
 #   pwsh report.ps1 -Result <result.json> [-Expect <id,id...>] [-Out <file.md>] [-MaxLines <n>]
 #                   [-Baseline <dir>] [-UpdateBaseline] [-Threshold <percent>] [-Tolerance <0-255>]
 # The report goes to the console, or to -Out (then the console gets its first line and the exit code).
-# Exit codes: the worst of the result's verdict, every scenario of the report (missing ones included) and a failed baseline
-# update decides: 0 all PASS, 1 a FAIL, 2 an INCOMPLETE or a SKIPPED result or a failed baseline update, 64 refused by a guard or
-# a usage error (a bad option or a result file that is not one of this tool's). Changed screenshots never change the code.
+# Exit codes: 0 all PASS, 1 a FAIL, 2 INCOMPLETE or a failed baseline update, 3 a SKIPPED result with no FAIL,
+# 64 refused by a guard or a usage error (a bad option or a result file that is not one of this tool's).
+# Changed screenshots never change the code.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     # Every option is a plain string (a switch aside), so the script checks its value (64), not the binder (1); what the

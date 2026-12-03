@@ -13,8 +13,9 @@ stays backward compatible or raises that number, and the entry of that version s
 - `report.ps1`: one result file as a short Markdown report: what did not pass (a scenario with no row is INCOMPLETE,
   `-Expect` adds ids to look for) and the screenshots that changed against a baseline kept on your machine, with
   `-Out`, `-MaxLines`, `-Baseline`, `-UpdateBaseline`, `-Threshold` and `-Tolerance`. Exit codes 0 PASS, 1 FAIL,
-  2 INCOMPLETE or SKIPPED, 64 refused or usage error; changed screenshots never change the code. It never starts
-  REAPER; `-Out` and `-Baseline` are refused in the default resource directory, and `-Baseline` in a git working tree
+  2 INCOMPLETE, 3 SKIPPED, 64 refused or usage error. Only a PASS report can update the baseline. Changed
+  screenshots never change the code. The report never starts REAPER. The default resource directory is refused for
+  `-Out` and `-Baseline`, and a git working tree is refused for `-Baseline`
   ([USAGE.md](docs/USAGE.md#acceptance-report)).
 
 ### Fixed
