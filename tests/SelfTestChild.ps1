@@ -872,6 +872,19 @@ $usageResults = Join-Path $Work 'usage-results'
 $u = Invoke-Native -Exe $pwshExe -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'run.ps1'), '-Config', $configFile, '-CfgDir', $CfgA, '-PluginDir', $suite.PluginDir,
     '-ResultDir', $usageResults, '-Only', '^no-such-scenario$')
 Write-Case 'entry script: -Only picking nothing exits 64 and writes no result file' $true ($u.Exit -eq 64 -and $u.Out -match 'USAGE:' -and -not (Test-Path -LiteralPath $usageResults))
+$rerunNativeArgs = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'run.ps1'), '-Config', $configFile, '-CfgDir', $CfgA,
+    '-PluginDir', $suite.PluginDir, '-ResultDir', (Join-Path $Work 'rerun-native'), '-ReaperExe', $suite.ReaperExe, '-Rerun', 'failed')
+$u = Invoke-Native -Exe $pwshExe -Arguments $rerunNativeArgs
+Write-Case 'rerun entry script: no state exits 64 before preflight and writes no result' $true (
+    $u.Exit -eq 64 -and $u.Out -clike '*no earlier run of this configuration is recorded*' -and -not (Test-Path -LiteralPath $rerunNativeArgs[11]))
+Write-Case 'rerun: an invalid value, wrong case, or explicit empty value is a usage error' $true (
+    (Test-Throws { Invoke-HarnessSuite @suite -Rerun all } 'USAGE: -Rerun: only "failed" is supported') -and
+    (Test-Throws { Invoke-HarnessSuite @suite -Rerun Failed } 'USAGE: -Rerun: only "failed" is supported') -and
+    (Test-Throws { Invoke-HarnessSuite @suite -Rerun '' } 'USAGE: -Rerun: only "failed" is supported'))
+$softHyphen = [char]0xAD
+Write-Case 'rerun: a soft hyphen inside -Rerun is a usage error' $true (
+    Test-Throws { Invoke-HarnessSuite @suite -Rerun "fail${softHyphen}ed" } 'USAGE: -Rerun: only "failed" is supported')
+Write-Case 'tags: the suite rejects an explicitly empty option' $true (Test-Throws { Invoke-HarnessSuite @suite -Tags '' } 'USAGE:*-Tags*')
 $u = Invoke-Native -Exe $pwshExe -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'run.ps1'), '-Config', $configFile, '-CfgDir', $CfgA, '-PluginDir', $suite.PluginDir,
     '-ResultDir', $usageResults, '-ReaperExe', (Join-Path $Work 'no-reaper.exe'))
 $written = @(Get-ChildItem -LiteralPath $usageResults -Filter '*.json' -ErrorAction SilentlyContinue)
@@ -1074,6 +1087,167 @@ Write-Case 'end to end: the work files of an all-green round are removed' $false
 $extRow = @($rowsOut | Where-Object { $_.id -ceq 'ext-count' })[0]
 Write-Case 'end to end: a local path in the facts of an extension is masked in the row and in the result file' $true ($extRow.facts.count -eq 3 -and $extRow.facts.workDir -ceq '<path>' -and $json -cnotlike '*brien*')
 Write-Case 'result file: a run with nothing wrong has no error' $false ($back.Contains('error') -and $null -eq $back['error'] -and $null -eq $r.error)
+$rerunModule = Get-Module Suite
+$stateKeyOf = { param([string]$ForConfig) & $rerunModule { param($Candidate) Get-HarnessRerunKey $Candidate } $ForConfig }
+$stateKey = & $stateKeyOf $configFile
+$stateFolder = Join-Path $CfgA 'Data\reaper-harness\rerun'
+$stateFile = Join-Path $stateFolder "$stateKey.json"
+Write-Case 'rerun state: the key is SHA-256 of the case-folded absolute path, including its directory' $false (
+    $stateKey -ceq [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(
+            [IO.Path]::GetFullPath($configFile).ToLowerInvariant()))).ToLowerInvariant() -and
+    (& $stateKeyOf $configFile.ToUpperInvariant()) -ceq $stateKey -and
+    (& $stateKeyOf (Join-Path $Work (Split-Path -Leaf $configFile))) -cne $stateKey)
+$fullPicked = @(@($conf.Scenarios) + @($conf.Negative) + @(Get-HarnessBuiltinNegatives -Transport) | ForEach-Object { $_.id })
+Write-Case 'selection: normal result lists picked ids in run order and default options' $false (
+    ($back['selection']['scenarios'] -join ',') -ceq ($fullPicked -join ',') -and
+    $null -eq $back['selection']['only'] -and $null -eq $back['selection']['rerun'] -and $back['selection']['repeat'] -eq 1 -and
+    $back['selection']['tags'] -is [array] -and -not $back['selection']['tags'].Count -and -not $back['selection']['noNegative'])
+Write-Case 'rerun state: the suite and nested guard runs leave state writing to the entry script' $false (-not (Test-Path -LiteralPath $stateFile))
+Save-HarnessRerunState -Outcome $r -ConfigPath $configFile
+$stateText = [IO.File]::ReadAllText($stateFile)
+$stateRecord = ConvertFrom-HarnessJson $stateText
+$ordinalIds = [string[]]$fullPicked.Clone()
+[Array]::Sort($ordinalIds, [StringComparer]::Ordinal)
+Write-Case 'rerun state: the outer run records all selected ids, including built-in negatives, in ordinal order' $false (
+    ($stateRecord['scenarios'].id -join ',') -ceq ($ordinalIds -join ',') -and @($stateRecord['scenarios'] | Where-Object status -CNE 'PASS').Count -eq 0)
+Write-Case 'rerun state: the record is path-free UTF-8 without a BOM and the write leaves no temporary file' $false (
+    $stateText -notmatch '[a-z]:[\\/]' -and [IO.File]::ReadAllBytes($stateFile)[0] -eq 123 -and
+    @(Get-ChildItem -LiteralPath $stateFolder -Filter '*.tmp').Count -eq 0)
+$u = Invoke-Native -Exe $pwshExe -Arguments $rerunNativeArgs
+$fallbackFiles = @(Get-ChildItem -LiteralPath $rerunNativeArgs[11] -Filter '*.json' -ErrorAction SilentlyContinue)
+$fallbackSelection = $fallbackFiles.Count -eq 1 ? (ConvertFrom-HarnessJson ([IO.File]::ReadAllText($fallbackFiles[0].FullName)))['selection'] : $null
+$fallbackIds = [string[]]@($fallbackSelection ? $fallbackSelection['scenarios'] : @())
+[Array]::Sort($fallbackIds, [StringComparer]::Ordinal)
+Write-Case 'rerun entry script: with no recorded failure it says so and runs the whole selection (SKIPPED here: no REAPER), record unchanged' $false (
+    $u.Exit -eq 3 -and $u.Out -clike '*no scenario was FAIL or INCOMPLETE*running all*picked*' -and $u.Out -notlike '*nothing to run*' -and
+    $null -ne $fallbackSelection -and $fallbackSelection['rerun'] -ceq 'failed' -and ($fallbackIds -join ',') -ceq ($ordinalIds -join ',') -and
+    [IO.File]::ReadAllText($stateFile) -ceq $stateText)
+$skippedRerun = Invoke-HarnessSuite @suite -Only '^bus$'
+Save-HarnessRerunState -Outcome $skippedRerun -ConfigPath $configFile
+Write-Case 'rerun state: SKIPPED preserves the record byte for byte and still has a selection' $false (
+    $skippedRerun.verdict -ceq 'SKIPPED' -and ($skippedRerun.selection.scenarios -join ',') -ceq 'bus' -and
+    [IO.File]::ReadAllText($stateFile) -ceq $stateText)
+$listingRerun = Invoke-HarnessSuite @suite -List (Test-HarnessListRequest @{ List = 'classes' })
+$listingRerun.verdict = 'PASS' # exercise the listing exclusion independently of SKIPPED
+$listingPath = Join-Path $Work 'listing-config.json'
+Save-HarnessRerunState -Outcome $listingRerun -ConfigPath $listingPath
+Write-Case 'rerun state: a listing has null selection and writes no record' $false (
+    $null -eq $listingRerun.selection -and -not (Test-Path -LiteralPath (Join-Path $stateFolder "$(& $stateKeyOf $listingPath).json")))
+
+$retryRun = & $writeVariant {
+    param($c)
+    $c.scenarios = @($c.scenarios | Where-Object { $_.id -cin 'bus', 'ext-count' })
+    $c.negative = @()
+    foreach ($item in $c.scenarios) { $item.tags = @('quick'); if ($item.id -ceq 'ext-count') { $item.count = 0 } }
+}
+$retryPath = Join-Path $Work 'rerun-config.json'
+[IO.File]::Copy($retryRun.Config, $retryPath)
+Copy-Item -LiteralPath (Join-Path $fixtures 'ext') -Destination $Work -Recurse
+$retryRun.Config = $retryPath; $retryRun.ReaperExe = $pwshExe; $retryRun.ResultDir = Join-Path $Work 'rerun-results'
+$retryState = Join-Path $stateFolder "$(& $stateKeyOf $retryPath).json"
+$retryOnly = "^bus$|^ext-count$|$([regex]::Escape($Work.Replace('\', '/')))"
+$firstRetry = Invoke-HarnessSuite @retryRun -Only $retryOnly -Tags 'quick, quick' -SelfTestHooks $hooks
+$retryExit = Complete-HarnessRun -Outcome $firstRetry -ResultDir $retryRun.ResultDir
+Save-HarnessRerunState -Outcome $firstRetry -ConfigPath $retryPath
+$retryRecord = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($retryState))
+Write-Case 'rerun: a normal tagged run records one FAIL and one PASS, and masks Only in its result' $false (
+    $retryExit -eq 1 -and ($retryRecord['scenarios'].status -join ',') -ceq 'PASS,FAIL' -and
+    $firstRetry.selection.only -ceq '^bus$|^ext-count$|<path>' -and ($firstRetry.selection.tags -join ',') -ceq 'quick')
+$failedRetry = Invoke-HarnessSuite @retryRun -Rerun failed -SelfTestHooks $hooks
+$retryResultFile = Write-HarnessResult -Data $failedRetry -ResultDir $retryRun.ResultDir
+$retryResult = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($retryResultFile))
+$retryScenarioIds = @($retryResult['runs'][0]['scenarios'] | Where-Object { $_['id'] -cnotmatch '\Alearn(?:\.\d+)?\z' } | ForEach-Object { $_['id'] })
+Write-Case 'rerun: a failed scenario runs alone and the result records rerun failed and its id' $false (
+    $retryResult['selection']['rerun'] -ceq 'failed' -and ($retryResult['selection']['scenarios'] -join ',') -ceq 'ext-count' -and
+    ($retryScenarioIds -join ',') -ceq 'ext-count' -and $failedRetry.verdict -ceq 'FAIL')
+$retryRaw = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($retryPath))
+@($retryRaw['scenarios'] | Where-Object id -CEQ 'ext-count')[0]['count'] = 1
+[IO.File]::WriteAllText($retryPath, (ConvertTo-HarnessJsonText -Value $retryRaw))
+$fixedRetry = Invoke-HarnessSuite @retryRun -Rerun failed -Tags quick -Only 'ext-count' -NoNegative -SelfTestHooks $hooks
+Save-HarnessRerunState -Outcome $fixedRetry -ConfigPath $retryPath
+$fixedText = [IO.File]::ReadAllText($retryState)
+$fixedRecord = ConvertFrom-HarnessJson $fixedText
+Write-Case 'rerun: fixing the failed case updates it to PASS and leaves the unpicked entry intact' $false (
+    $fixedRetry.verdict -ceq 'PASS' -and ($fixedRecord['scenarios'].status -join ',') -ceq 'PASS,PASS' -and
+    (ConvertTo-HarnessJsonText -Value $fixedRecord['scenarios'][0]) -ceq (ConvertTo-HarnessJsonText -Value $retryRecord['scenarios'][0]))
+$launchesBeforeRetry = $seenArgs.Count
+$emptyRetryAll = @(Invoke-HarnessSuite @retryRun -Rerun failed -NoNegative -SelfTestHooks $hooks 6>&1)
+$emptyRetry = @($emptyRetryAll | Where-Object { $_ -isnot [Management.Automation.InformationRecord] -and $_.PSObject.Properties['verdict'] })
+$emptyRetryLines = @($emptyRetryAll | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { "$_" })
+$emptyRetryIds = [string[]]@($emptyRetry.Count -eq 1 ? $emptyRetry[0].selection.scenarios : @())
+[Array]::Sort($emptyRetryIds, [StringComparer]::Ordinal)
+Write-Case 'rerun: after the fix the next rerun says nothing failed and runs the whole selection' $false (
+    $emptyRetry.Count -eq 1 -and $emptyRetry[0].verdict -ceq 'PASS' -and $seenArgs.Count -gt $launchesBeforeRetry -and
+    $emptyRetry[0].selection.rerun -ceq 'failed' -and ($emptyRetryIds -join ',') -ceq 'bus,ext-count' -and
+    @($emptyRetryLines | Where-Object { $_ -clike '-Rerun failed: no scenario was FAIL or INCOMPLETE*; running all 2 picked' }).Count -eq 1 -and
+    [IO.File]::ReadAllText($retryState) -ceq $fixedText)
+
+$fixedRecord['scenarios'][0]['status'] = 'INCOMPLETE'
+$fixedRecord['scenarios'] += @(
+    [ordered]@{ id = 'removed-scenario'; status = 'FAIL'; startedUtc = $r.startedUtc },
+    [ordered]@{ id = 'neg-timeout'; status = 'FAIL'; startedUtc = $r.startedUtc }
+)
+[IO.File]::WriteAllText($retryState, (ConvertTo-HarnessJsonText -Value $fixedRecord))
+$reportedPick = @(& $rerunModule { param($Candidate) $forPick = Read-HarnessConfig -Path $Candidate -Kinds (Import-HarnessExtensions (Read-HarnessConfigExtensions $Candidate)).Kinds
+    Get-HarnessRerunPick -ConfigData $forPick -ConfigPath $Candidate
+} $retryPath 6>&1)
+Write-Case 'rerun: FAIL and INCOMPLETE are picked, including a built-in, and a removed id is reported and ignored' $false (
+    (@($reportedPick | Where-Object { $_ -is [string] }) -join ',') -ceq 'bus,neg-timeout' -and
+    @($reportedPick | Where-Object { $_ -isnot [string] -and "$_" -clike '*removed-scenario*' }).Count -eq 1)
+$withoutNegRetry = Invoke-HarnessSuite @retryRun -Rerun failed -Only 'ext-count|neg-timeout' -NoNegative -SelfTestHooks $hooks
+@($retryRaw['scenarios'] | Where-Object id -CEQ 'bus')[0]['tags'] = @('slow')
+@($retryRaw['scenarios'] | Where-Object id -CEQ 'ext-count')[0]['tags'] = @('quick')
+[IO.File]::WriteAllText($retryPath, (ConvertTo-HarnessJsonText -Value $retryRaw))
+$bothFailedRecord = ConvertFrom-HarnessJson $fixedText
+foreach ($entry in $bothFailedRecord['scenarios']) { $entry['status'] = 'FAIL' }
+[IO.File]::WriteAllText($retryState, (ConvertTo-HarnessJsonText -Value $bothFailedRecord))
+$taggedRetry = Invoke-HarnessSuite @retryRun -Rerun failed -Only 'bus|ext-count' -Tags quick -SelfTestHooks $hooks
+$taggedRetryScenarioIds = @($taggedRetry.runs[0].scenarios | Where-Object { $_.id -cnotmatch '\Alearn(?:\.\d+)?\z' } | ForEach-Object { $_.id })
+Write-Case 'rerun: Only, Tags and NoNegative constrain the failed set after ordinary selection; an empty failed set runs the selection' $false (
+    ($withoutNegRetry.selection.scenarios -join ',') -ceq 'ext-count' -and $withoutNegRetry.selection.rerun -ceq 'failed' -and
+    ($taggedRetry.selection.scenarios -join ',') -ceq 'ext-count' -and ($taggedRetryScenarioIds -join ',') -ceq 'ext-count' -and
+    (Test-Throws { Invoke-HarnessSuite @retryRun -Rerun failed -Only '^absent$' } 'USAGE:*picked no scenario*'))
+foreach ($corrupt in 'not JSON', '{"schema":1,"config":"fixture","updatedUtc":"2026-01-01T00:00:00Z","scenarios":{}}') {
+    [IO.File]::WriteAllText($retryState, $corrupt)
+    Write-Case ('rerun: ' + ($corrupt.StartsWith('{') ? 'wrong record shape' : 'malformed JSON') + ' is a usage error') $true (
+        Test-Throws { Invoke-HarnessSuite @retryRun -Rerun failed } 'USAGE:*run once without -Rerun*')
+}
+[IO.File]::WriteAllText($retryState, "{`"schema`":1,`"config`":`"fixture`",`"updatedUtc`":`"2026-01-01T00:00:00Z`",`"scenarios`":[{`"id`":`"bus`",`"status`":`"FA${softHyphen}IL`",`"startedUtc`":`"2026-01-01T00:00:00Z`"}]}")
+Write-Case 'rerun: a record whose status contains a soft hyphen is a corrupt record (usage error)' $true (
+    Test-Throws { Invoke-HarnessSuite @retryRun -Rerun failed } 'USAGE:*run once without -Rerun*')
+[IO.File]::WriteAllText($retryState, '[' + (ConvertTo-HarnessJsonText -Value $bothFailedRecord) + ']')
+Write-Case 'rerun: a valid all-FAIL record wrapped in a JSON array is an unreadable record (usage error)' $true (
+    Test-Throws { Invoke-HarnessSuite @retryRun -Rerun failed } 'USAGE:*could not be read; run once without -Rerun*')
+[IO.File]::WriteAllText($retryState, $fixedText)
+$saveWarning = @(Invoke-WithSuiteCommand 'Get-HarnessPrivateSubdir' { throw "cannot write $env:LOCALAPPDATA" } {
+    Save-HarnessRerunState -Outcome $fixedRetry -ConfigPath $retryPath
+} 6>&1)
+Write-Case 'rerun state: a write failure removes stale state, masks the diagnostic and does not return an exit code' $true (
+    -not (Test-Path -LiteralPath $retryState) -and $saveWarning.Count -eq 1 -and
+    $saveWarning[0] -isnot [int] -and "$($saveWarning[0])" -clike '*statuses could not be recorded*old record was removed*' -and
+    "$($saveWarning[0])" -cnotlike "*$env:LOCALAPPDATA*")
+[IO.File]::WriteAllText($retryState, $fixedText)
+$readIoWarning = @(Invoke-WithSuiteCommand 'Read-HarnessRerunState' { throw [IO.IOException]::new('sharing violation') } {
+    Save-HarnessRerunState -Outcome $fixedRetry -ConfigPath $retryPath
+} 6>&1)
+Write-Case 'rerun state: a read I/O error removes stale state instead of replacing it' $true (
+    -not (Test-Path -LiteralPath $retryState) -and $readIoWarning.Count -eq 1 -and
+    $readIoWarning[0] -isnot [int] -and "$($readIoWarning[0])" -clike '*statuses could not be recorded*old record was removed*sharing violation*')
+[IO.File]::WriteAllText($retryState, $fixedText)
+$lockWarning = @(Invoke-WithSuiteCommand 'Enter-HarnessLocks' {} {
+    Save-HarnessRerunState -Outcome $fixedRetry -ConfigPath $retryPath
+} 6>&1)
+Write-Case 'rerun state: a lock timeout removes stale state and warns' $true (
+    -not (Test-Path -LiteralPath $retryState) -and $lockWarning.Count -eq 1 -and
+    $lockWarning[0] -isnot [int] -and "$($lockWarning[0])" -clike '*statuses could not be recorded*old record was removed*locked by another run*')
+[IO.File]::WriteAllText($retryState, 'not JSON')
+$replaceCorruptRun = Invoke-HarnessSuite @retryRun -Only '^bus$' -NoNegative -SelfTestHooks $hooks
+$replaceCorruptOut = @(Save-HarnessRerunState -Outcome $replaceCorruptRun -ConfigPath $retryPath 6>&1)
+$replacedRecord = & $rerunModule { param($RecordPath) Read-HarnessRerunState $RecordPath } $retryState
+Write-Case 'rerun state: a normal run replaces a corrupt record without a warning' $false (
+    $replaceCorruptRun.verdict -ceq 'PASS' -and $null -ne $replacedRecord -and
+    ($replacedRecord['scenarios'].id -join ',') -ceq 'bus' -and ($replacedRecord['scenarios'].status -join ',') -ceq 'PASS' -and
+    @($replaceCorruptOut | Where-Object { "$_" -clike '*Rerun statuses could not be recorded*' }).Count -eq 0)
 Write-Case 'result file: a run that lists nothing has a listing of null' $false ($back.Contains('listing') -and $null -eq $back['listing'] -and $null -eq $r.listing)
 Write-Case 'result file: each run lists the launches retried after the licence reminder (none here)' $false ($back['runs'][0].Contains('retries') -and @($back['runs'][0]['retries']).Count -eq 0)
 # Only a JSFX, no plugin binary: learning does not ask the module list, which would have nothing to prove, and says so

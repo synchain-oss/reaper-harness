@@ -1076,6 +1076,16 @@
           "not": {
             "enum": ["hang", "guard"]
           }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+          },
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true
         }
       },
       "allOf": [
@@ -1098,6 +1108,16 @@
               "kind": {
                 "type": "string",
                 "const": "render"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
               },
               "layout": {
                 "type": "string",
@@ -1320,6 +1340,16 @@
                 "type": "string",
                 "const": "device"
               },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
+              },
               "layout": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -1366,6 +1396,16 @@
               "kind": {
                 "type": "string",
                 "const": "savereopen"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
               },
               "layout": {
                 "type": "string",
@@ -1441,6 +1481,16 @@
                 "type": "string",
                 "const": "instances"
               },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
+              },
               "plugins": {
                 "type": "array",
                 "items": {
@@ -1513,6 +1563,16 @@
                 "type": "string",
                 "const": "transport"
               },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
+              },
               "layout": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -1578,6 +1638,16 @@
             "enum": ["hang", "guard"]
           }
         },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+          },
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true
+        },
         "expect": {
           "enum": ["PASS", "FAIL", "SKIPPED", "INCOMPLETE", "REFUSED"]
         },
@@ -1605,6 +1675,16 @@
               "kind": {
                 "type": "string",
                 "const": "render"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
               },
               "layout": {
                 "type": "string",
@@ -1797,6 +1877,16 @@
                 "type": "string",
                 "const": "device"
               },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
+              },
               "layout": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9-]{0,39}$"
@@ -1848,6 +1938,16 @@
               "kind": {
                 "type": "string",
                 "const": "savereopen"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
               },
               "layout": {
                 "type": "string",
@@ -1928,6 +2028,16 @@
                 "type": "string",
                 "const": "instances"
               },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
+              },
               "plugins": {
                 "type": "array",
                 "items": {
@@ -2007,6 +2117,16 @@
               "kind": {
                 "type": "string",
                 "const": "transport"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+                },
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true
               },
               "layout": {
                 "type": "string",

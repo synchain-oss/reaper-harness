@@ -4,6 +4,13 @@ What each version of reaper-harness changed. Before 1.0 the command line may cha
 configuration file and the result file are versioned on their own by their `schema` number: a change to either format
 stays backward compatible or raises that number, and the entry of that version says how to migrate.
 
+## Unreleased
+
+### Added
+
+- Scenario tags and `-Tags` for selecting groups, plus `-Rerun failed` for selecting previously failed or
+  incomplete scenarios. Results record the options and the scenario ids picked.
+
 ## v0.2.0 (2026-11-30)
 
 The second preview release, with #15 to #25. Configuration `schema: 1`, result file `schema: 1`, as in v0.1.0: the new

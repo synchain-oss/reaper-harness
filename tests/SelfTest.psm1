@@ -1032,6 +1032,106 @@ function Get-WavCases([string]$Tmp) {
 function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $suiteModule = Get-Module Suite
+    $readEntries = { param($Data) & $suiteModule { param($InputOutcome) Get-HarnessRerunEntries $InputOutcome } $Data }
+    $simRound = @{
+        index = 1; moduleCheck = @{ status = 'PASS' }; defaultCfgDir = @{ changed = @(); unreadable = @() }
+        UnreportedProcesses = 0; stillRunning = $false
+        scenarios = @(
+            @{ id = 'a'; kind = 'render'; status = 'FAIL' }, @{ id = 'b'; kind = 'device'; status = 'PASS' },
+            @{ id = 'neg-timeout'; kind = 'hang'; status = 'PASS' }, @{ id = 'learn-2'; kind = 'learn'; status = 'FAIL' },
+            @{ id = 'round-error'; kind = 'internal'; status = 'INCOMPLETE' },
+            @{ id = 'params'; kind = 'params'; status = 'PASS' }, @{ id = 'classes'; kind = 'classes'; status = 'PASS' }
+        )
+    }
+    foreach ($auxiliary in $simRound.scenarios[3..6]) { $auxiliary | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true }
+    $simOutcome = @{ startedUtc = '2026-01-01T00:00:00Z'; selection = @{ scenarios = @('a', 'b', 'neg-timeout'); repeat = 1 }; runs = @($simRound) }
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: a failed row leaves its green neighbour PASS' $false ($reduced[0].status -ceq 'FAIL' -and $reduced[1].status -ceq 'PASS')
+    & $add 'rerun status: built-in negatives are recorded and auxiliary rows are omitted' $false (($reduced.id -join ',') -ceq 'a,b,neg-timeout')
+    $simOutcome.selection.scenarios += 'missing', 'learn-2'
+    & $add 'rerun status: a numbered learn row cannot stand in for a configured scenario of the same id' $true (
+        @(& $readEntries $simOutcome)[4].status -ceq 'INCOMPLETE')
+    & $add 'rerun status: a missing row is INCOMPLETE' $true (@(& $readEntries $simOutcome)[3].status -ceq 'INCOMPLETE')
+    $simOutcome.selection.repeat = 2
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: a missing requested round is INCOMPLETE' $true ($reduced[1].status -ceq 'INCOMPLETE')
+    $secondRound = $simRound.Clone()
+    $secondRound.index = 2
+    $secondRound.scenarios = @(@{ id = 'a'; kind = 'render'; status = 'PASS' }, @{ id = 'b'; kind = 'device'; status = 'FAIL' })
+    $simOutcome.runs += $secondRound
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: the worst result from either round wins' $true ($reduced[0].status -ceq 'FAIL' -and $reduced[1].status -ceq 'FAIL')
+    $simOutcome.runs = @($simRound); $simOutcome.selection.repeat = 1
+    $simRound.moduleCheck.status = 'INCOMPLETE'
+    & $add 'rerun status: an incomplete module check taints a passing row' $true (@(& $readEntries $simOutcome)[1].status -ceq 'INCOMPLETE')
+    $simRound.moduleCheck.status = 'PASS'
+    foreach ($fact in @(
+        @{ Name = 'a changed default directory'; Key = 'changed'; Value = @('change'); Expected = 'FAIL' },
+        @{ Name = 'an unreadable default directory'; Key = 'unreadable'; Value = @('.'); Expected = 'INCOMPLETE' },
+        @{ Name = 'a residual process'; Key = 'UnreportedProcesses'; Value = 1; Expected = 'FAIL' },
+        @{ Name = 'stillRunning'; Key = 'stillRunning'; Value = $true; Expected = 'INCOMPLETE' }
+    )) {
+        $target = ($fact.Key -cin 'changed', 'unreadable') ? $simRound.defaultCfgDir : $simRound
+        $oldFact = $target[$fact.Key]; $target[$fact.Key] = $fact.Value
+        & $add "rerun status: $($fact.Name) taints a passing row" $true (@(& $readEntries $simOutcome)[1].status -ceq $fact.Expected)
+        $target[$fact.Key] = $oldFact
+    }
+    # Exercise the record on the test's own scratch directory with an already-pinned directory supplied by a stand-in.
+    $recordRoot = Join-Path $Tmp 'rerun-record'
+    $null = New-Item -ItemType Directory -Path $recordRoot
+    $pretendPinned = { $recordRoot }.GetNewClosure()
+    $recordConfig = Join-Path $Tmp 'record-config.json'
+    $simOutcome.config = 'fixture'; $simOutcome.listing = $null; $simOutcome.verdict = 'FAIL'
+    $simOutcome.selection.scenarios = @('a', 'b', 'neg-timeout')
+    Invoke-WithModuleStub Save-HarnessRerunState Get-HarnessPinnedCfgDir $pretendPinned {
+        Invoke-WithModuleStub Install-HarnessPlugins Get-HarnessPinnedCfgDir $pretendPinned {
+            $recordKey = & $suiteModule { param($Candidate) Get-HarnessRerunKey $Candidate } $recordConfig
+            $savedLocation = Get-Location
+            $relativeRecordKey = try {
+                Set-Location -LiteralPath (Split-Path -Parent $recordConfig)
+                & $suiteModule { param($Candidate) Get-HarnessRerunKey $Candidate } (Split-Path -Leaf $recordConfig)
+            } finally { Set-Location -LiteralPath $savedLocation.Path }
+            & $add 'rerun state fixture: Get-HarnessRerunKey resolves a relative name against PowerShell location' $false (
+                $relativeRecordKey -ceq $recordKey)
+            $recordFile = Join-Path $recordRoot "Data\reaper-harness\rerun\$recordKey.json"
+            $recordConf = [pscustomobject]@{ Scenarios = @([pscustomobject]@{ id = 'a'; kind = 'render' }); Negative = @() }
+            & $add 'rerun state fixture: no record is a usage error' $true (Test-Usage {
+                & $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig
+            } '*no earlier run*')
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            $recordBefore = [IO.File]::ReadAllText($recordFile)
+            $recordInitial = ConvertFrom-HarnessJson $recordBefore
+            & $add 'rerun state fixture: builds the expected path, writes sorted path-free JSON and leaves no temporary file' $false (
+                ($recordInitial.scenarios.id -join ',') -ceq 'a,b,neg-timeout' -and
+                ($recordInitial.scenarios.status -join ',') -ceq 'FAIL,PASS,PASS' -and $recordBefore -notmatch '[a-z]:[\\/]' -and
+                @(Get-ChildItem -LiteralPath (Split-Path -Parent $recordFile) -Filter '*.tmp').Count -eq 0 -and
+                [IO.File]::ReadAllBytes($recordFile)[0] -eq 123)
+            $usableIds = @(& $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig)
+            & $add 'rerun state fixture: a written record can be read and yields the failed id' $false (($usableIds -join ',') -ceq 'a')
+            $simOutcome.verdict = 'SKIPPED'
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            & $add 'rerun state fixture: SKIPPED preserves the file byte for byte' $false ([IO.File]::ReadAllText($recordFile) -ceq $recordBefore)
+            $simOutcome.verdict = 'PASS'; $simOutcome.listing = @{ kind = 'classes' }
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            & $add 'rerun state fixture: a completed listing leaves the record untouched' $false ([IO.File]::ReadAllText($recordFile) -ceq $recordBefore)
+            $simOutcome.listing = $null; $simOutcome.selection.scenarios = @('a'); $simRound.scenarios[0].status = 'PASS'
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            $recordAfter = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($recordFile))
+            & $add 'rerun state fixture: updating one id keeps untouched ids and makes a fixed failure pass' $false (
+                ($recordAfter.scenarios.id -join ',') -ceq 'a,b,neg-timeout' -and ($recordAfter.scenarios.status -join ',') -ceq 'PASS,PASS,PASS')
+            $recordDiagnostic = @(Invoke-WithModuleStub Save-HarnessRerunState Get-HarnessPrivateSubdir { throw 'simulated write failure' } {
+                Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            } 6>&1)
+            & $add 'rerun state fixture: a failed write removes the stale record and returns only a console diagnostic' $true (
+                -not (Test-Path -LiteralPath $recordFile) -and $recordDiagnostic.Count -eq 1 -and
+                "$($recordDiagnostic[0])" -clike '*statuses could not be recorded*old record was removed*')
+            $softHyphenMark = [char]0xAD
+            [IO.File]::WriteAllText($recordFile, "{`"schema`":1,`"config`":`"fixture`",`"updatedUtc`":`"2026-01-01T00:00:00Z`",`"scenarios`":[{`"id`":`"a`",`"status`":`"FA${softHyphenMark}IL`",`"startedUtc`":`"2026-01-01T00:00:00Z`"}]}")
+            & $add 'rerun state fixture: a status containing a soft hyphen is rejected as a corrupt record' $true (
+                Test-Usage { & $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig } '*run once without -Rerun*')
+        }
+    }
     & $add 'summary: INCOMPLETE is not PASS' $true ((Get-HarnessWorstStatus @('PASS', 'INCOMPLETE')) -eq 'INCOMPLETE')
     & $add 'summary: FAIL beats INCOMPLETE' $true ((Get-HarnessWorstStatus @('INCOMPLETE', 'FAIL', 'PASS')) -eq 'FAIL')
     & $add 'summary: only all SKIPPED is SKIPPED; mixed with PASS it is INCOMPLETE' $false ((Get-HarnessWorstStatus @('SKIPPED', 'SKIPPED')) -eq 'SKIPPED' -and (Get-HarnessWorstStatus @('PASS', 'SKIPPED')) -eq 'INCOMPLETE')
@@ -1143,6 +1243,15 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     $probeFile = [ordered]@{ file = 'probe/take1.json' }
     $deniedProbe = { param([string]$VarName, [string]$Reason) "config.plugins.bus.probe.${VarName}: '$VarName' $Reason; a probe variable may not set it" }
     $byPrefix = 'which REAPER, what it loads, WebView2, a runtime or the harness reads'
+    $tagMutations = @(
+        @{ Name = 'a string'; Value = 'quick' }
+        @{ Name = 'an empty array'; Value = @() }
+        @{ Name = 'duplicates'; Value = @('quick', 'quick') }
+        @{ Name = 'uppercase'; Value = @('Quick') }
+        @{ Name = 'a space'; Value = @('quick test') }
+        @{ Name = '33 characters'; Value = @('x' * 33) }
+        @{ Name = '17 tags'; Value = @(1..17 | ForEach-Object { "tag$_" }) }
+    )
     $mutations = @(
         @{ L = 'an unknown key at the top'; E = { param($c) $c['surprise'] = 1 }; M = "unknown key 'surprise'" }
         @{ L = 'an unknown key in a scenario'; E = { param($c) (& $scenario $c 'bus')['speed'] = 2 }; M = "unknown key 'speed'" }
@@ -1538,7 +1647,86 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         $null -ne (& $pScOf 'bus').probe -and @(Get-HarnessBuiltinNegatives | Where-Object { $_.kind -ceq 'render' -and (-not $_.PSObject.Properties['probe'] -or $null -ne $_.probe) }).Count -eq 0 -and
         @($probeConf.Config.Negative | Where-Object { $_.kind -ceq 'render' -and $null -ne $_.probe }).Count -eq 0)
     & $add 'schema: Test-Json accepts probe on a plugin, probe true and an object on a render, and probe on a variant, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $withProbe) $true)
-    $structural = @($mutations | Where-Object { $_.L -in 'an unknown key at the top', 'an unknown key in a scenario', 'schema 2', 'a string where a number belongs', 'a sample rate out of range', 'a scenario id that breaks the pattern', 'an unknown expected outcome', 'a negative case without expectDetail',
+    $taggedRaw = ConvertFrom-HarnessJson $text
+    foreach ($item in @($taggedRaw['scenarios']) + @($taggedRaw['negative'])) { $item['tags'] = @('quick', 'group.2-a_b') }
+    (& $scenario $taggedRaw 'chain')['compare'] = 'none'
+    (& $scenario $taggedRaw 'chain')['variants'] = @([ordered]@{ id = 'dry'; bypass = $true })
+    $checkedTags = Test-HarnessConfigData -Raw $taggedRaw -Kinds $extensions.Kinds
+    & $add 'tags: all five built-in kinds and configuration negatives accept tags in the validator and schema' $false (
+        -not $checkedTags.Problems.Count -and (& $agree (ConvertTo-HarnessJsonText -Value $taggedRaw) $true) -and
+        @($checkedTags.Config.Scenarios.kind | Where-Object { $_ -cne 'fixture-count' } | Sort-Object -Unique).Count -eq 5 -and
+        @($checkedTags.Config.Negative | Where-Object { ($_.tags -join ',') -cne 'quick,group.2-a_b' }).Count -eq 0)
+    $taggedLegs = @($checkedTags.Config.Scenarios | Where-Object { $_.id -clike 'chain-*-dry' })
+    & $add 'tags: all four matrix and variant legs keep both tags' $false (
+        $taggedLegs.Count -eq 4 -and @($taggedLegs | Where-Object { ($_.tags -join ',') -cne 'quick,group.2-a_b' }).Count -eq 0)
+    & $add 'tags: the extension validator receives no tags and its scenario still carries them' $false (
+        -not $checkedTags.Problems.Count -and (@($checkedTags.Config.Scenarios | Where-Object id -CEQ 'ext-count')[0].tags -join ',') -ceq 'quick,group.2-a_b')
+    & $add 'tags: absent tags become an empty array' $false ($conf.Scenarios[0].tags -is [array] -and -not $conf.Scenarios[0].tags.Count)
+    foreach ($tagMutation in $tagMutations) {
+        $editTag = { param($c) (& $scenario $c 'bus')['tags'] = $tagMutation.Value }.GetNewClosure()
+        $mutations += @{ L = "tags: $($tagMutation.Name)"; E = $editTag; M = 'tags' }
+        & $add "tags: the validator rejects $($tagMutation.Name)" $true (
+            @((& $problems $editTag) -like 'config.scenarios*.tags*').Count -gt 0)
+    }
+    $invalidExtensionTag = { param($c) (& $scenario $c 'ext-count')['tags'] = @('Bad') }
+    & $add 'tags: the extension tag is validated by the harness' $true (@((& $problems $invalidExtensionTag) -like 'config.scenarios*.tags*').Count -gt 0)
+    $selectionRaw = ConvertFrom-HarnessJson $text
+    (& $scenario $selectionRaw 'chain')['tags'] = @('quick')
+    (& $scenario $selectionRaw 'bus')['tags'] = @('other')
+    $selectionRaw['negative'][0]['tags'] = @('quick')
+    $selectionConf = (Test-HarnessConfigData -Raw $selectionRaw -Kinds $extensions.Kinds).Config
+    $chosen = Select-HarnessScenarios -Config $selectionConf -TagFilter quick
+    & $add 'tags: selection picks tagged expanded scenarios and configured negatives, excluding built-ins' $false (
+        $chosen.Positive.Count -eq 4 -and $chosen.Negative.Count -eq 1 -and $chosen.Negative[0].id -ceq $selectionRaw['negative'][0]['id'])
+    $chosen = Select-HarnessScenarios -Config $selectionConf -TagFilter quick, other -Only '^bus$' -NoNegative
+    & $add 'tags: -Only intersects the union of tags' $false (($chosen.Positive.id -join ',') -ceq 'bus' -and -not $chosen.Negative.Count)
+    $onlyAndTagsConf = [pscustomobject]@{
+        Scenarios = @(
+            [pscustomobject]@{ id = 'a'; kind = 'render'; builtin = $false; tags = @('quick') }
+            [pscustomobject]@{ id = 'b'; kind = 'render'; builtin = $false; tags = @() }
+        )
+        Negative  = @()
+    }
+    $chosen = Select-HarnessScenarios -Config $onlyAndTagsConf -Only '^(?:a|b)$' -TagFilter quick
+    & $add 'tags: -Only matching a tagged and an untagged scenario with -Tags picks only the tagged one' $false (
+        ($chosen.Positive.id -join ',') -ceq 'a' -and -not $chosen.Negative.Count)
+    & $add 'tags: -Only matching only untagged scenarios with -Tags is a usage error' $true (
+        Test-Usage { Select-HarnessScenarios -Config $onlyAndTagsConf -Only '^b$' -TagFilter quick } '*-Tags and the other selection options picked no scenario*')
+    $onlyBothConf = [pscustomobject]@{
+        Scenarios = @([pscustomobject]@{ id = 'gain-a'; kind = 'render'; builtin = $false; tags = @() })
+        Negative  = @([pscustomobject]@{ id = 'neg-gain-b'; kind = 'render'; builtin = $false; tags = @() })
+    }
+    $bothPicked = Select-HarnessScenarios -Config $onlyBothConf -Only 'gain'
+    & $add 'selection: -Only picks both matching positive scenarios and configuration negatives' $false (
+        ($bothPicked.Positive.id -join ',') -ceq 'gain-a' -and ($bothPicked.Negative.id -join ',') -ceq 'neg-gain-b')
+    & $add 'tags: -NoNegative removes even tagged configuration negatives' $false (
+        -not (Select-HarnessScenarios -Config $selectionConf -TagFilter quick -NoNegative).Negative.Count)
+    & $add 'tags: unknown tags are usage errors even beside a known tag' $true (
+        Test-Usage { Select-HarnessScenarios -Config $selectionConf -TagFilter quick, typo } "*no scenario tagged 'typo'*")
+    $suiteModule = Get-Module Suite
+    & $add 'tags: the option splits on commas and blanks and drops repeated tags' $false (
+        (@(& $suiteModule { Get-HarnessTagFilter 'quick, other quick' }) -join ',') -ceq 'quick,other')
+    & $add 'tags: bad syntax is a usage error' $true (Test-Usage { & $suiteModule { Get-HarnessTagFilter 'Quick' } } '*must match*')
+    $softHyphenTag = "qu$([char]0xAD)ick"
+    & $add 'tags: a -Tags value with a soft hyphen is a usage error' $true (
+        (Test-Usage { & $suiteModule { param($TagText) Get-HarnessTagFilter $TagText } $softHyphenTag } '*must match*') -and
+        (Test-Usage { Select-HarnessScenarios -Config $selectionConf -TagFilter $softHyphenTag } '*no scenario tagged*'))
+    & $add 'tags: an explicitly empty option is a usage error' $true (Test-Usage { & $suiteModule { Get-HarnessTagFilter '' } } '*must match*')
+    foreach ($selector in 'Tags', 'Rerun') {
+        $boundOptions = @{ List = 'params' }; $boundOptions[$selector] = ''
+        & $add "selection: -$selector with -List is a usage error" $true (
+            Test-Usage { Test-HarnessListRequest -Bound $boundOptions } "*-$selector does not go with -List*")
+    }
+    $chosen = Select-HarnessScenarios -Config $selectionConf -Pick 'BUS','chain' -NoNegative
+    & $add 'rerun selection: Pick matches whole ids case-sensitively' $false (-not $chosen.Positive.Count)
+    $cfgNegId = $selectionRaw['negative'][0]['id']
+    $pickedNeg = Select-HarnessScenarios -Config $selectionConf -Pick $cfgNegId, 'neg-timeout'
+    & $add 'rerun selection: Pick includes matching configuration and built-in negatives' $false (
+        -not $pickedNeg.Positive.Count -and ($pickedNeg.Negative.id -join ',') -ceq "$cfgNegId,neg-timeout")
+    $droppedNeg = Select-HarnessScenarios -Config $selectionConf -Pick $cfgNegId, 'neg-timeout' -NoNegative
+    & $add 'rerun selection: -NoNegative still drops negatives named in Pick' $false (
+        -not $droppedNeg.Positive.Count -and -not $droppedNeg.Negative.Count)
+    $structural = @($mutations | Where-Object { $_.L -clike 'tags: *' -or $_.L -in 'an unknown key at the top', 'an unknown key in a scenario', 'schema 2', 'a string where a number belongs', 'a sample rate out of range', 'a scenario id that breaks the pattern', 'an unknown expected outcome', 'a negative case without expectDetail',
             'a state with both a template and a state file', 'a template state without the FX number', 'an unknown JSFX', 'an unknown send mode', 'a pan out of range', 'a range of one number', 'a range of three numbers', 'savereopen with 0 cycles', 'an unknown host setting', 'a render mode axis in the matrix of a device scenario (the device step renders nothing)',
             'a transport state with an unknown transport (recording is no state the harness can be asked for)', 'a transport state with an unknown monitoring mode', 'a transport state without arm', 'a transport state whose arm is not a boolean',
             'an unknown key in a transport state', 'an unknown key in the expectation of a state', 'an unknown input expectation', 'an unknown channel layout of a feed', 'a state window shorter than 64 samples', 'a negative settle time',
@@ -1559,7 +1747,7 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
             & $mu.E $raw
             if (-not (& $agree (ConvertTo-HarnessJsonText -Value $raw) $false)) { $mu.L }
         })
-    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 99 -and $disagree.Count -eq 0)
+    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 106 -and $disagree.Count -eq 0)
     $cases
 }
 
@@ -5453,6 +5641,52 @@ function Get-WiringCases([string]$RepoRoot) {
     $suiteText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1'))
     & $add 'wiring: the manifest names the configuration by the hash of the bytes Read-HarnessConfig parsed; Invoke-HarnessSuite hashes no file of its own' $false (
         'Get-HarnessSha256' -notin $suite.Name -and $suiteText -cmatch 'config = \[ordered\]@\{ name = \(Split-Path -Leaf \$Config\); sha256 = \$conf\.FileSha256 \}')
+    $runPath = Join-Path $RepoRoot 'run.ps1'
+    $runTree = [System.Management.Automation.Language.Parser]::ParseFile($runPath, [ref]$null, [ref]$null)
+    $runText = [IO.File]::ReadAllText($runPath)
+    $runFullPaths = @($runTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and
+            $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Member.Value -ceq 'GetFullPath'
+        }, $true))
+    $oneArgFullPaths = @($runFullPaths | Where-Object { $_.Arguments.Count -eq 1 })
+    $twoArgVars = @($runFullPaths | Where-Object { $_.Arguments.Count -eq 2 } | ForEach-Object { $_.Arguments[0].Extent.Text } | Sort-Object -Unique)
+    & $add 'wiring: run.ps1 resolves -Config, -PluginDir and -ResultDir with two-argument GetFullPath against the FileSystem location' $false (
+        $oneArgFullPaths.Count -eq 0 -and ($twoArgVars -join ',') -ceq '$Config,$PluginDir,$ResultDir' -and
+        $runText.Contains('(Get-Location -PSProvider FileSystem).ProviderPath'))
+    $runTry = @($runTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.TryStatementAst] -and
+            @($node.Body.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.CommandAst] -and $childNode.GetCommandName() -ceq 'Complete-HarnessRun' }, $true)).Count -gt 0
+        }, $true))
+    $tryBody = $runTry.Count -eq 1 ? $runTry[0].Body : $null
+    $tryCalls = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) : @()
+    $invokeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Invoke-HarnessSuite' })
+    $completeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Complete-HarnessRun' })
+    $saveCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Save-HarnessRerunState' })
+    $earlyExit = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) : @()
+    & $add 'wiring: run.ps1 calls Save-HarnessRerunState after Complete-HarnessRun in the same try block, which has no exit' $false (
+        $runTry.Count -eq 1 -and $invokeCall.Count -eq 1 -and $completeCall.Count -eq 1 -and $saveCall.Count -eq 1 -and $earlyExit.Count -eq 0 -and
+        ($saveCall[0].Extent.Text -replace '\s+', ' ') -ceq 'Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config' -and
+        $invokeCall[0].Extent.StartOffset -lt $completeCall[0].Extent.StartOffset -and
+        $completeCall[0].Extent.StartOffset -lt $saveCall[0].Extent.StartOffset)
+    $saveSuiteTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Suite.psm1'), [ref]$null, [ref]$null)
+    $saveFn = @($saveSuiteTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Save-HarnessRerunState'
+        }, $true))
+    $saveTry = $saveFn.Count -eq 1 ? @($saveFn[0].Body.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.TryStatementAst] -and
+            @($node.Body.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.CommandAst] -and $childNode.GetCommandName() -ceq 'Enter-HarnessLocks' }, $true)).Count -gt 0
+        }, $true)) : @()
+    $saveTryCalls = $saveTry.Count -eq 1 ? @($saveTry[0].Body.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) : @()
+    $saveLockCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Enter-HarnessLocks' })
+    $savePathCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Get-HarnessRerunPath' })
+    $saveReadCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Read-HarnessRerunState' })
+    & $add 'wiring: Save-HarnessRerunState re-checks Get-HarnessRerunPath after Enter-HarnessLocks before reading' $false (
+        $saveFn.Count -eq 1 -and $saveTry.Count -eq 1 -and $saveLockCalls.Count -eq 1 -and $saveReadCalls.Count -eq 1 -and
+        @($savePathCalls | Where-Object { $_.Extent.StartOffset -gt $saveLockCalls[0].Extent.StartOffset -and $_.Extent.StartOffset -lt $saveReadCalls[0].Extent.StartOffset }).Count -ge 1)
     # Below 7.4 the real path resolution meets members that do not exist; both entry points say so up front
     foreach ($script in 'run.ps1', 'doctor.ps1') {
         $wanted = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot $script), [ref]$null, [ref]$null)).ScriptRequirements.RequiredPSVersion

@@ -38,6 +38,10 @@ The checked ini path is pinned into a read-only constant for the rest of the pro
 only come from it, and is checked again right before every start. A lint rule keeps the `-cfgfile` literal in
 exactly one place in the code (`src/Host.psm1`).
 
+The harness stores rerun statuses in `Data/reaper-harness/rerun/<key>.json` inside the pinned private
+configuration directory. It is a plain JSON file REAPER never reads. Its contents have scenario ids, statuses and
+timestamps and the configuration name. The filename is a hash of the configuration path.
+
 `-ResultDir` is written during a run too (the result file, `work/`, and `renders/` for
 [kept renders](#source-files-and-kept-renders)), so it is refused (exit 64) when it is the default resource directory
 or below it: after expanding links, and by file identity for any other spelling. Nothing else is asked of it: unlike
@@ -494,8 +498,8 @@ above is a pure function and is tested everywhere.
 
 `run.ps1 -List params` has no launch path of its own. It is a round of the same run with only the learn launch in it:
 every guard, lock, the watchdog and the module check apply, the default resource directory is listed before and
-after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters after the learn
-project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
+after, and `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters
+after the learn project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
 sets values only on an instance of its own, added on a track of its own at the end of the project and deleted again;
 that instance must show the name of the plugin learned and an `fx_ident` naming the private copy and the class ID of
 the class in use (a JSFX: its path in the private `Effects` directory), or the plugin is not listed. The project is
@@ -512,8 +516,8 @@ the configured `class`, as in any run.
 
 `run.ps1 -List classes` ([USAGE.md](USAGE.md#listing-classes)) is a round of the same run with one launch in it and
 no learn: every guard, lock, the watchdog, the dialog handling, the time limit and the module check apply, the default
-resource directory is listed before and after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it, as are
-the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
+resource directory is listed before and after, and `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are refused with
+it, as are the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
 `moduleinfo.json` nor a configured `class` is let through the preflight for this listing only; a run and a parameter
 listing still refuse it.
 

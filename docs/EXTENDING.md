@@ -52,14 +52,14 @@ Export-ModuleMember -Function Register-HarnessExtension
 ### Validate
 
 Called once per scenario or negative case of the kind while the configuration is read. `$Item` is an ordered
-dictionary of the scenario's fields other than `id`, `kind`, `expect` and `expectDetail`, as parsed from JSON
+dictionary of the scenario's fields other than `id`, `kind`, `tags`, `expect` and `expectDetail`, as parsed from JSON
 (integers are `[long]`, numbers `[double]`, objects ordered dictionaries, arrays `object[]`). Return one string per
-problem; they are listed with the scenario's path. The harness checks `id` (and, for negative cases, `expect` and
-`expectDetail`) itself, and a string field `layout` against the layouts.
+problem; they are listed with the scenario's path. The harness checks `id` and `tags` itself, plus `expect` and
+`expectDetail` for negative cases. It checks a string field `layout` against the layouts.
 
 ### Run
 
-Called with the round context and the scenario. The scenario has `id`, `kind`, `raw` (the dictionary from the
+Called with the round context and the scenario. The scenario has `id`, `kind`, `tags`, `raw` (the dictionary from the
 configuration, all fields), `layout` when it has one, and `negative`, `expect`, `expectDetail` for negative cases.
 Return an outcome made with `& $Ctx.Api.Outcome <PASS|FAIL|INCOMPLETE> '<one line>' [<facts>]`. Anything else, or
 an exception, is recorded as INCOMPLETE. The detail and every string in the facts go into the result file with local
