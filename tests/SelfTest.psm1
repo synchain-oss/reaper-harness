@@ -1115,6 +1115,12 @@ function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
             $simOutcome.verdict = 'PASS'; $simOutcome.listing = @{ kind = 'classes' }
             Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
             & $add 'rerun state fixture: a completed listing leaves the record untouched' $false ([IO.File]::ReadAllText($recordFile) -ceq $recordBefore)
+            $earlyListing = @{ listing = $null; selection = $null; verdict = 'INCOMPLETE'; config = 'fixture'; runs = @() }
+            [IO.File]::AppendAllText($recordFile, "`n")
+            $recordBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile))
+            Save-HarnessRerunState -Outcome $earlyListing -ConfigPath $recordConfig
+            & $add 'rerun state fixture: an early listing preserves a valid record byte for byte' $false (
+                $(try { [string]::Equals($recordBytes, [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile)), [StringComparison]::Ordinal) } catch { $false }))
             $simOutcome.listing = $null; $simOutcome.selection.scenarios = @('a'); $simRound.scenarios[0].status = 'PASS'
             Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
             $recordAfter = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($recordFile))
@@ -1130,6 +1136,10 @@ function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
             [IO.File]::WriteAllText($recordFile, "{`"schema`":1,`"config`":`"fixture`",`"updatedUtc`":`"2026-01-01T00:00:00Z`",`"scenarios`":[{`"id`":`"a`",`"status`":`"FA${softHyphenMark}IL`",`"startedUtc`":`"2026-01-01T00:00:00Z`"}]}")
             & $add 'rerun state fixture: a status containing a soft hyphen is rejected as a corrupt record' $true (
                 Test-Usage { & $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig } '*run once without -Rerun*')
+            $recordBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile))
+            Save-HarnessRerunState -Outcome $earlyListing -ConfigPath $recordConfig
+            & $add 'rerun state fixture: an early listing preserves a corrupt record byte for byte' $false (
+                $(try { [string]::Equals($recordBytes, [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile)), [StringComparison]::Ordinal) } catch { $false }))
         }
     }
     & $add 'summary: INCOMPLETE is not PASS' $true ((Get-HarnessWorstStatus @('PASS', 'INCOMPLETE')) -eq 'INCOMPLETE')
@@ -1459,6 +1469,68 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         $found = & $problems $mu.E
         & $add "configuration: $($mu.L) is a problem ($($found -join ' | '))" $true (@($found | Where-Object { $_ -match [regex]::Escape($mu.M) }).Count -gt 0)
     }
+    $soft = [char]0xAD
+    $ordinalFile = Join-Path $Tmp 'ordinal-config.json'
+    $ordinalCases = @(
+        @{ Label = 'matrix mode must match an allowed value exactly'; Edit = { param($c) (& $scenario $c 'chain')['matrix']['mode'][0] = "off${soft}line" }; Message = '*matrix.mode[[]0]: must be one of*' }
+        @{ Label = 'compare variant mode must match an allowed value exactly'; Edit = { param($c) (& $scenario $c 'chain-block')['compare']['mode'] = "off${soft}line" }; Message = '*.compare.mode: must be one of*' }
+        @{ Label = 'a built-in scenario key with a soft hyphen is unknown'; Edit = { param($c) (& $scenario $c 'chain')["ta${soft}gs"] = @('quick') }; Message = '*unknown key*' }
+        @{ Label = 'a built-in kind with a soft hyphen is unknown'; Edit = { param($c) (& $scenario $c 'chain')['kind'] = "ren${soft}der" }; Message = '*: unknown kind*' }
+        @{ Label = 'an extension negative must use an exact expected outcome'; Edit = {
+                param($c)
+                $c['negative'] += [ordered]@{ id = 'neg-count'; kind = 'fixture-count'; count = 0; expect = "FA${soft}IL"; expectDetail = '^counted' }
+            }; Message = "*'expect' must be one of*" }
+        @{ Label = 'a transport track reference must match the track name exactly'; Edit = { param($c) (& $scenario $c 'monitor-states')['track'] = "Voi${soft}ce" }; Message = '*.track: * is not a track*' }
+        @{ Label = 'a stem reference must match the track name exactly'; Edit = { param($c) $c['layouts']['chain']['tracks'][0]['name'] = "Voi${soft}ce"; (& $scenario $c 'chain')['stems'] = @('Voice') }; Message = '*.stems[[]0]: * is not a track*' }
+        @{ Label = 'display texts for one learned setting must match exactly'; Edit = {
+                param($c)
+                $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = "0.${soft}25" }
+            }; Message = '*is asked to show both*' }
+    )
+    foreach ($case in $ordinalCases) {
+        $ordinalRaw = ConvertFrom-HarnessJson $text
+        & $case.Edit $ordinalRaw
+        [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+        & $add "configuration ordinal: $($case.Label)" $true (Test-Usage {
+                Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            } $case.Message)
+    }
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['layouts']['chain']['tracks'][0]['name'] = "Mas${soft}ter"
+    (& $scenario $ordinalRaw 'chain')['stems'] = @("Mas${soft}ter")
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: a soft hyphen in Master fails the stem filename rule without matching the reserved name' $true (
+        Test-Usage {
+            try { Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds }
+            catch { if ($_.Exception.Message -notlike '*a track named Master cannot be a stem*') { throw } }
+        } '*cannot name a stem file*')
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['plugins']['bus']['bundle'] = "Fixture Ga${soft}in.vst3"
+    $ordinalRaw['plugins']['bus']['resources'] = @('Fixture Aux.vst3', "Fixture A${soft}ux.vst3", "Fi${soft}xture Gain.vst3")
+    $ordinalTrack = [ordered]@{ name = "Voi${soft}ce"; source = $false }
+    $ordinalRaw['layouts']['chain']['tracks'] += $ordinalTrack
+    $ordinalRaw['layouts']['chain']['tracks'][0]['sends'] = @([ordered]@{ to = $ordinalTrack.name })
+    (& $scenario $ordinalRaw 'monitor-states')['track'] = 'Voice'
+    (& $scenario $ordinalRaw 'monitor-stopped-off')['track'] = 'Voice'
+    @($ordinalRaw['negative'] | Where-Object { $_['id'] -ceq 'neg-feed-is-not-same' })[0]['track'] = 'Voice'
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: distinct bundle, resource and track names are accepted together' $false $(try {
+            $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            $ordinalConfig.Plugins['bus'].Resources.Count -eq 3 -and $ordinalConfig.Layouts['chain'].Tracks.Count -eq 2
+        } catch { $false })
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['plugins']['gain']['params'] = [ordered]@{ Gain = 0.4 }
+    $ordinalRaw['layouts']['chain']['tracks'][0]['fx'][0]['params'] = [ordered]@{ "Ga${soft}in" = 0.5 }
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: a send to a track name in another case must match that name exactly (the project matches names exactly)' $true (
+        @(& $problems { param($c) $c['layouts']['routing']['tracks'][1]['sends'][0]['to'] = 'verb' } | Where-Object { $_ -like "*sends to 'verb', which must match the track name 'Verb' exactly (case included)" }).Count -eq 1)
+    & $add 'configuration ordinal: a parent named in another case must match the folder track name exactly' $true (
+        @(& $problems { param($c) $c['layouts']['bus']['tracks'][1]['parent'] = 'bus' } | Where-Object { $_ -like "*parent 'bus' must match the track name 'Bus' exactly (case included)" }).Count -eq 1)
+    & $add 'configuration ordinal: merging parameter maps keeps both distinct names' $false $(try {
+            $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            $mergedParams = $ordinalConfig.Layouts['chain'].Tracks[0].Fx[0].Params
+            $mergedParams['Gain'].Normalized -eq 0.4 -and $mergedParams["Ga${soft}in"].Normalized -eq 0.5
+        } catch { $false })
     # A class and resources: accepted on a VST3 plugin, the class ID kept upper-case; a vendor of 120 characters and eight
     # resources (one of 120 characters) are fine
     $rawCls = ConvertFrom-HarnessJson $text
@@ -1763,6 +1835,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
     $text = New-HarnessProjectText -Layout $bus -Blocks $blocks -SourceWav 'S.wav' -RenderDir 'D' -RenderName 'N' -SampleRate 44100 -Channels 2 -Mode '1x' -Bypass @('bus') -VolumeScale 0.5
     & $add 'project: folder flags open the folder on the bus track and close it on the last child' $false (@([regex]::Matches($text, 'ISBUS (\S+ \S+)') | ForEach-Object { $_.Groups[1].Value }) -join ',' -ceq '1 1,0 0,2 -1')
     & $add 'project: the source signal is an item on the source tracks only; the folder track has none' $false ([regex]::Matches($text, 'FILE "S.wav"').Count -eq 2)
+    # Two plugin ids that differ only by a soft hyphen (ids from a configuration cannot, the id pattern refuses it): -Bypass of one
+    # writes BYPASS 1 for that one only
+    $softId = 'e' + [char]0xAD + 'q'
+    $bypassLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @(
+                    [pscustomobject]@{ Plugin = 'eq'; Bypass = $false; Variant = 'v-plain' }
+                    [pscustomobject]@{ Plugin = $softId; Bypass = $false; Variant = 'v-soft' }) }) }
+    $bypassText = New-HarnessProjectText -Layout $bypassLayout -Blocks @{ 'v-plain' = @('<VST "plain"', '>'); 'v-soft' = @('<VST "soft"', '>') } -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Bypass @($softId)
+    & $add 'project: -Bypass of a plugin id reaches only the id that matches ordinally, not one that differs by an ignorable character' $false (
+        [regex]::Matches($bypassText, 'BYPASS 1 0 0').Count -eq 1 -and $bypassText.IndexOf('BYPASS 1 0 0', [StringComparison]::Ordinal) -gt $bypassText.IndexOf('<VST "plain"', [StringComparison]::Ordinal))
     & $add 'project: -Bypass of a plugin id writes BYPASS 1 before that FX only' $false ([regex]::Matches($text, 'BYPASS 1 0 0').Count -eq 1 -and $text.IndexOf('BYPASS 1 0 0') -lt $text.IndexOf('NAME "Vox 1"'))
     & $add 'project: the volume scale applies to source tracks only (Vox 2: 0.5 x 0.5; the bus keeps 1)' $false ($text -match 'VOLPAN 0.25 ' -and $text -match 'NAME "Bus"\n    VOLPAN 1 ')
     & $add 'project: rate, channels, 1x speed and the float WAV render format are written' $false ($text -match 'RENDER_FMT 0 2 44100' -and $text -match 'RENDER_1X 1' -and $text -match 'SAMPLERATE 44100 ' -and $text -match 'ZXZhdyAAAQ==')
@@ -1782,6 +1864,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
             [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = 'B'; Mode = 'prefx'; Volume = 0.25 }); Fx = @() }
             [pscustomobject]@{ Name = 'B'; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
     & $add 'project: a pre-FX send is mode 1' $false ((New-HarnessProjectText -Layout $pfx -SourceWav 'S' -RenderDir 'D' -RenderName 'N') -match 'AUXRECV 0 1 0.25 0 ')
+    # Two tracks whose names differ only by a soft hyphen: the send and the stem reach the one named exactly
+    $softName = 'Voi' + [char]0xAD + 'ce'
+    $ordinalLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'Voice'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = $softName; Mode = 'post'; Volume = 1.0 }); Fx = @() }
+            [pscustomobject]@{ Name = $softName; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
+    $ordinalText = New-HarnessProjectText -Layout $ordinalLayout -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Stems @($softName)
+    $softAt = $ordinalText.IndexOf("NAME `"$softName`"", [StringComparison]::Ordinal)
+    & $add 'project: a send and a stem reach only the track named exactly, not one that differs by an ignorable character' $false (
+        $softAt -gt 0 -and [regex]::Matches($ordinalText, 'AUXRECV').Count -eq 1 -and $ordinalText.IndexOf('AUXRECV', [StringComparison]::Ordinal) -gt $softAt -and
+        [regex]::Matches($ordinalText, '(?m)^    SEL 1$').Count -eq 1 -and $ordinalText.IndexOf('    SEL 1', [StringComparison]::Ordinal) -gt $softAt)
     & $add 'project: a track with a signal of its own gets that file; the other source tracks the shared one' $false ((& $part 'Drums') -match 'FILE "D.wav"' -and (& $part 'Keys') -match 'FILE "S.wav"' -and (& $part 'Verb') -notmatch 'FILE')
     $lt = New-HarnessProjectText -Layout $rl -Blocks $rb -SourceWav 'S.wav' -Sources @{ Drums = 'F.wav' } -Lengths @{ Drums = 0.29478458049886624 } -RenderDir 'D' -RenderName 'N' -Seconds 0.5
     $lpart = { param($name) [regex]::Match($lt, "(?s)  <TRACK
@@ -5470,8 +5562,10 @@ function Get-WiringCases([string]$RepoRoot) {
             $fileAst = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             $fileAst.FindAll({
                     param($node)
-                    $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Ieq', 'Ceq', 'Ine', 'Cne' -and
-                    @(@($node.Left, $node.Right) | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0
+                    ($node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Ieq', 'Ceq', 'Ine', 'Cne' -and
+                        @(@($node.Left, $node.Right) | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0) -or
+                    ($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and $node.Member.Extent.Text -ceq 'Equals' -and
+                        @($node.Arguments | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0)
                 }, $true) | Where-Object {
                     $up = $_.Parent
                     while ($up -and $up -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $up = $up.Parent }
@@ -5483,7 +5577,7 @@ function Get-WiringCases([string]$RepoRoot) {
     $wordAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Config.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $wordHelper }, $true)
     $wordBody = $wordAst ? $wordAst.Body.Extent.Text : ''
     & $add "wiring: whether a latency is only reported is told by the type of expectPdc (Test-HarnessFxReport tests it); no source compares with the word 'report' but $wordHelper, which tests the type first and then the exact word ($($reportWord -join ' | '))" $false (
-        $reportWord.Count -eq 0 -and $typeTests.Count -eq 1 -and $wordBody -cmatch "^\{ \`$\w+\.maxDiffDb -is \[string\] -and \`$\w+\.maxDiffDb -ceq 'report' \}`$")
+        $reportWord.Count -eq 0 -and $typeTests.Count -eq 1 -and $wordBody -cmatch "^\{ \`$\w+\.maxDiffDb -is \[string\] -and \[string\]::Equals\(\`$\w+\.maxDiffDb, 'report', \[StringComparison\]::Ordinal\) \}`$")
     $hostCalls = & $callsIn (Join-Path $RepoRoot 'src/Host.psm1') 'Invoke-HarnessHost'
     & $add 'wiring: Invoke-HarnessHost builds the command line from Get-HarnessCfgArgument (which checks the directory again)' $false ('Get-HarnessCfgArgument' -in $hostCalls.Name)
     # REAPER cannot run here, so only the text of the driver can be looked at: the sampler waits for this mark, and with
