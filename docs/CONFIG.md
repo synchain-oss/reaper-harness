@@ -2,7 +2,8 @@
 
 One JSON file describes what to test: the plugins, the track layouts and the scenarios. It is read strictly:
 an unknown key, a wrong type, a value out of range or a reference to something that does not exist is a usage
-error (exit code 64) and REAPER is never started. Every problem is listed at once.
+error (exit code 64) and REAPER is never started. Every problem is listed at once. The validator compares keys,
+allowed values and references ordinally, with case ignored where the corresponding rule allows it.
 
 `schema/config.schema.json` is a JSON Schema (draft 2020-12) of the structure. It is generated from the validator
 (`pwsh run.ps1 -WriteSchema`) and the self-test checks that it is current and that `Test-Json` agrees with the
@@ -140,7 +141,7 @@ its editor's look, for one). Each is copied into the private plugins directory b
 bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has 1 to 120
 characters, none of `\ / : * ? " < > |` or a control character, and does not end in `.` or a space (Windows would
 read `Helper.dll.` as `Helper.dll`, and `...` as the directory itself); it is not the `bundle` of any plugin and is
-given once in a plugin (names are compared without regard to case, as Windows compares file names); several plugins
+given once in a plugin (names are compared ordinally without regard to case); several plugins
 may list the same name, which is copied once. These are usage errors (exit code 64).
 
 The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir` as an entry of

@@ -468,7 +468,7 @@ function Get-HarnessRerunEntries($Outcome) {
 
 # Called only by the entry script after completion. Serialize the read/merge/replace for this configuration path.
 function Save-HarnessRerunState($Outcome, [string]$ConfigPath) {
-    if ($Outcome.listing -or [string]::Equals([string]$Outcome.verdict, 'SKIPPED', [StringComparison]::Ordinal)) { return }
+    if ($null -eq $Outcome.selection -or $Outcome.listing -or [string]::Equals([string]$Outcome.verdict, 'SKIPPED', [StringComparison]::Ordinal)) { return }
     $path = $null
     $tempPath = $null
     $held = $null
