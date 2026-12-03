@@ -208,9 +208,10 @@ is a usage error.
 
 `-Rerun failed` then limits the selection to ids last recorded as FAIL or INCOMPLETE, including built-in
 negatives. Removed or renamed ids are reported and ignored. If no recorded failure matches the current selection,
-the command exits 0 without preflight, a REAPER launch, a result file or a state update. If the record is missing
-or unreadable, run once without `-Rerun`. A sequence of runs with tags, a fix and reruns on a real REAPER is in a
-[validation record](validation/2026-12-03-rerun-and-tags.md).
+it says so and runs the whole selection instead, as if `-Rerun` were not given (`selection.rerun` still says
+`failed`): an exit code of 0 always comes from scenarios that ran, and the record does not know which build of the
+plugins it saw. If the record is missing or unreadable, run once without `-Rerun`. A sequence of runs with tags, a
+fix and reruns on a real REAPER is in a [validation record](validation/2026-12-03-rerun-and-tags.md).
 
 The harness keeps one record per configuration path in `<CfgDir>/Data/reaper-harness/rerun/<key>.json`. The key
 is the SHA-256 hash of the lowercased absolute configuration path. Each completed run updates just the selected
@@ -266,7 +267,7 @@ audio criteria and at least `min` files were collected; what the files say is fo
 
 | code | |
 |---|---|
-| 0 | PASS: every row of every round passed, or `-Rerun failed` found no matching failures |
+| 0 | PASS: every row of every round passed |
 | 1 | FAIL, also when the result file could not be written |
 | 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error, or the result file of anything but a FAIL could not be written; this is never a PASS |
 | 3 | SKIPPED: the suite did not run (the reasons are printed and in the result file) |

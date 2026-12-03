@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: MIT
 #
 # The self-test of reaper-harness. It never starts REAPER: everything happens in a fake APPDATA and in a scratch
 # directory under the system temporary directory; the real %APPDATA%\REAPER is only listed once at the start and once
@@ -5664,16 +5664,11 @@ function Get-WiringCases([string]$RepoRoot) {
     $invokeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Invoke-HarnessSuite' })
     $completeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Complete-HarnessRun' })
     $saveCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Save-HarnessRerunState' })
-    $nothingExit = $tryBody ? @($tryBody.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.IfStatementAst] -and $node.Extent.Text -cmatch 'NothingToRun' -and
-            @($node.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.ExitStatementAst] -and $childNode.Pipeline.Extent.Text -ceq '0' }, $true)).Count -eq 1
-        }, $true)) : @()
-    & $add 'wiring: run.ps1 calls Save-HarnessRerunState after Complete-HarnessRun in the same try block, after the NothingToRun exit' $false (
-        $runTry.Count -eq 1 -and $invokeCall.Count -eq 1 -and $completeCall.Count -eq 1 -and $saveCall.Count -eq 1 -and $nothingExit.Count -eq 1 -and
+    $earlyExit = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) : @()
+    & $add 'wiring: run.ps1 calls Save-HarnessRerunState after Complete-HarnessRun in the same try block, which has no exit' $false (
+        $runTry.Count -eq 1 -and $invokeCall.Count -eq 1 -and $completeCall.Count -eq 1 -and $saveCall.Count -eq 1 -and $earlyExit.Count -eq 0 -and
         ($saveCall[0].Extent.Text -replace '\s+', ' ') -ceq 'Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config' -and
-        $invokeCall[0].Extent.StartOffset -lt $nothingExit[0].Extent.StartOffset -and
-        $nothingExit[0].Extent.StartOffset -lt $completeCall[0].Extent.StartOffset -and
+        $invokeCall[0].Extent.StartOffset -lt $completeCall[0].Extent.StartOffset -and
         $completeCall[0].Extent.StartOffset -lt $saveCall[0].Extent.StartOffset)
     $saveSuiteTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Suite.psm1'), [ref]$null, [ref]$null)
     $saveFn = @($saveSuiteTree.FindAll({

@@ -16,7 +16,7 @@
 #   pwsh run.ps1 -WriteSchema    regenerates schema/config.schema.json from the validator in src/Config.psm1
 # -CfgDir only accepts an explicit absolute path holding the sentinel written by doctor.ps1 -Init; the default REAPER
 # resource directory (%APPDATA%\REAPER) is never touched, and -ResultDir may not be in it either.
-# Exit codes: 0 all PASS or no matching failures to rerun, 1 a FAIL, 2 an INCOMPLETE (no conclusion, an unexpected error or a result file that could not be
+# Exit codes: 0 all PASS, 1 a FAIL, 2 an INCOMPLETE (no conclusion, an unexpected error or a result file that could not be
 # written included; never counted as PASS),
 # 3 the whole suite SKIPPED, 64 refused by a guard or usage error (including a configuration with problems, -Only
 # picking nothing, or -List options that do not fit).
@@ -79,7 +79,6 @@ try {
     }
     foreach ($option in 'Tags', 'Rerun') { if ($PSBoundParameters.ContainsKey($option)) { $params[$option] = $PSBoundParameters[$option] } }
     $outcome = Invoke-HarnessSuite @params
-    if ($outcome.PSObject.Properties['NothingToRun']) { exit 0 }
     $exitCode = Complete-HarnessRun -Outcome $outcome -ResultDir $params.ResultDir
     Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config
 } catch {

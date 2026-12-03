@@ -51,7 +51,7 @@ A scenario run's `selection` has these fields.
 |---|---|---|
 | `only` | string or null | path-masked `-Only` regex, if supplied and nonempty |
 | `tags` | string array | deduplicated `-Tags` values, or an empty array |
-| `rerun` | string or null | `failed` for a failed-scenario rerun |
+| `rerun` | string or null | `failed` for a failed-scenario rerun, also when nothing had failed and the whole selection ran |
 | `noNegative` | boolean | whether `-NoNegative` was supplied |
 | `repeat` | integer | requested number of rounds |
 | `scenarios` | string array | picked ids in run order, positive scenarios followed by negative cases |

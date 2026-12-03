@@ -1114,8 +1114,13 @@ Write-Case 'rerun state: the record is path-free UTF-8 without a BOM and the wri
     $stateText -notmatch '[a-z]:[\\/]' -and [IO.File]::ReadAllBytes($stateFile)[0] -eq 123 -and
     @(Get-ChildItem -LiteralPath $stateFolder -Filter '*.tmp').Count -eq 0)
 $u = Invoke-Native -Exe $pwshExe -Arguments $rerunNativeArgs
-Write-Case 'rerun entry script: all PASS exits 0 before preflight without a result or state change' $false (
-    $u.Exit -eq 0 -and $u.Out -clike '*nothing to run*' -and -not (Test-Path -LiteralPath $rerunNativeArgs[11]) -and
+$fallbackFiles = @(Get-ChildItem -LiteralPath $rerunNativeArgs[11] -Filter '*.json' -ErrorAction SilentlyContinue)
+$fallbackSelection = $fallbackFiles.Count -eq 1 ? (ConvertFrom-HarnessJson ([IO.File]::ReadAllText($fallbackFiles[0].FullName)))['selection'] : $null
+$fallbackIds = [string[]]@($fallbackSelection ? $fallbackSelection['scenarios'] : @())
+[Array]::Sort($fallbackIds, [StringComparer]::Ordinal)
+Write-Case 'rerun entry script: with no recorded failure it says so and runs the whole selection (SKIPPED here: no REAPER), record unchanged' $false (
+    $u.Exit -eq 3 -and $u.Out -clike '*no scenario was FAIL or INCOMPLETE*running all*picked*' -and $u.Out -notlike '*nothing to run*' -and
+    $null -ne $fallbackSelection -and $fallbackSelection['rerun'] -ceq 'failed' -and ($fallbackIds -join ',') -ceq ($ordinalIds -join ',') -and
     [IO.File]::ReadAllText($stateFile) -ceq $stateText)
 $skippedRerun = Invoke-HarnessSuite @suite -Only '^bus$'
 Save-HarnessRerunState -Outcome $skippedRerun -ConfigPath $configFile
@@ -1166,11 +1171,16 @@ Write-Case 'rerun: fixing the failed case updates it to PASS and leaves the unpi
     $fixedRetry.verdict -ceq 'PASS' -and ($fixedRecord['scenarios'].status -join ',') -ceq 'PASS,PASS' -and
     (ConvertTo-HarnessJsonText -Value $fixedRecord['scenarios'][0]) -ceq (ConvertTo-HarnessJsonText -Value $retryRecord['scenarios'][0]))
 $launchesBeforeRetry = $seenArgs.Count
-$retryFilesBefore = @(Get-ChildItem -LiteralPath $retryRun.ResultDir -Filter '*.json').Count
-$emptyRetry = Invoke-HarnessSuite @retryRun -Rerun failed -SelfTestHooks $hooks
-Write-Case 'rerun: after the fix the next rerun has zero launches and creates no result or state change' $false (
-    $emptyRetry.NothingToRun -and $seenArgs.Count -eq $launchesBeforeRetry -and
-    @(Get-ChildItem -LiteralPath $retryRun.ResultDir -Filter '*.json').Count -eq $retryFilesBefore -and [IO.File]::ReadAllText($retryState) -ceq $fixedText)
+$emptyRetryAll = @(Invoke-HarnessSuite @retryRun -Rerun failed -NoNegative -SelfTestHooks $hooks 6>&1)
+$emptyRetry = @($emptyRetryAll | Where-Object { $_ -isnot [Management.Automation.InformationRecord] -and $_.PSObject.Properties['verdict'] })
+$emptyRetryLines = @($emptyRetryAll | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { "$_" })
+$emptyRetryIds = [string[]]@($emptyRetry.Count -eq 1 ? $emptyRetry[0].selection.scenarios : @())
+[Array]::Sort($emptyRetryIds, [StringComparer]::Ordinal)
+Write-Case 'rerun: after the fix the next rerun says nothing failed and runs the whole selection' $false (
+    $emptyRetry.Count -eq 1 -and $emptyRetry[0].verdict -ceq 'PASS' -and $seenArgs.Count -gt $launchesBeforeRetry -and
+    $emptyRetry[0].selection.rerun -ceq 'failed' -and ($emptyRetryIds -join ',') -ceq 'bus,ext-count' -and
+    @($emptyRetryLines | Where-Object { $_ -clike '-Rerun failed: no scenario was FAIL or INCOMPLETE*; running all 2 picked' }).Count -eq 1 -and
+    [IO.File]::ReadAllText($retryState) -ceq $fixedText)
 
 $fixedRecord['scenarios'][0]['status'] = 'INCOMPLETE'
 $fixedRecord['scenarios'] += @(
@@ -1193,8 +1203,8 @@ foreach ($entry in $bothFailedRecord['scenarios']) { $entry['status'] = 'FAIL' }
 [IO.File]::WriteAllText($retryState, (ConvertTo-HarnessJsonText -Value $bothFailedRecord))
 $taggedRetry = Invoke-HarnessSuite @retryRun -Rerun failed -Only 'bus|ext-count' -Tags quick -SelfTestHooks $hooks
 $taggedRetryScenarioIds = @($taggedRetry.runs[0].scenarios | Where-Object { $_.id -cnotmatch '\Alearn(?:\.\d+)?\z' } | ForEach-Object { $_.id })
-Write-Case 'rerun: Only, Tags and NoNegative constrain the failed set after ordinary selection' $false (
-    $withoutNegRetry.NothingToRun -and -not $taggedRetry.PSObject.Properties['NothingToRun'] -and
+Write-Case 'rerun: Only, Tags and NoNegative constrain the failed set after ordinary selection; an empty failed set runs the selection' $false (
+    ($withoutNegRetry.selection.scenarios -join ',') -ceq 'ext-count' -and $withoutNegRetry.selection.rerun -ceq 'failed' -and
     ($taggedRetry.selection.scenarios -join ',') -ceq 'ext-count' -and ($taggedRetryScenarioIds -join ',') -ceq 'ext-count' -and
     (Test-Throws { Invoke-HarnessSuite @retryRun -Rerun failed -Only '^absent$' } 'USAGE:*picked no scenario*'))
 foreach ($corrupt in 'not JSON', '{"schema":1,"config":"fixture","updatedUtc":"2026-01-01T00:00:00Z","scenarios":{}}') {

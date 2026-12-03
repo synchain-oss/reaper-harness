@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: MIT
 #
 # The configuration file (schema 1): strict reading, validation and normalisation.
 #   Read-HarnessConfig -Path <file> [-Kinds <extension kind table>]

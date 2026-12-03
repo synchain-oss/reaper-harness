@@ -519,6 +519,8 @@ function Invoke-HarnessSuite {
     if ($PSBoundParameters.ContainsKey('Rerun') -and -not [string]::Equals($Rerun, 'failed', [StringComparison]::Ordinal)) { Stop-Usage '-Rerun: only "failed" is supported' }
     $ext = Import-HarnessExtensions (Read-HarnessConfigExtensions $Config)
     $conf = Read-HarnessConfig -Path $Config -Kinds $ext.Kinds
+    $states = Read-HarnessStates -Config $conf # a template or state file that does not hold the block: usage error
+    Read-HarnessFeeds -Config $conf # a feed file that is not there, not a WAV or at another rate: usage error
     # A listing picks plugins, not scenarios: an id the configuration does not have is a usage error, nothing started
     $listIds = $null
     if ($List) {
@@ -535,19 +537,21 @@ function Invoke-HarnessSuite {
     $pickParams = @{ Config = $conf; Only = $Only; TagFilter = $TagFilter; NoNegative = $NoNegative }
     $picked = $List ? [pscustomobject]@{ Positive = @(); Negative = @() } : (Select-HarnessScenarios @pickParams)
     if ($Rerun) {
-        $picked = Select-HarnessScenarios @pickParams -Pick @(Get-HarnessRerunPick -ConfigData $conf -ConfigPath $Config)
-        $rerunIds = @((@($picked.Positive) + @($picked.Negative)) | ForEach-Object { $_.id })
-        if (-not $rerunIds.Count) {
+        $failedPick = Select-HarnessScenarios @pickParams -Pick @(Get-HarnessRerunPick -ConfigData $conf -ConfigPath $Config)
+        $rerunIds = @((@($failedPick.Positive) + @($failedPick.Negative)) | ForEach-Object { $_.id })
+        if ($rerunIds.Count) {
+            $picked = $failedPick
+            $shown = ($rerunIds | Select-Object -First 20) -join ', '
+            if ($rerunIds.Count -gt 20) { $shown += " and $($rerunIds.Count - 20) more" }
+            Write-HarnessLine "-Rerun failed: running $shown"
+        } else {
+            # Nothing to rerun: run the whole selection instead. An exit code of 0 means every scenario that ran passed,
+            # so it must come from scenarios that ran now: the record does not know which build it saw.
             $filterText = ($Only -or $TagFilter.Count) ? ' picked by -Only/-Tags' : ''
-            Write-Host "-Rerun failed: nothing to run: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration"
-            return [pscustomobject]@{ NothingToRun = $true }
+            $pickedCount = @($picked.Positive).Count + @($picked.Negative).Count
+            Write-Host "-Rerun failed: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration; running all $pickedCount picked"
         }
-        $shown = ($rerunIds | Select-Object -First 20) -join ', '
-        if ($rerunIds.Count -gt 20) { $shown += " and $($rerunIds.Count - 20) more" }
-        Write-HarnessLine "-Rerun failed: running $shown"
     }
-    $states = Read-HarnessStates -Config $conf # a template or state file that does not hold the block: usage error
-    Read-HarnessFeeds -Config $conf # a feed file that is not there, not a WAV or at another rate: usage error
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
     $sourceFiles = [ordered]@{}
     if (-not $List) { $sourceFiles = Read-HarnessSourceFiles -Config $conf -Scenarios (@($picked.Positive) + @($picked.Negative)) }
