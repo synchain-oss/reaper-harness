@@ -549,7 +549,7 @@ function Invoke-HarnessSuite {
             # so it must come from scenarios that ran now: the record does not know which build it saw.
             $filterText = ($Only -or $TagFilter.Count) ? ' picked by -Only/-Tags' : ''
             $pickedCount = @($picked.Positive).Count + @($picked.Negative).Count
-            Write-Host "-Rerun failed: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration; running all $pickedCount picked"
+            Write-HarnessLine "-Rerun failed: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration; running all $pickedCount picked"
         }
     }
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
