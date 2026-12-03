@@ -353,14 +353,15 @@ threshold against it. It also counts keys with a comparison problem, including t
 The baseline is a directory of your own that is neither inside a git working tree, nor a link or junction, nor the
 default resource directory (exit 64: screenshots stay on this machine and out of every repository). It holds
 `current.txt`, one line with the name of the current generation, and a directory per generation named
-`<yyyyMMdd-HHmmss-fff>` for the UTC time of the update, each with `<scenario id>/<file>.png`. Without `current.txt`
-(or without the directory) there is no baseline yet, and the report says so. With `-UpdateBaseline`, a PASS report
-makes a new generation from the images in round 1, verifies the written images by SHA-256, carries over the images
-of scenarios this run did not pick, and moves `current.txt` last. For any other verdict, the header says
-`baseline not updated: ...` and nothing is written to the baseline. The comparison with the old baseline is still
-shown. The updater holds an exclusive lock on `update.lock` in the baseline root and checks that `current.txt` still
-names the generation the report used. If publication fails, the update removes its own staging or generation
-directory and keeps the previous pointer. Old generations are kept until you remove them.
+`<yyyyMMdd-HHmmss-fff>` for the UTC time of the update, each with `<scenario id>/<file>.png`. Without the baseline
+directory, or without `current.txt` in it, there is no baseline yet, and the report says so. A `current.txt` that does
+not hold one generation name, or that names no plain directory of the baseline, is a usage error (exit 64). With
+`-UpdateBaseline`, a PASS report makes a new generation from the images in round 1, verifies the written images by
+SHA-256, carries over the images of scenarios this run did not pick, and moves `current.txt` last. For any other
+verdict, the header says `baseline not updated: ...` and nothing is written to the baseline. The comparison with the
+old baseline is still shown. The updater holds an exclusive lock on `update.lock` in the baseline root and checks that
+`current.txt` still names the generation the report used. If publication fails, the update removes its own staging or
+generation directory and keeps the previous pointer. Old generations are kept until you remove them.
 
 Two things a plugin project reported from runs of its own plugin; those runs are not recorded in this repository. An
 editor may need a few seconds after its window opens before its page shows, so take the shots after that: with a
