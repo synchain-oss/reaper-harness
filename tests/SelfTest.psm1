@@ -1522,10 +1522,10 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     $ordinalRaw['plugins']['gain']['params'] = [ordered]@{ Gain = 0.4 }
     $ordinalRaw['layouts']['chain']['tracks'][0]['fx'][0]['params'] = [ordered]@{ "Ga${soft}in" = 0.5 }
     [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
-    & $add 'configuration ordinal: a send to a track name in another case is not a track of the layout (the project matches names exactly)' $true (
-        @(& $problems { param($c) $c['layouts']['routing']['tracks'][1]['sends'][0]['to'] = 'verb' } | Where-Object { $_ -like "*sends to 'verb', which is not a track of this layout*" }).Count -eq 1)
-    & $add 'configuration ordinal: a parent named in another case is not a track listed before' $true (
-        @(& $problems { param($c) $c['layouts']['bus']['tracks'][1]['parent'] = 'bus' } | Where-Object { $_ -like "*parent 'bus' is not a track listed before this one*" }).Count -eq 1)
+    & $add 'configuration ordinal: a send to a track name in another case must match that name exactly (the project matches names exactly)' $true (
+        @(& $problems { param($c) $c['layouts']['routing']['tracks'][1]['sends'][0]['to'] = 'verb' } | Where-Object { $_ -like "*sends to 'verb', which must match the track name 'Verb' exactly (case included)" }).Count -eq 1)
+    & $add 'configuration ordinal: a parent named in another case must match the folder track name exactly' $true (
+        @(& $problems { param($c) $c['layouts']['bus']['tracks'][1]['parent'] = 'bus' } | Where-Object { $_ -like "*parent 'bus' must match the track name 'Bus' exactly (case included)" }).Count -eq 1)
     & $add 'configuration ordinal: merging parameter maps keeps both distinct names' $false $(try {
             $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
             $mergedParams = $ordinalConfig.Layouts['chain'].Tracks[0].Fx[0].Params
@@ -1835,6 +1835,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
     $text = New-HarnessProjectText -Layout $bus -Blocks $blocks -SourceWav 'S.wav' -RenderDir 'D' -RenderName 'N' -SampleRate 44100 -Channels 2 -Mode '1x' -Bypass @('bus') -VolumeScale 0.5
     & $add 'project: folder flags open the folder on the bus track and close it on the last child' $false (@([regex]::Matches($text, 'ISBUS (\S+ \S+)') | ForEach-Object { $_.Groups[1].Value }) -join ',' -ceq '1 1,0 0,2 -1')
     & $add 'project: the source signal is an item on the source tracks only; the folder track has none' $false ([regex]::Matches($text, 'FILE "S.wav"').Count -eq 2)
+    # Two plugin ids that differ only by a soft hyphen (ids from a configuration cannot, the id pattern refuses it): -Bypass of one
+    # writes BYPASS 1 for that one only
+    $softId = 'e' + [char]0xAD + 'q'
+    $bypassLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @(
+                    [pscustomobject]@{ Plugin = 'eq'; Bypass = $false; Variant = 'v-plain' }
+                    [pscustomobject]@{ Plugin = $softId; Bypass = $false; Variant = 'v-soft' }) }) }
+    $bypassText = New-HarnessProjectText -Layout $bypassLayout -Blocks @{ 'v-plain' = @('<VST "plain"', '>'); 'v-soft' = @('<VST "soft"', '>') } -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Bypass @($softId)
+    & $add 'project: -Bypass of a plugin id reaches only the id that matches ordinally, not one that differs by an ignorable character' $false (
+        [regex]::Matches($bypassText, 'BYPASS 1 0 0').Count -eq 1 -and $bypassText.IndexOf('BYPASS 1 0 0', [StringComparison]::Ordinal) -gt $bypassText.IndexOf('<VST "plain"', [StringComparison]::Ordinal))
     & $add 'project: -Bypass of a plugin id writes BYPASS 1 before that FX only' $false ([regex]::Matches($text, 'BYPASS 1 0 0').Count -eq 1 -and $text.IndexOf('BYPASS 1 0 0') -lt $text.IndexOf('NAME "Vox 1"'))
     & $add 'project: the volume scale applies to source tracks only (Vox 2: 0.5 x 0.5; the bus keeps 1)' $false ($text -match 'VOLPAN 0.25 ' -and $text -match 'NAME "Bus"\n    VOLPAN 1 ')
     & $add 'project: rate, channels, 1x speed and the float WAV render format are written' $false ($text -match 'RENDER_FMT 0 2 44100' -and $text -match 'RENDER_1X 1' -and $text -match 'SAMPLERATE 44100 ' -and $text -match 'ZXZhdyAAAQ==')

@@ -727,7 +727,8 @@ function ConvertTo-Layout([string]$Id, $Raw, $Plugins, $Signal, $Problems) {
         if ($names.ContainsKey($Name)) { $Problems.Add("${Path}: track name '$Name' is used twice in layout '$Id'") }
         $parent = Get-Or $t 'parent' ''
         if ($parent) {
-            if (-not $names.ContainsKey($parent) -or -not [string]::Equals($names[$parent].Name, $parent, [StringComparison]::Ordinal)) { $Problems.Add("${Path}: parent '$parent' is not a track listed before this one") }
+            if (-not $names.ContainsKey($parent)) { $Problems.Add("${Path}: parent '$parent' is not a track listed before this one") }
+            elseif (-not [string]::Equals($names[$parent].Name, $parent, [StringComparison]::Ordinal)) { $Problems.Add("${Path}: parent '$parent' must match the track name '$($names[$parent].Name)' exactly (case included)") }
             elseif (-not $names[$parent].Folder) { $Problems.Add("${Path}: parent '$parent' is not a folder track") }
             elseif (-not $open.Contains($parent)) { $Problems.Add("${Path}: tracks of folder '$parent' must follow it without other tracks in between") }
             else { while ($open.Count -and -not [string]::Equals($open[$open.Count - 1], $parent, [StringComparison]::Ordinal)) { $open.RemoveAt($open.Count - 1) } }
@@ -762,7 +763,8 @@ function ConvertTo-Layout([string]$Id, $Raw, $Plugins, $Signal, $Problems) {
     foreach ($t in $tracks) {
         if ($t.Folder -and -not @($tracks | Where-Object { [string]::Equals($_.Parent, $t.Name, [StringComparison]::Ordinal) }).Count) { $Problems.Add("layouts.${Id}: folder track '$($t.Name)' has no tracks in it") }
         foreach ($s in $t.Sends) {
-            if (-not $names.ContainsKey($s.To) -or -not [string]::Equals($names[$s.To].Name, $s.To, [StringComparison]::Ordinal)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to '$($s.To)', which is not a track of this layout") }
+            if (-not $names.ContainsKey($s.To)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to '$($s.To)', which is not a track of this layout") }
+            elseif (-not [string]::Equals($names[$s.To].Name, $s.To, [StringComparison]::Ordinal)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to '$($s.To)', which must match the track name '$($names[$s.To].Name)' exactly (case included)") }
             elseif ([string]::Equals($s.To, $t.Name, [StringComparison]::Ordinal)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to itself") }
         }
     }

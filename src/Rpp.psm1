@@ -52,7 +52,7 @@ function Get-HarnessBlockTextSha([string[]]$BlockLines) {
 }
 
 # Whether an FX is written bypassed: its own flag, or the scenario's bypass ('*' = every FX, or plugin ids)
-function Test-HarnessFxBypassed($Effect, [string[]]$Bypass = @()) { [bool]($Effect.Bypass -or ('*' -cin $Bypass) -or ($Effect.Plugin -cin $Bypass)) }
+function Test-HarnessFxBypassed($Effect, [string[]]$Bypass = @()) { [bool]($Effect.Bypass -or ([Array]::IndexOf(@($Bypass), '*') -ge 0) -or ([Array]::IndexOf(@($Bypass), [string]$Effect.Plugin) -ge 0)) }
 
 # Quotes a value for an .rpp line. Names come from the validated configuration (no double quotes, no control
 # characters); paths come from this tool.
