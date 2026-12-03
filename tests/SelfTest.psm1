@@ -1522,6 +1522,10 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     $ordinalRaw['plugins']['gain']['params'] = [ordered]@{ Gain = 0.4 }
     $ordinalRaw['layouts']['chain']['tracks'][0]['fx'][0]['params'] = [ordered]@{ "Ga${soft}in" = 0.5 }
     [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: a send to a track name in another case is not a track of the layout (the project matches names exactly)' $true (
+        @(& $problems { param($c) $c['layouts']['routing']['tracks'][1]['sends'][0]['to'] = 'verb' } | Where-Object { $_ -like "*sends to 'verb', which is not a track of this layout*" }).Count -eq 1)
+    & $add 'configuration ordinal: a parent named in another case is not a track listed before' $true (
+        @(& $problems { param($c) $c['layouts']['bus']['tracks'][1]['parent'] = 'bus' } | Where-Object { $_ -like "*parent 'bus' is not a track listed before this one*" }).Count -eq 1)
     & $add 'configuration ordinal: merging parameter maps keeps both distinct names' $false $(try {
             $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
             $mergedParams = $ordinalConfig.Layouts['chain'].Tracks[0].Fx[0].Params
@@ -1850,6 +1854,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
             [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = 'B'; Mode = 'prefx'; Volume = 0.25 }); Fx = @() }
             [pscustomobject]@{ Name = 'B'; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
     & $add 'project: a pre-FX send is mode 1' $false ((New-HarnessProjectText -Layout $pfx -SourceWav 'S' -RenderDir 'D' -RenderName 'N') -match 'AUXRECV 0 1 0.25 0 ')
+    # Two tracks whose names differ only by a soft hyphen: the send and the stem reach the one named exactly
+    $softName = 'Voi' + [char]0xAD + 'ce'
+    $ordinalLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'Voice'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = $softName; Mode = 'post'; Volume = 1.0 }); Fx = @() }
+            [pscustomobject]@{ Name = $softName; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
+    $ordinalText = New-HarnessProjectText -Layout $ordinalLayout -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Stems @($softName)
+    $softAt = $ordinalText.IndexOf("NAME `"$softName`"", [StringComparison]::Ordinal)
+    & $add 'project: a send and a stem reach only the track named exactly, not one that differs by an ignorable character' $false (
+        $softAt -gt 0 -and [regex]::Matches($ordinalText, 'AUXRECV').Count -eq 1 -and $ordinalText.IndexOf('AUXRECV', [StringComparison]::Ordinal) -gt $softAt -and
+        [regex]::Matches($ordinalText, '(?m)^    SEL 1$').Count -eq 1 -and $ordinalText.IndexOf('    SEL 1', [StringComparison]::Ordinal) -gt $softAt)
     & $add 'project: a track with a signal of its own gets that file; the other source tracks the shared one' $false ((& $part 'Drums') -match 'FILE "D.wav"' -and (& $part 'Keys') -match 'FILE "S.wav"' -and (& $part 'Verb') -notmatch 'FILE')
     $lt = New-HarnessProjectText -Layout $rl -Blocks $rb -SourceWav 'S.wav' -Sources @{ Drums = 'F.wav' } -Lengths @{ Drums = 0.29478458049886624 } -RenderDir 'D' -RenderName 'N' -Seconds 0.5
     $lpart = { param($name) [regex]::Match($lt, "(?s)  <TRACK

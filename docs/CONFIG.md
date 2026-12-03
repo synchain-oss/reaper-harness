@@ -268,17 +268,17 @@ A layout is a list of tracks in project order.
 
 | key | required | meaning |
 |---|---|---|
-| `name` | yes | unique within the layout; no double quotes or control characters |
+| `name` | yes | unique within the layout, also when case is ignored; no double quotes or control characters |
 | `source` | yes | the track carries the test signal |
 | `signal` | | this track's own signal: `seed`, `noiseDb`, `sine` replace the top-level ones; only on a `source` track |
 | `file` | | a WAV file the track plays instead of the test signal, relative to the configuration file; only on a `source` track and not together with `signal` (see [source files](#source-files)) |
 | `folder` | | a REAPER folder (bus) track |
-| `parent` | | name of the folder track above this one; children follow their folder directly |
+| `parent` | | name of the folder track above this one, exactly as written there (case included); children follow their folder directly |
 | `volume` | | linear track volume 0 … 4, default 1 |
 | `pan` | | -1 (left) … 1 (right), default 0 |
 | `mute` | | default false |
 | `masterSend` | | default true; false keeps the track out of the master (or out of its folder) |
-| `sends` | | sends to other tracks of the layout: `{ "to", "mode", "volume" }` |
+| `sends` | | sends to other tracks of the layout: `{ "to", "mode", "volume" }`; `to` names the track exactly (case included) |
 | `fx` | | the FX chain, in order |
 
 An FX is `{ "plugin": "<id>", "state": "<name>", "bypass": true|false, "params": { "<parameter name>": <value> } }`.

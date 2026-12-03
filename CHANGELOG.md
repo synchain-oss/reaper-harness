@@ -15,6 +15,8 @@ stays backward compatible or raises that number, and the entry of that version s
 
 - Configuration validation uses ordinal string comparisons so ignorable characters cannot make distinct values match.
 - Runs that end before picking scenarios preserve the existing rerun record, including when that record is corrupt.
+- A send or a folder parent that names a track in another case is refused; before, the send was left out of the
+  project without a word. Projects match send targets and stem tracks ordinally.
 
 ## v0.2.0 (2026-11-30)
 
