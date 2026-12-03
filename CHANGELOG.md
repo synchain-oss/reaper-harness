@@ -10,12 +10,12 @@ The third preview release, with #31 to #33. Configuration `schema: 1`, result fi
 configuration key `tags` is optional and the result file only gains `selection`. A v0.2.0 configuration runs as
 before, except for these, each with what to change: a send whose `to` names its track in another case is refused
 before REAPER starts (write the track's name exactly; before, the send was left out of the project without a word); a
-`parent` in another case was refused before too and now says why (the same change); a name or reference that matched
-another only through an ignorable character, such as a soft hyphen, no longer matches it and is refused like any other
-unknown name (write it exactly as the name it refers to). One change needs nothing: every completed run, except a
-listing or a SKIPPED run, records the statuses of its scenarios for `-Rerun failed` in a file of the private
-configuration directory, which REAPER never reads. `report.ps1`, `-Tags` and `-Rerun` are new. The entries below give
-the details.
+`parent` in another case was refused before too and now says why (write the parent's name exactly); a name or
+reference that matched another only through an ignorable character, such as a soft hyphen, no longer matches it and is
+refused like any other unknown name (write it exactly as the name it refers to). One change needs nothing: every
+completed run, except a listing or a SKIPPED run, records the statuses of its scenarios for `-Rerun failed` in a file
+of the private configuration directory, which REAPER never reads. `report.ps1`, `-Tags` and `-Rerun` are new. The
+entries below give the details.
 
 ### Added
 
@@ -33,8 +33,9 @@ the details.
 
 - Configuration validation uses ordinal string comparisons so ignorable characters cannot make distinct values match.
 - Runs that end before picking scenarios preserve the existing rerun record, including when that record is corrupt.
-- A send or a folder parent that names a track in another case is refused; before, the send was left out of the
-  project without a word. Projects match send targets and stem tracks ordinally.
+- A send that names a track in another case is refused; before, the send was left out of the project without a word.
+  A folder parent in another case was refused before too, and the message now gives the reason. Projects match send
+  targets and stem tracks ordinally.
 
 ## v0.2.0 (2026-11-30)
 
