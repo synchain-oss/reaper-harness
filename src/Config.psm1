@@ -49,11 +49,16 @@ $script:Modes = 'offline', '1x', 'online'
 $script:Expectable = 'PASS', 'FAIL', 'SKIPPED', 'INCOMPLETE', 'REFUSED'
 $script:BuiltinKinds = 'render', 'device', 'savereopen', 'instances', 'transport'
 $script:InternalKinds = 'hang', 'guard' # built-in negative cases only; never accepted from a configuration file
+# The kinds of the rows the harness writes itself (learning, a round's own error, the two listings). No scenario may
+# have one, so the kind of a row in a result file tells those rows apart: extensions cannot register them
+# (Extensions.psm1) and report.ps1 groups rows by them (Summary.psm1). This is the one list of them.
+$script:RowKinds = 'learn', 'internal', 'params', 'classes'
 $script:SendModes = @{ post = 0; prefx = 1; pre = 3 } # REAPER's send modes: post-fader, pre-FX, post-FX (pre-fader)
 $script:JsfxNames = 'harness-pdc-delay' # the JSFX in jsfx/ a configuration can name (the others are tools of the transport kind)
 
 function Get-HarnessTagPattern { $script:TagPattern }
 function Get-HarnessScenarioIdPattern { $script:ScenarioIdPattern }
+function Get-HarnessRowKinds { , [string[]]$script:RowKinds }
 function Get-TagSpec { SArr (SStr $script:TagPattern) -Min 1 -Max 16 -Unique }
 
 function New-HarnessSpec {
@@ -1268,5 +1273,5 @@ function Read-HarnessConfigExtensions([Parameter(Mandatory)][string]$Path) {
     [pscustomobject]@{ Modules = @(Get-Or $ext 'modules' @()); Lua = @(Get-Or $ext 'lua' @()); ConfigDir = (Split-Path -Parent ([IO.Path]::GetFullPath($Path))) }
 }
 
-Export-ModuleMember -Function Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
+Export-ModuleMember -Function Get-HarnessRowKinds, Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
     Get-HarnessTagPattern, Get-HarnessScenarioIdPattern, Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames
