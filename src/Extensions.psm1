@@ -25,7 +25,7 @@ $script:NamePattern = '^[a-z][a-z0-9-]{0,39}$'
 $script:TakenKinds = 'render', 'device', 'savereopen', 'instances', 'transport', 'hang', 'guard'
 $script:TakenSteps = 'learn', 'classes', 'device', 'savereopen', 'instances', 'transport', 'render', 'hang'
 $script:Loaded = @{}
-$script:OwnModules ='Capture', 'Config', 'Extensions', 'Guard', 'Host', 'Json', 'Learn', 'Locks', 'Plugins', 'Probe', 'Report', 'Rpp', 'Renders', 'Scenarios', 'Sources', 'States', 'Suite', 'Transport', 'Wav', 'SelfTest', 'TempDir'
+$script:OwnModules ='Capture', 'Config', 'Extensions', 'Guard', 'Host', 'Json', 'Learn', 'Locks', 'Plugins', 'Probe', 'Report', 'Rpp', 'Renders', 'Scenarios', 'Sources', 'States', 'Suite', 'Summary', 'Transport', 'Wav', 'SelfTest', 'TempDir'
 
 # Relative is a path from the configuration file; the result is the real full path of an existing file inside
 # ConfigDir. Absolute paths, drive-relative paths and anything that resolves outside are refused. What names the
@@ -72,6 +72,7 @@ function Test-HarnessRegistration {
         else {
             foreach ($k in $kinds.get_Keys()) {
                 if ($k -isnot [string] -or $k -cnotmatch $script:NamePattern) { $bad.Add("${Source}: kind name '$k' must match $($script:NamePattern)"); continue }
+                if ($k -cin (Get-HarnessRowKinds)) { $bad.Add("${Source}: kind '$k' is the kind of rows the harness writes itself"); continue }
                 if ($k -cin $Taken) { $bad.Add("${Source}: kind '$k' is already defined"); continue }
                 $d = $kinds[$k]
                 if ($d -isnot [System.Collections.IDictionary]) { $bad.Add("${Source}: kind '$k' must be a hashtable with Validate and Run"); continue }

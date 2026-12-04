@@ -38,6 +38,10 @@ The checked ini path is pinned into a read-only constant for the rest of the pro
 only come from it, and is checked again right before every start. A lint rule keeps the `-cfgfile` literal in
 exactly one place in the code (`src/Host.psm1`).
 
+The harness stores rerun statuses in `Data/reaper-harness/rerun/<key>.json` inside the pinned private
+configuration directory. It is a plain JSON file REAPER never reads. Its contents have scenario ids, statuses and
+timestamps and the configuration name. The filename is a hash of the configuration path.
+
 `-ResultDir` is written during a run too (the result file, `work/`, and `renders/` for
 [kept renders](#source-files-and-kept-renders)), so it is refused (exit 64) when it is the default resource directory
 or below it: after expanding links, and by file identity for any other spelling. Nothing else is asked of it: unlike
@@ -494,8 +498,8 @@ above is a pure function and is tested everywhere.
 
 `run.ps1 -List params` has no launch path of its own. It is a round of the same run with only the learn launch in it:
 every guard, lock, the watchdog and the module check apply, the default resource directory is listed before and
-after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters after the learn
-project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
+after, and `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are refused with it. The driver reads the parameters
+after the learn project is saved, so the blocks REAPER saved are those of a plain learn, and the listing itself only reads. A sweep
 sets values only on an instance of its own, added on a track of its own at the end of the project and deleted again;
 that instance must show the name of the plugin learned and an `fx_ident` naming the private copy and the class ID of
 the class in use (a JSFX: its path in the private `Effects` directory), or the plugin is not listed. The project is
@@ -512,8 +516,8 @@ the configured `class`, as in any run.
 
 `run.ps1 -List classes` ([USAGE.md](USAGE.md#listing-classes)) is a round of the same run with one launch in it and
 no learn: every guard, lock, the watchdog, the dialog handling, the time limit and the module check apply, the default
-resource directory is listed before and after, and `-Only`, `-NoNegative` and `-Repeat` are refused with it, as are
-the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
+resource directory is listed before and after, and `-Only`, `-Tags`, `-Rerun`, `-NoNegative` and `-Repeat` are refused with
+it, as are the options of a sweep. The plugins and their resources are installed as for a run. A plugin with neither
 `moduleinfo.json` nor a configured `class` is let through the preflight for this listing only; a run and a parameter
 listing still refuse it.
 
@@ -577,6 +581,37 @@ not list is INCOMPLETE, never taken to have no class.
 - A `transport` state that asks for shots and does not get each one is `INCOMPLETE`, with the reason per shot, and so
   is a row whose shots could not be collected: the capture service did not stop in time, the shot directory was
   replaced by a link or junction or is not there any more, or a process of the round is still running.
+
+## The acceptance report
+
+`report.ps1` reads the result file, its screenshots, and any requested baseline. It never starts REAPER or ends a
+process, and it never reads or writes the default REAPER resource directory. It writes `-Out` and, with
+`-UpdateBaseline`, the baseline directory
+([USAGE.md](USAGE.md#acceptance-report)).
+
+- `-Result`, `-Out`, and `-Baseline` use the default resource directory guard. The guard refuses paths in that
+  directory and paths that point there (exit 64). It also checks the parent of `-Out`, where the report's temporary
+  file is created. `-Out` requires a `.md` extension and must be outside the baseline. The output file and baseline
+  root must be free of links and junctions. The baseline guard looks for a `.git` file or directory in the root
+  and its ancestors, including on the resolved volume path. If it cannot prove the root is outside every working
+  tree, it refuses the report.
+- No local path is written to the report. Text of the result is shown with drive and UNC paths replaced by `<path>`,
+  line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
+  baseline keys are `<scenario id>/<file>`, never a path.
+- The exit code never favours: it is the worst of the result's own verdict, every scenario of the report (one with no
+  row is INCOMPLETE; so is any status that is not PASS, FAIL or INCOMPLETE, SKIPPED included) and a failed baseline
+  update. A SKIPPED result exits 3 unless a check failed, which gives exit 1. A round whose checks are missing from
+  the result or malformed, or that stopped, is INCOMPLETE too. An unreadable result or one that cannot be reduced
+  gives exit 2. Screenshot changes leave the exit code unchanged.
+- Image reads are limited to 64 MiB per file and refuse links anywhere under the result directory or baseline
+  generation. The current shot must match the SHA-256 recorded in the result. Images with the same hash are
+  unchanged. Decoding for pixel comparisons checks the PNG chunk CRCs and layout, zlib framing and exact inflated
+  size, and accepts up to 50 million pixels of non-interlaced 8-bit RGB or RGBA.
+- Only a PASS report can update the baseline. For other verdicts, the comparison is shown and the baseline root
+  receives no writes, including the lock file. An exclusive lock covers the baseline update. The updater checks
+  that the pointer still names the generation used for the comparison, writes and verifies the images in a staging
+  directory, moves the directory into place, and replaces `current.txt` last. A failed update removes only its own
+  staging or generation directory and gives exit 2.
 
 ## Scripts
 

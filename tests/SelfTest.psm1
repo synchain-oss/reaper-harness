@@ -13,7 +13,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Src = Join-Path $PSScriptRoot '../src'
-foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
 
@@ -677,7 +677,7 @@ function Get-LintCases([string]$Tmp, [string]$RepoRoot, [string]$CollisionSample
         $sample = [IO.File]::ReadAllText($CollisionSample)
         & $add 'lint: the given -CollisionSample is found to have a collision' $true ((Find-HarnessVariableCaseCollisions -Text $sample).Count -gt 0)
     }
-    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
+    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1', 'report.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
     $real = Test-HarnessScriptLint -Paths $own
     & $add "lint: this repository's own scripts are clean ($($real -join '; '))" $false ($real.Count -eq 0)
     $cases
@@ -1032,6 +1032,116 @@ function Get-WavCases([string]$Tmp) {
 function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $suiteModule = Get-Module Suite
+    $readEntries = { param($Data) & $suiteModule { param($InputOutcome) Get-HarnessRerunEntries $InputOutcome } $Data }
+    $simRound = @{
+        index = 1; moduleCheck = @{ status = 'PASS' }; defaultCfgDir = @{ changed = @(); unreadable = @() }
+        UnreportedProcesses = 0; stillRunning = $false
+        scenarios = @(
+            @{ id = 'a'; kind = 'render'; status = 'FAIL' }, @{ id = 'b'; kind = 'device'; status = 'PASS' },
+            @{ id = 'neg-timeout'; kind = 'hang'; status = 'PASS' }, @{ id = 'learn-2'; kind = 'learn'; status = 'FAIL' },
+            @{ id = 'round-error'; kind = 'internal'; status = 'INCOMPLETE' },
+            @{ id = 'params'; kind = 'params'; status = 'PASS' }, @{ id = 'classes'; kind = 'classes'; status = 'PASS' }
+        )
+    }
+    foreach ($auxiliary in $simRound.scenarios[3..6]) { $auxiliary | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true }
+    $simOutcome = @{ startedUtc = '2026-01-01T00:00:00Z'; selection = @{ scenarios = @('a', 'b', 'neg-timeout'); repeat = 1 }; runs = @($simRound) }
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: a failed row leaves its green neighbour PASS' $false ($reduced[0].status -ceq 'FAIL' -and $reduced[1].status -ceq 'PASS')
+    & $add 'rerun status: built-in negatives are recorded and auxiliary rows are omitted' $false (($reduced.id -join ',') -ceq 'a,b,neg-timeout')
+    $simOutcome.selection.scenarios += 'missing', 'learn-2'
+    & $add 'rerun status: a numbered learn row cannot stand in for a configured scenario of the same id' $true (
+        @(& $readEntries $simOutcome)[4].status -ceq 'INCOMPLETE')
+    & $add 'rerun status: a missing row is INCOMPLETE' $true (@(& $readEntries $simOutcome)[3].status -ceq 'INCOMPLETE')
+    $simOutcome.selection.repeat = 2
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: a missing requested round is INCOMPLETE' $true ($reduced[1].status -ceq 'INCOMPLETE')
+    $secondRound = $simRound.Clone()
+    $secondRound.index = 2
+    $secondRound.scenarios = @(@{ id = 'a'; kind = 'render'; status = 'PASS' }, @{ id = 'b'; kind = 'device'; status = 'FAIL' })
+    $simOutcome.runs += $secondRound
+    $reduced = @(& $readEntries $simOutcome)
+    & $add 'rerun status: the worst result from either round wins' $true ($reduced[0].status -ceq 'FAIL' -and $reduced[1].status -ceq 'FAIL')
+    $simOutcome.runs = @($simRound); $simOutcome.selection.repeat = 1
+    $simRound.moduleCheck.status = 'INCOMPLETE'
+    & $add 'rerun status: an incomplete module check taints a passing row' $true (@(& $readEntries $simOutcome)[1].status -ceq 'INCOMPLETE')
+    $simRound.moduleCheck.status = 'PASS'
+    foreach ($fact in @(
+        @{ Name = 'a changed default directory'; Key = 'changed'; Value = @('change'); Expected = 'FAIL' },
+        @{ Name = 'an unreadable default directory'; Key = 'unreadable'; Value = @('.'); Expected = 'INCOMPLETE' },
+        @{ Name = 'a residual process'; Key = 'UnreportedProcesses'; Value = 1; Expected = 'FAIL' },
+        @{ Name = 'stillRunning'; Key = 'stillRunning'; Value = $true; Expected = 'INCOMPLETE' }
+    )) {
+        $target = ($fact.Key -cin 'changed', 'unreadable') ? $simRound.defaultCfgDir : $simRound
+        $oldFact = $target[$fact.Key]; $target[$fact.Key] = $fact.Value
+        & $add "rerun status: $($fact.Name) taints a passing row" $true (@(& $readEntries $simOutcome)[1].status -ceq $fact.Expected)
+        $target[$fact.Key] = $oldFact
+    }
+    # Exercise the record on the test's own scratch directory with an already-pinned directory supplied by a stand-in.
+    $recordRoot = Join-Path $Tmp 'rerun-record'
+    $null = New-Item -ItemType Directory -Path $recordRoot
+    $pretendPinned = { $recordRoot }.GetNewClosure()
+    $recordConfig = Join-Path $Tmp 'record-config.json'
+    $simOutcome.config = 'fixture'; $simOutcome.listing = $null; $simOutcome.verdict = 'FAIL'
+    $simOutcome.selection.scenarios = @('a', 'b', 'neg-timeout')
+    Invoke-WithModuleStub Save-HarnessRerunState Get-HarnessPinnedCfgDir $pretendPinned {
+        Invoke-WithModuleStub Install-HarnessPlugins Get-HarnessPinnedCfgDir $pretendPinned {
+            $recordKey = & $suiteModule { param($Candidate) Get-HarnessRerunKey $Candidate } $recordConfig
+            $savedLocation = Get-Location
+            $relativeRecordKey = try {
+                Set-Location -LiteralPath (Split-Path -Parent $recordConfig)
+                & $suiteModule { param($Candidate) Get-HarnessRerunKey $Candidate } (Split-Path -Leaf $recordConfig)
+            } finally { Set-Location -LiteralPath $savedLocation.Path }
+            & $add 'rerun state fixture: Get-HarnessRerunKey resolves a relative name against PowerShell location' $false (
+                $relativeRecordKey -ceq $recordKey)
+            $recordFile = Join-Path $recordRoot "Data\reaper-harness\rerun\$recordKey.json"
+            $recordConf = [pscustomobject]@{ Scenarios = @([pscustomobject]@{ id = 'a'; kind = 'render' }); Negative = @() }
+            & $add 'rerun state fixture: no record is a usage error' $true (Test-Usage {
+                & $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig
+            } '*no earlier run*')
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            $recordBefore = [IO.File]::ReadAllText($recordFile)
+            $recordInitial = ConvertFrom-HarnessJson $recordBefore
+            & $add 'rerun state fixture: builds the expected path, writes sorted path-free JSON and leaves no temporary file' $false (
+                ($recordInitial.scenarios.id -join ',') -ceq 'a,b,neg-timeout' -and
+                ($recordInitial.scenarios.status -join ',') -ceq 'FAIL,PASS,PASS' -and $recordBefore -notmatch '[a-z]:[\\/]' -and
+                @(Get-ChildItem -LiteralPath (Split-Path -Parent $recordFile) -Filter '*.tmp').Count -eq 0 -and
+                [IO.File]::ReadAllBytes($recordFile)[0] -eq 123)
+            $usableIds = @(& $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig)
+            & $add 'rerun state fixture: a written record can be read and yields the failed id' $false (($usableIds -join ',') -ceq 'a')
+            $simOutcome.verdict = 'SKIPPED'
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            & $add 'rerun state fixture: SKIPPED preserves the file byte for byte' $false ([IO.File]::ReadAllText($recordFile) -ceq $recordBefore)
+            $simOutcome.verdict = 'PASS'; $simOutcome.listing = @{ kind = 'classes' }
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            & $add 'rerun state fixture: a completed listing leaves the record untouched' $false ([IO.File]::ReadAllText($recordFile) -ceq $recordBefore)
+            $earlyListing = @{ listing = $null; selection = $null; verdict = 'INCOMPLETE'; config = 'fixture'; runs = @() }
+            [IO.File]::AppendAllText($recordFile, "`n")
+            $recordBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile))
+            Save-HarnessRerunState -Outcome $earlyListing -ConfigPath $recordConfig
+            & $add 'rerun state fixture: an early listing preserves a valid record byte for byte' $false (
+                $(try { [string]::Equals($recordBytes, [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile)), [StringComparison]::Ordinal) } catch { $false }))
+            $simOutcome.listing = $null; $simOutcome.selection.scenarios = @('a'); $simRound.scenarios[0].status = 'PASS'
+            Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            $recordAfter = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($recordFile))
+            & $add 'rerun state fixture: updating one id keeps untouched ids and makes a fixed failure pass' $false (
+                ($recordAfter.scenarios.id -join ',') -ceq 'a,b,neg-timeout' -and ($recordAfter.scenarios.status -join ',') -ceq 'PASS,PASS,PASS')
+            $recordDiagnostic = @(Invoke-WithModuleStub Save-HarnessRerunState Get-HarnessPrivateSubdir { throw 'simulated write failure' } {
+                Save-HarnessRerunState -Outcome $simOutcome -ConfigPath $recordConfig
+            } 6>&1)
+            & $add 'rerun state fixture: a failed write removes the stale record and returns only a console diagnostic' $true (
+                -not (Test-Path -LiteralPath $recordFile) -and $recordDiagnostic.Count -eq 1 -and
+                "$($recordDiagnostic[0])" -clike '*statuses could not be recorded*old record was removed*')
+            $softHyphenMark = [char]0xAD
+            [IO.File]::WriteAllText($recordFile, "{`"schema`":1,`"config`":`"fixture`",`"updatedUtc`":`"2026-01-01T00:00:00Z`",`"scenarios`":[{`"id`":`"a`",`"status`":`"FA${softHyphenMark}IL`",`"startedUtc`":`"2026-01-01T00:00:00Z`"}]}")
+            & $add 'rerun state fixture: a status containing a soft hyphen is rejected as a corrupt record' $true (
+                Test-Usage { & $suiteModule { param($ForConfig, $Candidate) Get-HarnessRerunPick $ForConfig $Candidate } $recordConf $recordConfig } '*run once without -Rerun*')
+            $recordBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile))
+            Save-HarnessRerunState -Outcome $earlyListing -ConfigPath $recordConfig
+            & $add 'rerun state fixture: an early listing preserves a corrupt record byte for byte' $false (
+                $(try { [string]::Equals($recordBytes, [Convert]::ToBase64String([IO.File]::ReadAllBytes($recordFile)), [StringComparison]::Ordinal) } catch { $false }))
+        }
+    }
     & $add 'summary: INCOMPLETE is not PASS' $true ((Get-HarnessWorstStatus @('PASS', 'INCOMPLETE')) -eq 'INCOMPLETE')
     & $add 'summary: FAIL beats INCOMPLETE' $true ((Get-HarnessWorstStatus @('INCOMPLETE', 'FAIL', 'PASS')) -eq 'FAIL')
     & $add 'summary: only all SKIPPED is SKIPPED; mixed with PASS it is INCOMPLETE' $false ((Get-HarnessWorstStatus @('SKIPPED', 'SKIPPED')) -eq 'SKIPPED' -and (Get-HarnessWorstStatus @('PASS', 'SKIPPED')) -eq 'INCOMPLETE')
@@ -1143,6 +1253,15 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
     $probeFile = [ordered]@{ file = 'probe/take1.json' }
     $deniedProbe = { param([string]$VarName, [string]$Reason) "config.plugins.bus.probe.${VarName}: '$VarName' $Reason; a probe variable may not set it" }
     $byPrefix = 'which REAPER, what it loads, WebView2, a runtime or the harness reads'
+    $tagMutations = @(
+        @{ Name = 'a string'; Value = 'quick' }
+        @{ Name = 'an empty array'; Value = @() }
+        @{ Name = 'duplicates'; Value = @('quick', 'quick') }
+        @{ Name = 'uppercase'; Value = @('Quick') }
+        @{ Name = 'a space'; Value = @('quick test') }
+        @{ Name = '33 characters'; Value = @('x' * 33) }
+        @{ Name = '17 tags'; Value = @(1..17 | ForEach-Object { "tag$_" }) }
+    )
     $mutations = @(
         @{ L = 'an unknown key at the top'; E = { param($c) $c['surprise'] = 1 }; M = "unknown key 'surprise'" }
         @{ L = 'an unknown key in a scenario'; E = { param($c) (& $scenario $c 'bus')['speed'] = 2 }; M = "unknown key 'speed'" }
@@ -1350,6 +1469,68 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         $found = & $problems $mu.E
         & $add "configuration: $($mu.L) is a problem ($($found -join ' | '))" $true (@($found | Where-Object { $_ -match [regex]::Escape($mu.M) }).Count -gt 0)
     }
+    $soft = [char]0xAD
+    $ordinalFile = Join-Path $Tmp 'ordinal-config.json'
+    $ordinalCases = @(
+        @{ Label = 'matrix mode must match an allowed value exactly'; Edit = { param($c) (& $scenario $c 'chain')['matrix']['mode'][0] = "off${soft}line" }; Message = '*matrix.mode[[]0]: must be one of*' }
+        @{ Label = 'compare variant mode must match an allowed value exactly'; Edit = { param($c) (& $scenario $c 'chain-block')['compare']['mode'] = "off${soft}line" }; Message = '*.compare.mode: must be one of*' }
+        @{ Label = 'a built-in scenario key with a soft hyphen is unknown'; Edit = { param($c) (& $scenario $c 'chain')["ta${soft}gs"] = @('quick') }; Message = '*unknown key*' }
+        @{ Label = 'a built-in kind with a soft hyphen is unknown'; Edit = { param($c) (& $scenario $c 'chain')['kind'] = "ren${soft}der" }; Message = '*: unknown kind*' }
+        @{ Label = 'an extension negative must use an exact expected outcome'; Edit = {
+                param($c)
+                $c['negative'] += [ordered]@{ id = 'neg-count'; kind = 'fixture-count'; count = 0; expect = "FA${soft}IL"; expectDetail = '^counted' }
+            }; Message = "*'expect' must be one of*" }
+        @{ Label = 'a transport track reference must match the track name exactly'; Edit = { param($c) (& $scenario $c 'monitor-states')['track'] = "Voi${soft}ce" }; Message = '*.track: * is not a track*' }
+        @{ Label = 'a stem reference must match the track name exactly'; Edit = { param($c) $c['layouts']['chain']['tracks'][0]['name'] = "Voi${soft}ce"; (& $scenario $c 'chain')['stems'] = @('Voice') }; Message = '*.stems[[]0]: * is not a track*' }
+        @{ Label = 'display texts for one learned setting must match exactly'; Edit = {
+                param($c)
+                $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = "0.${soft}25" }
+            }; Message = '*is asked to show both*' }
+    )
+    foreach ($case in $ordinalCases) {
+        $ordinalRaw = ConvertFrom-HarnessJson $text
+        & $case.Edit $ordinalRaw
+        [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+        & $add "configuration ordinal: $($case.Label)" $true (Test-Usage {
+                Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            } $case.Message)
+    }
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['layouts']['chain']['tracks'][0]['name'] = "Mas${soft}ter"
+    (& $scenario $ordinalRaw 'chain')['stems'] = @("Mas${soft}ter")
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: a soft hyphen in Master fails the stem filename rule without matching the reserved name' $true (
+        Test-Usage {
+            try { Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds }
+            catch { if ($_.Exception.Message -notlike '*a track named Master cannot be a stem*') { throw } }
+        } '*cannot name a stem file*')
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['plugins']['bus']['bundle'] = "Fixture Ga${soft}in.vst3"
+    $ordinalRaw['plugins']['bus']['resources'] = @('Fixture Aux.vst3', "Fixture A${soft}ux.vst3", "Fi${soft}xture Gain.vst3")
+    $ordinalTrack = [ordered]@{ name = "Voi${soft}ce"; source = $false }
+    $ordinalRaw['layouts']['chain']['tracks'] += $ordinalTrack
+    $ordinalRaw['layouts']['chain']['tracks'][0]['sends'] = @([ordered]@{ to = $ordinalTrack.name })
+    (& $scenario $ordinalRaw 'monitor-states')['track'] = 'Voice'
+    (& $scenario $ordinalRaw 'monitor-stopped-off')['track'] = 'Voice'
+    @($ordinalRaw['negative'] | Where-Object { $_['id'] -ceq 'neg-feed-is-not-same' })[0]['track'] = 'Voice'
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: distinct bundle, resource and track names are accepted together' $false $(try {
+            $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            $ordinalConfig.Plugins['bus'].Resources.Count -eq 3 -and $ordinalConfig.Layouts['chain'].Tracks.Count -eq 2
+        } catch { $false })
+    $ordinalRaw = ConvertFrom-HarnessJson $text
+    $ordinalRaw['plugins']['gain']['params'] = [ordered]@{ Gain = 0.4 }
+    $ordinalRaw['layouts']['chain']['tracks'][0]['fx'][0]['params'] = [ordered]@{ "Ga${soft}in" = 0.5 }
+    [IO.File]::WriteAllText($ordinalFile, (ConvertTo-HarnessJsonText -Value $ordinalRaw))
+    & $add 'configuration ordinal: a send to a track name in another case must match that name exactly (the project matches names exactly)' $true (
+        @(& $problems { param($c) $c['layouts']['routing']['tracks'][1]['sends'][0]['to'] = 'verb' } | Where-Object { $_ -like "*sends to 'verb', which must match the track name 'Verb' exactly (case included)" }).Count -eq 1)
+    & $add 'configuration ordinal: a parent named in another case must match the folder track name exactly' $true (
+        @(& $problems { param($c) $c['layouts']['bus']['tracks'][1]['parent'] = 'bus' } | Where-Object { $_ -like "*parent 'bus' must match the track name 'Bus' exactly (case included)" }).Count -eq 1)
+    & $add 'configuration ordinal: merging parameter maps keeps both distinct names' $false $(try {
+            $ordinalConfig = Read-HarnessConfig -Path $ordinalFile -Kinds $extensions.Kinds
+            $mergedParams = $ordinalConfig.Layouts['chain'].Tracks[0].Fx[0].Params
+            $mergedParams['Gain'].Normalized -eq 0.4 -and $mergedParams["Ga${soft}in"].Normalized -eq 0.5
+        } catch { $false })
     # A class and resources: accepted on a VST3 plugin, the class ID kept upper-case; a vendor of 120 characters and eight
     # resources (one of 120 characters) are fine
     $rawCls = ConvertFrom-HarnessJson $text
@@ -1538,7 +1719,86 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         $null -ne (& $pScOf 'bus').probe -and @(Get-HarnessBuiltinNegatives | Where-Object { $_.kind -ceq 'render' -and (-not $_.PSObject.Properties['probe'] -or $null -ne $_.probe) }).Count -eq 0 -and
         @($probeConf.Config.Negative | Where-Object { $_.kind -ceq 'render' -and $null -ne $_.probe }).Count -eq 0)
     & $add 'schema: Test-Json accepts probe on a plugin, probe true and an object on a render, and probe on a variant, like the validator' $false (& $agree (ConvertTo-HarnessJsonText -Value $withProbe) $true)
-    $structural = @($mutations | Where-Object { $_.L -in 'an unknown key at the top', 'an unknown key in a scenario', 'schema 2', 'a string where a number belongs', 'a sample rate out of range', 'a scenario id that breaks the pattern', 'an unknown expected outcome', 'a negative case without expectDetail',
+    $taggedRaw = ConvertFrom-HarnessJson $text
+    foreach ($item in @($taggedRaw['scenarios']) + @($taggedRaw['negative'])) { $item['tags'] = @('quick', 'group.2-a_b') }
+    (& $scenario $taggedRaw 'chain')['compare'] = 'none'
+    (& $scenario $taggedRaw 'chain')['variants'] = @([ordered]@{ id = 'dry'; bypass = $true })
+    $checkedTags = Test-HarnessConfigData -Raw $taggedRaw -Kinds $extensions.Kinds
+    & $add 'tags: all five built-in kinds and configuration negatives accept tags in the validator and schema' $false (
+        -not $checkedTags.Problems.Count -and (& $agree (ConvertTo-HarnessJsonText -Value $taggedRaw) $true) -and
+        @($checkedTags.Config.Scenarios.kind | Where-Object { $_ -cne 'fixture-count' } | Sort-Object -Unique).Count -eq 5 -and
+        @($checkedTags.Config.Negative | Where-Object { ($_.tags -join ',') -cne 'quick,group.2-a_b' }).Count -eq 0)
+    $taggedLegs = @($checkedTags.Config.Scenarios | Where-Object { $_.id -clike 'chain-*-dry' })
+    & $add 'tags: all four matrix and variant legs keep both tags' $false (
+        $taggedLegs.Count -eq 4 -and @($taggedLegs | Where-Object { ($_.tags -join ',') -cne 'quick,group.2-a_b' }).Count -eq 0)
+    & $add 'tags: the extension validator receives no tags and its scenario still carries them' $false (
+        -not $checkedTags.Problems.Count -and (@($checkedTags.Config.Scenarios | Where-Object id -CEQ 'ext-count')[0].tags -join ',') -ceq 'quick,group.2-a_b')
+    & $add 'tags: absent tags become an empty array' $false ($conf.Scenarios[0].tags -is [array] -and -not $conf.Scenarios[0].tags.Count)
+    foreach ($tagMutation in $tagMutations) {
+        $editTag = { param($c) (& $scenario $c 'bus')['tags'] = $tagMutation.Value }.GetNewClosure()
+        $mutations += @{ L = "tags: $($tagMutation.Name)"; E = $editTag; M = 'tags' }
+        & $add "tags: the validator rejects $($tagMutation.Name)" $true (
+            @((& $problems $editTag) -like 'config.scenarios*.tags*').Count -gt 0)
+    }
+    $invalidExtensionTag = { param($c) (& $scenario $c 'ext-count')['tags'] = @('Bad') }
+    & $add 'tags: the extension tag is validated by the harness' $true (@((& $problems $invalidExtensionTag) -like 'config.scenarios*.tags*').Count -gt 0)
+    $selectionRaw = ConvertFrom-HarnessJson $text
+    (& $scenario $selectionRaw 'chain')['tags'] = @('quick')
+    (& $scenario $selectionRaw 'bus')['tags'] = @('other')
+    $selectionRaw['negative'][0]['tags'] = @('quick')
+    $selectionConf = (Test-HarnessConfigData -Raw $selectionRaw -Kinds $extensions.Kinds).Config
+    $chosen = Select-HarnessScenarios -Config $selectionConf -TagFilter quick
+    & $add 'tags: selection picks tagged expanded scenarios and configured negatives, excluding built-ins' $false (
+        $chosen.Positive.Count -eq 4 -and $chosen.Negative.Count -eq 1 -and $chosen.Negative[0].id -ceq $selectionRaw['negative'][0]['id'])
+    $chosen = Select-HarnessScenarios -Config $selectionConf -TagFilter quick, other -Only '^bus$' -NoNegative
+    & $add 'tags: -Only intersects the union of tags' $false (($chosen.Positive.id -join ',') -ceq 'bus' -and -not $chosen.Negative.Count)
+    $onlyAndTagsConf = [pscustomobject]@{
+        Scenarios = @(
+            [pscustomobject]@{ id = 'a'; kind = 'render'; builtin = $false; tags = @('quick') }
+            [pscustomobject]@{ id = 'b'; kind = 'render'; builtin = $false; tags = @() }
+        )
+        Negative  = @()
+    }
+    $chosen = Select-HarnessScenarios -Config $onlyAndTagsConf -Only '^(?:a|b)$' -TagFilter quick
+    & $add 'tags: -Only matching a tagged and an untagged scenario with -Tags picks only the tagged one' $false (
+        ($chosen.Positive.id -join ',') -ceq 'a' -and -not $chosen.Negative.Count)
+    & $add 'tags: -Only matching only untagged scenarios with -Tags is a usage error' $true (
+        Test-Usage { Select-HarnessScenarios -Config $onlyAndTagsConf -Only '^b$' -TagFilter quick } '*-Tags and the other selection options picked no scenario*')
+    $onlyBothConf = [pscustomobject]@{
+        Scenarios = @([pscustomobject]@{ id = 'gain-a'; kind = 'render'; builtin = $false; tags = @() })
+        Negative  = @([pscustomobject]@{ id = 'neg-gain-b'; kind = 'render'; builtin = $false; tags = @() })
+    }
+    $bothPicked = Select-HarnessScenarios -Config $onlyBothConf -Only 'gain'
+    & $add 'selection: -Only picks both matching positive scenarios and configuration negatives' $false (
+        ($bothPicked.Positive.id -join ',') -ceq 'gain-a' -and ($bothPicked.Negative.id -join ',') -ceq 'neg-gain-b')
+    & $add 'tags: -NoNegative removes even tagged configuration negatives' $false (
+        -not (Select-HarnessScenarios -Config $selectionConf -TagFilter quick -NoNegative).Negative.Count)
+    & $add 'tags: unknown tags are usage errors even beside a known tag' $true (
+        Test-Usage { Select-HarnessScenarios -Config $selectionConf -TagFilter quick, typo } "*no scenario tagged 'typo'*")
+    $suiteModule = Get-Module Suite
+    & $add 'tags: the option splits on commas and blanks and drops repeated tags' $false (
+        (@(& $suiteModule { Get-HarnessTagFilter 'quick, other quick' }) -join ',') -ceq 'quick,other')
+    & $add 'tags: bad syntax is a usage error' $true (Test-Usage { & $suiteModule { Get-HarnessTagFilter 'Quick' } } '*must match*')
+    $softHyphenTag = "qu$([char]0xAD)ick"
+    & $add 'tags: a -Tags value with a soft hyphen is a usage error' $true (
+        (Test-Usage { & $suiteModule { param($TagText) Get-HarnessTagFilter $TagText } $softHyphenTag } '*must match*') -and
+        (Test-Usage { Select-HarnessScenarios -Config $selectionConf -TagFilter $softHyphenTag } '*no scenario tagged*'))
+    & $add 'tags: an explicitly empty option is a usage error' $true (Test-Usage { & $suiteModule { Get-HarnessTagFilter '' } } '*must match*')
+    foreach ($selector in 'Tags', 'Rerun') {
+        $boundOptions = @{ List = 'params' }; $boundOptions[$selector] = ''
+        & $add "selection: -$selector with -List is a usage error" $true (
+            Test-Usage { Test-HarnessListRequest -Bound $boundOptions } "*-$selector does not go with -List*")
+    }
+    $chosen = Select-HarnessScenarios -Config $selectionConf -Pick 'BUS','chain' -NoNegative
+    & $add 'rerun selection: Pick matches whole ids case-sensitively' $false (-not $chosen.Positive.Count)
+    $cfgNegId = $selectionRaw['negative'][0]['id']
+    $pickedNeg = Select-HarnessScenarios -Config $selectionConf -Pick $cfgNegId, 'neg-timeout'
+    & $add 'rerun selection: Pick includes matching configuration and built-in negatives' $false (
+        -not $pickedNeg.Positive.Count -and ($pickedNeg.Negative.id -join ',') -ceq "$cfgNegId,neg-timeout")
+    $droppedNeg = Select-HarnessScenarios -Config $selectionConf -Pick $cfgNegId, 'neg-timeout' -NoNegative
+    & $add 'rerun selection: -NoNegative still drops negatives named in Pick' $false (
+        -not $droppedNeg.Positive.Count -and -not $droppedNeg.Negative.Count)
+    $structural = @($mutations | Where-Object { $_.L -clike 'tags: *' -or $_.L -in 'an unknown key at the top', 'an unknown key in a scenario', 'schema 2', 'a string where a number belongs', 'a sample rate out of range', 'a scenario id that breaks the pattern', 'an unknown expected outcome', 'a negative case without expectDetail',
             'a state with both a template and a state file', 'a template state without the FX number', 'an unknown JSFX', 'an unknown send mode', 'a pan out of range', 'a range of one number', 'a range of three numbers', 'savereopen with 0 cycles', 'an unknown host setting', 'a render mode axis in the matrix of a device scenario (the device step renders nothing)',
             'a transport state with an unknown transport (recording is no state the harness can be asked for)', 'a transport state with an unknown monitoring mode', 'a transport state without arm', 'a transport state whose arm is not a boolean',
             'an unknown key in a transport state', 'an unknown key in the expectation of a state', 'an unknown input expectation', 'an unknown channel layout of a feed', 'a state window shorter than 64 samples', 'a negative settle time',
@@ -1559,7 +1819,7 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
             & $mu.E $raw
             if (-not (& $agree (ConvertTo-HarnessJsonText -Value $raw) $false)) { $mu.L }
         })
-    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 99 -and $disagree.Count -eq 0)
+    & $add "schema: Test-Json rejects the structural mutations the validator rejects ($($disagree -join ', '))" $true ($structural.Count -eq 106 -and $disagree.Count -eq 0)
     $cases
 }
 
@@ -1575,6 +1835,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
     $text = New-HarnessProjectText -Layout $bus -Blocks $blocks -SourceWav 'S.wav' -RenderDir 'D' -RenderName 'N' -SampleRate 44100 -Channels 2 -Mode '1x' -Bypass @('bus') -VolumeScale 0.5
     & $add 'project: folder flags open the folder on the bus track and close it on the last child' $false (@([regex]::Matches($text, 'ISBUS (\S+ \S+)') | ForEach-Object { $_.Groups[1].Value }) -join ',' -ceq '1 1,0 0,2 -1')
     & $add 'project: the source signal is an item on the source tracks only; the folder track has none' $false ([regex]::Matches($text, 'FILE "S.wav"').Count -eq 2)
+    # Two plugin ids that differ only by a soft hyphen (ids from a configuration cannot, the id pattern refuses it): -Bypass of one
+    # writes BYPASS 1 for that one only
+    $softId = 'e' + [char]0xAD + 'q'
+    $bypassLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @(
+                    [pscustomobject]@{ Plugin = 'eq'; Bypass = $false; Variant = 'v-plain' }
+                    [pscustomobject]@{ Plugin = $softId; Bypass = $false; Variant = 'v-soft' }) }) }
+    $bypassText = New-HarnessProjectText -Layout $bypassLayout -Blocks @{ 'v-plain' = @('<VST "plain"', '>'); 'v-soft' = @('<VST "soft"', '>') } -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Bypass @($softId)
+    & $add 'project: -Bypass of a plugin id reaches only the id that matches ordinally, not one that differs by an ignorable character' $false (
+        [regex]::Matches($bypassText, 'BYPASS 1 0 0').Count -eq 1 -and $bypassText.IndexOf('BYPASS 1 0 0', [StringComparison]::Ordinal) -gt $bypassText.IndexOf('<VST "plain"', [StringComparison]::Ordinal))
     & $add 'project: -Bypass of a plugin id writes BYPASS 1 before that FX only' $false ([regex]::Matches($text, 'BYPASS 1 0 0').Count -eq 1 -and $text.IndexOf('BYPASS 1 0 0') -lt $text.IndexOf('NAME "Vox 1"'))
     & $add 'project: the volume scale applies to source tracks only (Vox 2: 0.5 x 0.5; the bus keeps 1)' $false ($text -match 'VOLPAN 0.25 ' -and $text -match 'NAME "Bus"\n    VOLPAN 1 ')
     & $add 'project: rate, channels, 1x speed and the float WAV render format are written' $false ($text -match 'RENDER_FMT 0 2 44100' -and $text -match 'RENDER_1X 1' -and $text -match 'SAMPLERATE 44100 ' -and $text -match 'ZXZhdyAAAQ==')
@@ -1594,6 +1864,16 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
             [pscustomobject]@{ Name = 'A'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = 'B'; Mode = 'prefx'; Volume = 0.25 }); Fx = @() }
             [pscustomobject]@{ Name = 'B'; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
     & $add 'project: a pre-FX send is mode 1' $false ((New-HarnessProjectText -Layout $pfx -SourceWav 'S' -RenderDir 'D' -RenderName 'N') -match 'AUXRECV 0 1 0.25 0 ')
+    # Two tracks whose names differ only by a soft hyphen: the send and the stem reach the one named exactly
+    $softName = 'Voi' + [char]0xAD + 'ce'
+    $ordinalLayout = [pscustomobject]@{ Tracks = @(
+            [pscustomobject]@{ Name = 'Voice'; Source = $true; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @([pscustomobject]@{ To = $softName; Mode = 'post'; Volume = 1.0 }); Fx = @() }
+            [pscustomobject]@{ Name = $softName; Source = $false; Folder = $false; Depth = 0; Volume = 1.0; Pan = 0.0; Mute = $false; MasterSend = $true; Sends = @(); Fx = @() }) }
+    $ordinalText = New-HarnessProjectText -Layout $ordinalLayout -SourceWav 'S' -RenderDir 'D' -RenderName 'N' -Stems @($softName)
+    $softAt = $ordinalText.IndexOf("NAME `"$softName`"", [StringComparison]::Ordinal)
+    & $add 'project: a send and a stem reach only the track named exactly, not one that differs by an ignorable character' $false (
+        $softAt -gt 0 -and [regex]::Matches($ordinalText, 'AUXRECV').Count -eq 1 -and $ordinalText.IndexOf('AUXRECV', [StringComparison]::Ordinal) -gt $softAt -and
+        [regex]::Matches($ordinalText, '(?m)^    SEL 1$').Count -eq 1 -and $ordinalText.IndexOf('    SEL 1', [StringComparison]::Ordinal) -gt $softAt)
     & $add 'project: a track with a signal of its own gets that file; the other source tracks the shared one' $false ((& $part 'Drums') -match 'FILE "D.wav"' -and (& $part 'Keys') -match 'FILE "S.wav"' -and (& $part 'Verb') -notmatch 'FILE')
     $lt = New-HarnessProjectText -Layout $rl -Blocks $rb -SourceWav 'S.wav' -Sources @{ Drums = 'F.wav' } -Lengths @{ Drums = 0.29478458049886624 } -RenderDir 'D' -RenderName 'N' -Seconds 0.5
     $lpart = { param($name) [regex]::Match($lt, "(?s)  <TRACK
@@ -3081,7 +3361,7 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     & $add "tool commit: anything unexpected gives null, never an error or a path ($($got -join ', '))" $true ($got.Count -eq 0)
     $tv = Get-HarnessToolVersion
     & $add "tool version: one constant, and the commit of this checkout or null ($($tv.version), $($tv.commit))" $false (
-        $tv.version -ceq '0.2.0' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
+        $tv.version -ceq '0.2.1' -and ($null -eq $tv.commit -or $tv.commit -cmatch '^[0-9a-f]{40}$') -and $tv.commit -ceq (Get-HarnessGitCommit $RepoRoot))
 
     # Moving one file: only under the result directory, never over another file
     $res = Join-Path $root 'results'
@@ -3464,6 +3744,10 @@ function Get-ExtensionCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a Preflight that is not a script block'; R = @{ Name = 'demo'; Preflight = 'x' }; M = 'Preflight must be a script block' }
     )
     foreach ($b in $badRegs) { & $add "registration: $($b.L) is a problem" $true (@((& $reg $b.R) -match [regex]::Escape($b.M)).Count -gt 0) }
+    foreach ($rk in 'learn', 'internal', 'params', 'classes') {
+        & $add "registration: the kind '$rk' of rows the harness writes itself is a problem, also when not in the taken list" $true (
+            @((& $reg @{ Name = 'demo'; Kinds = @{ $rk = @{ Validate = { }; Run = { } } } } @()) -match [regex]::Escape("kind '$rk' is the kind of rows the harness writes itself")).Count -eq 1)
+    }
     & $add 'registration: an extension name registered before is a problem' $true (@((& $reg (& $valid) @('render') @('demo')) -match 'already registered').Count -eq 1)
     # Whole imports from small configurations
     $import = {
@@ -5076,8 +5360,8 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add "wiring: the class listing launch runs within limits.learnTimeoutSec ($($timeoutArg -join ', '))" $false ($classLaunch.Count -eq 1 -and ($timeoutArg -join '|') -ceq '([double]$Ctx.Limits.learnTimeoutSec)')
     # A parameter listing is read in the one learn launch of a guarded round, and nowhere else: the listing and the
     # learn launch are called only by Invoke-HarnessSuite, between its two listings of the default resource directory;
-    # run.ps1 and doctor.ps1 start nothing themselves
-    $callers = { param([string[]]$Names) @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+    # run.ps1, doctor.ps1 and report.ps1 start nothing themselves
+    $callers = { param([string[]]$Names) @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
                 $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
                 foreach ($c in $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in $Names }, $true)) {
                     $fn = $c.Parent
@@ -5106,8 +5390,8 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add "wiring: a kept render's manifest and a listing take the block hash from one helper, Get-HarnessBlockTextSha ($($shaCallers -join ', '))" $false (
         ($shaCallers -join ',') -ceq 'Get-HarnessBlockTextSha<-Learn.psm1:Get-HarnessParamListing,Get-HarnessBlockTextSha<-Renders.psm1:Get-HarnessFxFacts' -and $ownHash.Count -eq 0)
     $scriptStarts = & $callers @('Invoke-HarnessLuaStep', 'Invoke-HarnessLaunch', 'Invoke-HarnessLaunchOnce', 'Invoke-HarnessHost', 'Invoke-HarnessLearn')
-    & $add "wiring: run.ps1 and doctor.ps1 start no REAPER and no step themselves ($(@($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor)\.ps1:' }) -join ', '))" $false (
-        @($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor)\.ps1:' }).Count -eq 0)
+    & $add "wiring: run.ps1, doctor.ps1 and report.ps1 start no REAPER and no step themselves ($(@($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor|report)\.ps1:' }) -join ', '))" $false (
+        @($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor|report)\.ps1:' }).Count -eq 0)
     $launch = & $callsIn (Join-Path $RepoRoot 'src/Scenarios.psm1') 'Invoke-HarnessLaunchOnce'
     & $add 'wiring: every launch takes the GUI locks before starting REAPER and checks the skip marker again while holding them' $false (
         (& $at $launch 'Enter-HarnessLocks')[0] -lt (& $at $launch 'Invoke-HarnessHost')[0] -and @(& $at $launch 'Get-HarnessSkipMarkerHit').Count -eq 2 -and (& $at $launch 'Get-HarnessSkipMarkerHit')[1] -lt (& $at $launch 'Invoke-HarnessHost')[0])
@@ -5126,7 +5410,7 @@ function Get-WiringCases([string]$RepoRoot) {
         @(& $at $retry 'Invoke-HarnessLaunchOnce').Count -eq 2 -and 'Invoke-HarnessHost' -notin $retry.Name -and 'Enter-HarnessLocks' -notin $retry.Name -and
         (@($hostCallers | Sort-Object) -join ',') -ceq 'Invoke-HarnessHost<-Invoke-HarnessLaunchOnce,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch')
     # Probe variables reach only the scenario's own render: exactly these three calls give -ProbeEnv (by name, one by one)
-    $probeEnvCalls = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+    $probeEnvCalls = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
             $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             $given = $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and
                     @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'ProbeEnv' }).Count }, $true)
@@ -5156,10 +5440,10 @@ function Get-WiringCases([string]$RepoRoot) {
         'Remove-Item Env:\X_ONE', 'Clear-Item -LiteralPath ''Env:X_ONE''', 'function f { $env:X_ONE = 2 }'
     $missed = @($writeSamples | Where-Object { (& $envWriteOf $_) -eq 0 })
     & $add "wiring: the rule finds every way of setting a variable of the process environment (missed: $($missed -join ', '))" $true ($missed.Count -eq 0 -and (& $envWriteOf '$p = $env:PATH; Get-Item Env:PATH; Remove-Item -LiteralPath $envFile') -eq 0)
-    $ownWrites = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'))) {
+    $ownWrites = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
             foreach ($w in (& $envWrites ([System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)))) { "$($f.Name): $w" }
         })
-    & $add "wiring: no file of src/, run.ps1 or doctor.ps1 sets a variable of its own environment ($($ownWrites -join ', '))" $false ($ownWrites.Count -eq 0)
+    & $add "wiring: no file of src/, run.ps1, doctor.ps1 or report.ps1 sets a variable of its own environment ($($ownWrites -join ', '))" $false ($ownWrites.Count -eq 0)
     # Every launch checks the environment it is given before it takes anything, and takes the plugin variables out of what it inherits
     $onceAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessLaunchOnce' }, $true)
     $unsetGiven = @($onceAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true) | Where-Object {
@@ -5177,7 +5461,7 @@ function Get-WiringCases([string]$RepoRoot) {
     $killAt = $hostFnText.IndexOf('$stillRunning = -not $proc.WaitForExit(5000)')
     $stopAt = $hostFnText.IndexOf('$captureStopped = $service.Stop(5000)')
     $doneAt = $hostFnText.IndexOf('CaptureStopped = $captureStopped')
-    $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1')))
+    $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1')))
     $printers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName).Contains('PrintWindow(') } | ForEach-Object { $_.Name })
     $makers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch '\[HarnessCapture\]::new|\.Start\(\)' } | ForEach-Object { $_.Name })
     & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, inside its watch after the process start, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
@@ -5282,8 +5566,10 @@ function Get-WiringCases([string]$RepoRoot) {
             $fileAst = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             $fileAst.FindAll({
                     param($node)
-                    $node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Ieq', 'Ceq', 'Ine', 'Cne' -and
-                    @(@($node.Left, $node.Right) | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0
+                    ($node -is [System.Management.Automation.Language.BinaryExpressionAst] -and [string]$node.Operator -cin 'Ieq', 'Ceq', 'Ine', 'Cne' -and
+                        @(@($node.Left, $node.Right) | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0) -or
+                    ($node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and $node.Member.Extent.Text -ceq 'Equals' -and
+                        @($node.Arguments | Where-Object { $_ -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $_.Value -ceq 'report' }).Count -gt 0)
                 }, $true) | Where-Object {
                     $up = $_.Parent
                     while ($up -and $up -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $up = $up.Parent }
@@ -5295,7 +5581,7 @@ function Get-WiringCases([string]$RepoRoot) {
     $wordAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Config.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $wordHelper }, $true)
     $wordBody = $wordAst ? $wordAst.Body.Extent.Text : ''
     & $add "wiring: whether a latency is only reported is told by the type of expectPdc (Test-HarnessFxReport tests it); no source compares with the word 'report' but $wordHelper, which tests the type first and then the exact word ($($reportWord -join ' | '))" $false (
-        $reportWord.Count -eq 0 -and $typeTests.Count -eq 1 -and $wordBody -cmatch "^\{ \`$\w+\.maxDiffDb -is \[string\] -and \`$\w+\.maxDiffDb -ceq 'report' \}`$")
+        $reportWord.Count -eq 0 -and $typeTests.Count -eq 1 -and $wordBody -cmatch "^\{ \`$\w+\.maxDiffDb -is \[string\] -and \[string\]::Equals\(\`$\w+\.maxDiffDb, 'report', \[StringComparison\]::Ordinal\) \}`$")
     $hostCalls = & $callsIn (Join-Path $RepoRoot 'src/Host.psm1') 'Invoke-HarnessHost'
     & $add 'wiring: Invoke-HarnessHost builds the command line from Get-HarnessCfgArgument (which checks the directory again)' $false ('Get-HarnessCfgArgument' -in $hostCalls.Name)
     # REAPER cannot run here, so only the text of the driver can be looked at: the sampler waits for this mark, and with
@@ -5453,8 +5739,54 @@ function Get-WiringCases([string]$RepoRoot) {
     $suiteText = [IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1'))
     & $add 'wiring: the manifest names the configuration by the hash of the bytes Read-HarnessConfig parsed; Invoke-HarnessSuite hashes no file of its own' $false (
         'Get-HarnessSha256' -notin $suite.Name -and $suiteText -cmatch 'config = \[ordered\]@\{ name = \(Split-Path -Leaf \$Config\); sha256 = \$conf\.FileSha256 \}')
+    $runPath = Join-Path $RepoRoot 'run.ps1'
+    $runTree = [System.Management.Automation.Language.Parser]::ParseFile($runPath, [ref]$null, [ref]$null)
+    $runText = [IO.File]::ReadAllText($runPath)
+    $runFullPaths = @($runTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and
+            $node.Member -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $node.Member.Value -ceq 'GetFullPath'
+        }, $true))
+    $oneArgFullPaths = @($runFullPaths | Where-Object { $_.Arguments.Count -eq 1 })
+    $twoArgVars = @($runFullPaths | Where-Object { $_.Arguments.Count -eq 2 } | ForEach-Object { $_.Arguments[0].Extent.Text } | Sort-Object -Unique)
+    & $add 'wiring: run.ps1 resolves -Config, -PluginDir and -ResultDir with two-argument GetFullPath against the FileSystem location' $false (
+        $oneArgFullPaths.Count -eq 0 -and ($twoArgVars -join ',') -ceq '$Config,$PluginDir,$ResultDir' -and
+        $runText.Contains('(Get-Location -PSProvider FileSystem).ProviderPath'))
+    $runTry = @($runTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.TryStatementAst] -and
+            @($node.Body.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.CommandAst] -and $childNode.GetCommandName() -ceq 'Complete-HarnessRun' }, $true)).Count -gt 0
+        }, $true))
+    $tryBody = $runTry.Count -eq 1 ? $runTry[0].Body : $null
+    $tryCalls = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) : @()
+    $invokeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Invoke-HarnessSuite' })
+    $completeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Complete-HarnessRun' })
+    $saveCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Save-HarnessRerunState' })
+    $earlyExit = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) : @()
+    & $add 'wiring: run.ps1 calls Save-HarnessRerunState after Complete-HarnessRun in the same try block, which has no exit' $false (
+        $runTry.Count -eq 1 -and $invokeCall.Count -eq 1 -and $completeCall.Count -eq 1 -and $saveCall.Count -eq 1 -and $earlyExit.Count -eq 0 -and
+        ($saveCall[0].Extent.Text -replace '\s+', ' ') -ceq 'Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config' -and
+        $invokeCall[0].Extent.StartOffset -lt $completeCall[0].Extent.StartOffset -and
+        $completeCall[0].Extent.StartOffset -lt $saveCall[0].Extent.StartOffset)
+    $saveSuiteTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Suite.psm1'), [ref]$null, [ref]$null)
+    $saveFn = @($saveSuiteTree.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Save-HarnessRerunState'
+        }, $true))
+    $saveTry = $saveFn.Count -eq 1 ? @($saveFn[0].Body.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.TryStatementAst] -and
+            @($node.Body.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.CommandAst] -and $childNode.GetCommandName() -ceq 'Enter-HarnessLocks' }, $true)).Count -gt 0
+        }, $true)) : @()
+    $saveTryCalls = $saveTry.Count -eq 1 ? @($saveTry[0].Body.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) : @()
+    $saveLockCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Enter-HarnessLocks' })
+    $savePathCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Get-HarnessRerunPath' })
+    $saveReadCalls = @($saveTryCalls | Where-Object { $_.GetCommandName() -ceq 'Read-HarnessRerunState' })
+    & $add 'wiring: Save-HarnessRerunState re-checks Get-HarnessRerunPath after Enter-HarnessLocks before reading' $false (
+        $saveFn.Count -eq 1 -and $saveTry.Count -eq 1 -and $saveLockCalls.Count -eq 1 -and $saveReadCalls.Count -eq 1 -and
+        @($savePathCalls | Where-Object { $_.Extent.StartOffset -gt $saveLockCalls[0].Extent.StartOffset -and $_.Extent.StartOffset -lt $saveReadCalls[0].Extent.StartOffset }).Count -ge 1)
     # Below 7.4 the real path resolution meets members that do not exist; both entry points say so up front
-    foreach ($script in 'run.ps1', 'doctor.ps1') {
+    foreach ($script in 'run.ps1', 'doctor.ps1', 'report.ps1') {
         $wanted = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot $script), [ref]$null, [ref]$null)).ScriptRequirements.RequiredPSVersion
         & $add "wiring: $script requires PowerShell 7.4 (the minimum the README states)" $false ($wanted -eq [version]'7.4')
     }
@@ -5497,6 +5829,1235 @@ function Get-ChildCases([string]$Tmp, [string]$RepoRoot, [string[]]$ExtraGuiLock
     $shotCases = @($cases | Where-Object { $_.Label -clike 'capture:*' }).Count
     $shotSkips = @($cases | Where-Object { $_.Label -clike '(no interactive desktop in this session: the real capture cases*' }).Count
     $cases.Add([pscustomobject]@{ Label = "child: the real capture cases ran whenever this session has a desktop; without one the child said they did not run (desktop: $desktop, cases: $shotCases, skip lines: $shotSkips)"; Bad = $false; Passed = ($desktop ? $shotCases -ge 10 : $shotSkips -eq 1) })
+    $cases
+}
+
+# ---------------------------------------------------------------- acceptance report (report.ps1, src/Summary.psm1)
+# PNG files for the decoder, made with a CRC and filters of their own: neither the decoder's nor the harness encoder's.
+$script:AcceptanceCrcTable = $null
+function Get-AcceptanceCrc([byte[]]$Octets) {
+    if (-not $script:AcceptanceCrcTable) {
+        $script:AcceptanceCrcTable = [long[]]::new(256)
+        for ($n = 0; $n -lt 256; $n++) {
+            $crcBits = [long]$n
+            for ($k = 0; $k -lt 8; $k++) { $crcBits = ($crcBits -band 1) ? (0xEDB88320L -bxor ($crcBits -shr 1)) : ($crcBits -shr 1) }
+            $script:AcceptanceCrcTable[$n] = $crcBits
+        }
+    }
+    $crc = 0xFFFFFFFFL
+    foreach ($octet in $Octets) { $crc = $script:AcceptanceCrcTable[($crc -bxor $octet) -band 0xFF] -bxor ($crc -shr 8) }
+    $crc -bxor 0xFFFFFFFFL
+}
+function ConvertTo-AcceptanceBigEndian([long]$Number) { [byte[]]@((($Number -shr 24) -band 255), (($Number -shr 16) -band 255), (($Number -shr 8) -band 255), ($Number -band 255)) }
+function ConvertTo-AcceptanceChunk([string]$Type, [byte[]]$Data, [switch]$BadCrc) {
+    $body = [byte[]]([Text.Encoding]::ASCII.GetBytes($Type) + $Data)
+    $crc = (Get-AcceptanceCrc $body) -bxor ($BadCrc ? 1 : 0)
+    [byte[]]((ConvertTo-AcceptanceBigEndian $Data.Length) + $body + (ConvertTo-AcceptanceBigEndian $crc))
+}
+# Pixels: Width x Height x 3 bytes (colour type 2) or x 4 (colour type 6); Filters: the filter type of each row, in turn
+function New-AcceptancePng {
+    param([int]$Width, [int]$Height, [byte[]]$Pixels = @(), [int]$ColorType = 2, [int[]]$Filters = @(0), [int]$Depth = 8, [int]$Interlace = 0, [switch]$BadCrc, [int]$CutIdat = 0,
+        [byte[]]$MoreData = @(), [int]$DropRows = 0, [switch]$NoEnd, [byte[]]$Trailing = @(), [switch]$HeaderOnly)
+    $bpp = $ColorType -eq 6 ? 4 : 3
+    $stride = $Width * $bpp
+    $raw = [Collections.Generic.List[byte]]::new()
+    for ($y = 0; -not $HeaderOnly -and $y -lt $Height - $DropRows; $y++) {
+        $kind = $Filters[$y % $Filters.Count]
+        $raw.Add([byte]$kind)
+        for ($i = 0; $i -lt $stride; $i++) {
+            $cur = [int]$Pixels[$y * $stride + $i]
+            $left = $i -ge $bpp ? [int]$Pixels[$y * $stride + $i - $bpp] : 0
+            $up = $y -gt 0 ? [int]$Pixels[($y - 1) * $stride + $i] : 0
+            $both = ($y -gt 0 -and $i -ge $bpp) ? [int]$Pixels[($y - 1) * $stride + $i - $bpp] : 0
+            $guess = switch ($kind) {
+                1 { $left }
+                2 { $up }
+                3 { [int][Math]::Floor(($left + $up) / 2) }
+                4 { $est = $left + $up - $both; $da = [Math]::Abs($est - $left); $db = [Math]::Abs($est - $up); $dc = [Math]::Abs($est - $both); ($da -le $db -and $da -le $dc) ? $left : (($db -le $dc) ? $up : $both) }
+                default { 0 }
+            }
+            $raw.Add([byte](($cur - $guess) -band 255))
+        }
+    }
+    foreach ($addon in $MoreData) { $raw.Add($addon) }
+    $packed = [IO.MemoryStream]::new()
+    $zip = [IO.Compression.ZLibStream]::new($packed, [IO.Compression.CompressionLevel]::Fastest, $true)
+    $zip.Write($raw.ToArray(), 0, $raw.Count); $zip.Dispose()
+    $idat = $HeaderOnly ? [byte[]]@(0) : $packed.ToArray()
+    if ($CutIdat) { $idat = [byte[]]$idat[0..($idat.Length - 1 - $CutIdat)] }
+    $ihdr = [byte[]]((ConvertTo-AcceptanceBigEndian $Width) + (ConvertTo-AcceptanceBigEndian $Height) + @([byte]$Depth, [byte]$ColorType, [byte]0, [byte]0, [byte]$Interlace))
+    $file = [Collections.Generic.List[byte]]::new()
+    $file.AddRange([byte[]]@(137, 80, 78, 71, 13, 10, 26, 10))
+    $file.AddRange([byte[]](ConvertTo-AcceptanceChunk 'IHDR' $ihdr))
+    $file.AddRange([byte[]](ConvertTo-AcceptanceChunk 'IDAT' $idat -BadCrc:$BadCrc))
+    if (-not $NoEnd) { $file.AddRange([byte[]](ConvertTo-AcceptanceChunk 'IEND' ([byte[]]@()))) }
+    $file.AddRange($Trailing)
+    , $file.ToArray()
+}
+function Get-AcceptancePixels([int]$Count, [int]$Seed = 1) { $made = [byte[]]::new($Count); for ($i = 0; $i -lt $Count; $i++) { $made[$i] = ($i * 37 + 11 * $Seed) % 251 }; , $made }
+function ConvertTo-AcceptanceBgra([byte[]]$Pixels, [int]$ColorType) {
+    $bpp = $ColorType -eq 6 ? 4 : 3
+    $made = [Collections.Generic.List[byte]]::new()
+    for ($i = 0; $i -lt $Pixels.Length; $i += $bpp) { $made.Add($Pixels[$i + 2]); $made.Add($Pixels[$i + 1]); $made.Add($Pixels[$i]); $made.Add($bpp -eq 4 ? $Pixels[$i + 3] : [byte]255) }
+    , $made.ToArray()
+}
+
+function Get-AcceptanceCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $work = Join-Path $Tmp 'acceptance'
+    $null = New-Item -ItemType Directory -Force -Path $work
+    $defaultDir = Get-HarnessDefaultCfgDir
+    $dot = [string][char]0x00B7; $ellipsis = [string][char]0x2026
+    # --- builders: a result file as the harness writes it (round trip through the JSON reader, so the types are the reader's)
+    $rowOf = {
+        param([string]$Scn, [string]$Status = 'PASS', [string]$RowDetail = 'fine', $RowEvidence = $null, [string]$RowKind = 'render')
+        $made = [ordered]@{ id = $Scn; kind = $RowKind; status = $Status; seconds = 1.5; detail = $RowDetail }
+        if ($null -ne $RowEvidence) { $made.facts = $RowEvidence }
+        $made
+    }
+    $roundOf = {
+        param([int]$Index, $Rows, [string]$ModuleWord = 'PASS')
+        [ordered]@{ index = $Index; seconds = 10.0; verdict = 'PASS'; launches = 2; counts = [ordered]@{ PASS = 1; FAIL = 0; INCOMPLETE = 0; SKIPPED = 0 }
+            defaultCfgDir = [ordered]@{ unchanged = $true; entries = 3; changed = @(); unreadable = @() }; reaperProcessesLeft = 0; stillRunning = $false; retries = @()
+            moduleCheck = [ordered]@{ status = $ModuleWord; detail = 'every tested binary came from the private copy'; launches = 2; foreign = @(); otherPlugins = 0 }; scenarios = @($Rows) }
+    }
+    $selOf = { param([string[]]$Ids, [int]$Repeat = 1) [ordered]@{ only = $null; tags = @(); rerun = $null; noNegative = $false; repeat = $Repeat; scenarios = @($Ids) } }
+    $resultOf = {
+        param($Runs, $Selection = $null, [string]$Overall = 'PASS')
+        $made = [ordered]@{ schema = 1; tool = 'reaper-harness'; toolVersion = '0.2.1'; toolCommit = '0123456789abcdef0123456789abcdef01234567'; config = 'demo'
+            buildLabel = 'b1'; startedUtc = '2026-11-01T09:12:44.1234567Z'; reaper = '7.82'; verdict = $Overall; launches = 2 * @($Runs).Count; skipReasons = @(); locks = @(); extensions = @()
+            plugins = @(); states = @(); sources = @(); manifest = $null; runs = @($Runs); error = $null; listing = $null }
+        if ($null -ne $Selection) { $made.selection = $Selection }
+        $made
+    }
+    $parse = { param($Doc) ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $Doc) }
+    $one1 = { param($OneRow, [string]$Overall = 'PASS', $Selection = $null) & $resultOf @((& $roundOf 1 @($OneRow))) $Selection $Overall } # a one-row, one-round result
+    $reduce = { param($Doc, [string[]]$Expect = @()) Get-HarnessSummaryEntries -Result (& $parse $Doc) -Expect $Expect }
+    $entryOf = { param($Digested, [string]$Scn) @($Digested.Entries | Where-Object { $_.Id -ceq $Scn })[0] }
+    $codeOf = { param([string]$Overall, [string[]]$Statuses = @(), [bool]$BaselineBad = $false) (Get-HarnessSummaryVerdict -Verdict $Overall -Statuses $Statuses -BaselineFailed $BaselineBad).ExitCode }
+    $none = [pscustomobject]@{ Header = '0 in the result, not compared with a baseline'; Lines = @() }
+    $report = { # the whole report of a result without screenshots, as report.ps1 composes it
+        param($Doc, [string[]]$Expect = @(), [int]$Max = 40, $Shots = $none, $Update = $null)
+        $parsed = & $parse $Doc
+        $digest = Get-HarnessSummaryEntries -Result $parsed -Expect $Expect
+        $all = @($digest.Entries | ForEach-Object { $_.Status }) + @($digest.RoundProblems | ForEach-Object { $_.Status })
+        $ver = Get-HarnessSummaryVerdict -Verdict ([string]$parsed['verdict']) -Statuses $all -BaselineFailed ($null -ne $Update -and -not $Update.Ok)
+        Format-HarnessSummary -Result $parsed -Reduced $digest -Verdict $ver -Shots $Shots -Update $Update -ResultName 'r.json' -MaxLines $Max
+    }
+    # --- reduction: one entry per id over the rounds
+    $rounds3 = & $resultOf @(
+        (& $roundOf 1 @((& $rowOf 'a'), (& $rowOf 'b')))
+        (& $roundOf 2 @((& $rowOf 'a' 'FAIL' 'second round'), (& $rowOf 'b')))
+        (& $roundOf 3 @((& $rowOf 'a' 'INCOMPLETE' 'third round'), (& $rowOf 'b')))) (& $selOf @('a', 'b') 3) 'FAIL'
+    $digest = & $reduce $rounds3
+    & $add 'report: an id is the worst status of its rounds, its problem is that of the first row with that status, and the line names the rounds that were not PASS' $false (
+        (& $entryOf $digest 'a').Line -ceq '- a FAIL (runs 2, 3 of 3): second round' -and (& $entryOf $digest 'a').Status -ceq 'FAIL' -and (& $entryOf $digest 'b').Status -ceq 'PASS' -and $null -eq (& $entryOf $digest 'b').Line)
+    $late = & $resultOf @((& $roundOf 1 @((& $rowOf 'a'))), (& $roundOf 2 @((& $rowOf 'a' 'FAIL' 'only the second')))) (& $selOf @('a') 2) 'FAIL'
+    & $add 'report: one round that was not PASS of several says (run 2 of 2)' $false ((& $entryOf (& $reduce $late) 'a').Line -ceq '- a FAIL (run 2 of 2): only the second')
+    & $add 'report: with one round the line has no rounds note' $false ((& $entryOf (& $reduce (& $one1 (& $rowOf 'a' 'FAIL' 'broke') 'FAIL')) 'a').Line -ceq '- a FAIL: broke')
+    $states = [ordered]@{ states = @([ordered]@{ name = 'armed'; problems = @('p1', 'p2') }, [ordered]@{ name = 'idle'; problems = @('p3') }, [ordered]@{ name = 'quiet'; problems = @() }); problems = @('x1') }
+    & $add 'report: the problem text is the states'' problems with the state name, then the row''s own problems; the detail only when neither gave any' $false (
+        (& $entryOf (& $reduce (& $one1 (& $rowOf 'a' 'FAIL' 'the detail' $states) 'FAIL')) 'a').Line -ceq '- a FAIL: armed: p1; armed: p2; idle: p3; x1' -and
+        (& $entryOf (& $reduce (& $one1 (& $rowOf 'a' 'FAIL' 'the detail' ([ordered]@{ states = @() })) 'FAIL')) 'a').Line -ceq '- a FAIL: the detail' -and
+        (& $entryOf (& $reduce (& $one1 (& $rowOf 'a' 'FAIL' 'the detail' ([ordered]@{ problems = @('only this') })) 'FAIL')) 'a').Line -ceq '- a FAIL: only this')
+    $dirty = "one`r`ntwo`tthree `e[1;31mfour`e[0m `e]0;title`a five`nsix"
+    & $add 'report: line breaks, tabs and escape sequences are gone from the text of a problem' $false ((& $entryOf (& $reduce (& $one1 (& $rowOf 'a' 'FAIL' $dirty) 'FAIL')) 'a').Line -ceq '- a FAIL: one two three four  five six')
+    $cutOf = { param([int]$Length) @(& $report (& $one1 (& $rowOf 'a' 'FAIL' ('x' * $Length)) 'FAIL'))[-1] }
+    & $add 'report: a line of 300 characters stays as it is, one of 301 is cut to 299 and an ellipsis' $false ((& $cutOf 290).Length -eq 300 -and (& $cutOf 290) -cnotlike "*$ellipsis" -and (& $cutOf 291).Length -eq 300 -and (& $cutOf 291) -ceq ((& $cutOf 291).Substring(0, 299) + $ellipsis) -and (& $cutOf 5000).Length -eq 300)
+    $pair = [string][char]0xD83D + [char]0xDE00
+    foreach ($pairAt in 299, 300) {
+        $pairPad = 'x' * ($pairAt - 1 - '- a FAIL: '.Length)
+        $pairLine = @(& $report (& $one1 (& $rowOf 'a' 'FAIL' ($pairPad + $pair + 'tail')) 'FAIL'))[-1]
+        & $add "report: a surrogate pair starting at character $pairAt is cut as a unit" $false (
+            $pairLine.Length -eq $pairAt -and [string]::Equals($pairLine, "- a FAIL: $pairPad$ellipsis", [StringComparison]::Ordinal))
+    }
+    $maskedRow = & $rowOf 'a' 'FAIL' "file C:\sample\clip.png`nnext line survived"
+    & $add 'report: masking a path on one line preserves the next line' $false (
+        (& $entryOf (& $reduce (& $one1 $maskedRow 'FAIL')) 'a').Line -ceq '- a FAIL: file <path> next line survived')
+    $strange = & $resultOf @((& $roundOf 1 @((& $rowOf 'a' 'SKIPPED'), (& $rowOf 'b' 'weird'), (& $rowOf 'c' ''), (& $rowOf 'd' 'PASS')))) (& $selOf @('a', 'b', 'c', 'd')) 'FAIL'
+    $digest = & $reduce $strange
+    & $add 'report: a status other than PASS, FAIL and INCOMPLETE (SKIPPED, unknown, empty) counts as INCOMPLETE' $false (@('a', 'b', 'c' | Where-Object { (& $entryOf $digest $_).Status -ceq 'INCOMPLETE' }).Count -eq 3 -and (& $entryOf $digest 'd').Status -ceq 'PASS')
+    $learn = & $resultOf @((& $roundOf 1 @((& $rowOf 'learn' 'INCOMPLETE' 'the learn launch failed' $null 'learn'), (& $rowOf 'a')))) (& $selOf @('a')) 'INCOMPLETE'
+    $digest = & $reduce $learn
+    & $add 'report: a learn row that is not PASS is listed and counted like a row; one that passed is not counted' $false (
+        (& $entryOf $digest 'learn').Line -ceq '- learn INCOMPLETE: the learn launch failed' -and @($digest.Entries | Where-Object { $_.Counted }).Count -eq 2 -and
+        @((& $report (& $one1 (& $rowOf 'learn' 'PASS' 'ok' $null 'learn') 'PASS' (& $selOf @())))[1] -cmatch '0 PASS, 0 FAIL, 0 INCOMPLETE').Count -eq 1)
+    $clash = & $resultOf @((& $roundOf 1 @((& $rowOf 'params' 'FAIL' 'the learn row' $null 'learn'), (& $rowOf 'params' 'PASS' 'a scenario with that id' $null 'render')))) (& $selOf @('params')) 'FAIL'
+    & $add 'report: a learn row and a scenario of the same id are two entries' $false (@((& $reduce $clash).Entries).Count -eq 2)
+    # --- missing rows
+    $partial = & $resultOf @((& $roundOf 1 @((& $rowOf 'a')))) (& $selOf @('a', 'b')) 'PASS'
+    $digest = & $reduce $partial
+    & $add 'report: an id of selection.scenarios with no row is INCOMPLETE, with the problem no result row (run 1)' $true ((& $entryOf $digest 'b').Line -ceq '- b INCOMPLETE: no result row (run 1)' -and (& $entryOf $digest 'a').Status -ceq 'PASS')
+    $digest = & $reduce $partial @('a', 'c', 'c')
+    & $add 'report: an id of -Expect with no row is INCOMPLETE too, once however often it is named' $true ((& $entryOf $digest 'c').Status -ceq 'INCOMPLETE' -and @($digest.Entries | Where-Object { $_.Id -ceq 'c' }).Count -eq 1 -and (& $entryOf $digest 'a').Status -ceq 'PASS')
+    $gap = & $resultOf @((& $roundOf 1 @((& $rowOf 'a'))), (& $roundOf 2 @((& $rowOf 'a')))) (& $selOf @('a') 3) 'PASS' # the third round was never written
+    $digest = & $reduce $gap
+    & $add 'report: a row is looked for in every round up to selection.repeat, each round alone' $true ((& $entryOf $digest 'a').Line -ceq '- a INCOMPLETE (run 3 of 3): no result row (run 3)' -and $digest.Rounds -eq 3)
+    $noSel = & $resultOf @((& $roundOf 1 @((& $rowOf 'a'))), (& $roundOf 2 @((& $rowOf 'a')))) $null 'PASS'
+    $digest = & $reduce $noSel @('a', 'z')
+    & $add 'report: a result without selection looks only for -Expect, in the rounds that are there' $true ((& $entryOf $digest 'z').Line -ceq '- z INCOMPLETE (runs 1, 2 of 2): no result row (run 1)' -and (& $entryOf $digest 'a').Status -ceq 'PASS' -and @($digest.Entries).Count -eq 2 -and (& $reduce $noSel).Entries.Count -eq 1)
+    $missingFirst = & $resultOf @(
+        (& $roundOf 1 @())
+        (& $roundOf 2 @((& $rowOf 'a' 'INCOMPLETE' 'present in round two')))
+        (& $roundOf 3 @())
+    ) (& $selOf @('a') 3)
+    & $add 'report: missing rounds are ordered with present rows before choosing the first worst problem' $true (
+        (& $entryOf (& $reduce $missingFirst) 'a').Line -ceq '- a INCOMPLETE (runs 1, 2, 3 of 3): no result row (run 1)')
+    $overCap = & $reduce (& $one1 (& $rowOf 'a') 'PASS' (& $selOf @('a') 1001))
+    & $add 'report: a nonempty selection with repeat 1001 expects at most 1000 rounds and reports the cap' $true (
+        $overCap.Rounds -eq 1000 -and $overCap.RoundProblems.Line -ceq '- rounds above 1000 were not checked' -and
+        (& $entryOf $overCap 'a').Line -clike '- a INCOMPLETE (runs 2, * 1000 of 1000): no result row (run 2)')
+    # --- round problems
+    $roundLine = { param([string]$ModuleWord, $Mutate = $null) $r = & $roundOf 1 @((& $rowOf 'a')) $ModuleWord; if ($Mutate) { & $Mutate $r }; (& $reduce (& $resultOf @($r) (& $selOf @('a')) 'PASS')).RoundProblems }
+    $mod = @(& $roundLine 'INCOMPLETE'); $modFail = @(& $roundLine 'FAIL')
+    & $add 'report: a round whose module check is INCOMPLETE or FAIL gets a line of its own with that status' $true (
+        $mod.Count -eq 1 -and $mod[0].Status -ceq 'INCOMPLETE' -and $mod[0].Line -clike '- round 1 INCOMPLETE: module check INCOMPLETE: every tested binary*' -and
+        $modFail.Count -eq 1 -and $modFail[0].Line -clike '- round 1 FAIL: module check FAIL: every tested binary*')
+    $failRow = & $resultOf @((& $roundOf 1 @((& $rowOf 'a' 'FAIL' 'broke')))) (& $selOf @('a')) 'FAIL'
+    & $add 'report: a FAIL row alone makes no round line, and a round that passed none' $false (@((& $reduce $failRow).RoundProblems).Count -eq 0 -and @(& $roundLine 'PASS').Count -eq 0)
+    $checks = @(
+        @{ L = 'a changed default resource directory'; M = { param($r) $r.defaultCfgDir.changed = @('changed:Data\x') }; S = 'FAIL'; W = '*the default resource directory changed: changed:Data\x*' }
+        @{ L = 'an unreadable default resource directory'; M = { param($r) $r.defaultCfgDir.unreadable = @('Data') }; S = 'INCOMPLETE'; W = '*could not be listed in full: Data*' }
+        @{ L = 'a process left behind'; M = { param($r) $r.reaperProcessesLeft = 2 }; S = 'FAIL'; W = '*2 REAPER process(es) of this round left*' }
+        @{ L = 'a process that could not be ended'; M = { param($r) $r.stillRunning = $true }; S = 'INCOMPLETE'; W = '*could not be ended*' }
+        @{ L = 'a stop with a reason'; M = { param($r) $r.stoppedBecause = 'the round stopped on an unexpected error' }; S = 'INCOMPLETE'; W = '*no further round: the round stopped on an unexpected error*' }
+        @{ L = 'a round without its checks in the result'; M = { param($r) $r.Remove('defaultCfgDir') }; S = 'INCOMPLETE'; W = '*missing or unreadable in the result*' }
+        @{ L = 'a round with a damaged process count'; M = { param($r) $r.reaperProcessesLeft = 'none' }; S = 'INCOMPLETE'; W = '*missing or unreadable in the result*' }
+    )
+    foreach ($check in $checks) {
+        $got = @(& $roundLine 'PASS' $check.M)
+        & $add "report: $($check.L) makes a round line $($check.S)" $true ($got.Count -eq 1 -and $got[0].Status -ceq $check.S -and $got[0].Line -clike "- round 1 $($check.S): *" -and $got[0].Line -clike $check.W)
+    }
+    foreach ($badCheck in @(
+        @{ Field = 'reaperProcessesLeft'; Value = -1 }, @{ Field = 'reaperProcessesLeft'; Value = '0' },
+        @{ Field = 'reaperProcessesLeft'; Value = 0.25 }, @{ Field = 'stoppedBecause'; Value = $false }
+    )) {
+        $roundBad = @(& $roundLine 'PASS' { param($r) $r[$badCheck.Field] = $badCheck.Value })
+        & $add "report: malformed $($badCheck.Field) ($($badCheck.Value)) makes the round INCOMPLETE" $true (
+            $roundBad.Count -eq 1 -and $roundBad[0].Status -ceq 'INCOMPLETE' -and $roundBad[0].Line -clike '*missing or unreadable*')
+    }
+    $heldRound = @(& $roundLine 'PASS' { param($r) $r.reaperProcessesLeft = 1; $r.stillRunning = $true })
+    $extraRound = @(& $roundLine 'PASS' { param($r) $r.reaperProcessesLeft = 2; $r.stillRunning = $true })
+    & $add 'report: the still-running PID alone is INCOMPLETE and an additional process makes the round FAIL' $true (
+        $heldRound.Count -eq 1 -and $heldRound[0].Status -ceq 'INCOMPLETE' -and $extraRound.Count -eq 1 -and $extraRound[0].Status -ceq 'FAIL')
+    $wrongStill = @(& $roundLine 'PASS' { param($r) $r.stillRunning = 'false' })
+    & $add 'report: a non-boolean stillRunning makes the round INCOMPLETE with the unreadable checks reason' $true (
+        $wrongStill.Count -eq 1 -and $wrongStill[0].Status -ceq 'INCOMPLETE' -and
+        $wrongStill[0].Line -ceq '- round 1 INCOMPLETE: the checks of this round are missing or unreadable in the result')
+    # --- the header
+    $mix = & $resultOf @(
+        (& $roundOf 1 @((& $rowOf 'a'), (& $rowOf 'b'), (& $rowOf 'c')))
+        (& $roundOf 2 @((& $rowOf 'a'), (& $rowOf 'b' 'FAIL' 'broke'), (& $rowOf 'c')))) (& $selOf @('a', 'b', 'c', 'd') 2) 'FAIL'
+    $lines = @(& $report $mix)
+    & $add 'report: the header names the verdict, the configuration, the build and counts the ids, not the rows, missing ones included' $false (
+        $lines[0] -ceq "# reaper-harness FAIL $dot demo $dot build b1" -and $lines[1] -ceq "- scenarios: 2 PASS, 1 FAIL, 1 INCOMPLETE $dot 2 rounds $dot 20 s $dot REAPER started 4 times" -and
+        $lines[2] -ceq "- tool 0.2.1 0123456789ab $dot started 2026-11-01T09:12:44.1234567Z $dot r.json" -and $lines[3] -clike '- screenshots: *')
+    $sel = [ordered]@{ only = '^ui-'; tags = @('ui', 'smoke'); rerun = 'failed'; noNegative = $false; repeat = 1; scenarios = @('a') }
+    $pickedBy = { param($Selection) @((& $report (& $one1 (& $rowOf 'a') 'PASS' $Selection)) -clike '- picked: *') }
+    $picked = @(& $pickedBy $sel)
+    $pickedTags = @(& $pickedBy ([ordered]@{ only = $null; tags = @('x'); rerun = $null; repeat = 1; scenarios = @('a') }))
+    & $add 'report: the picked line names -Only, -Tags and the rerun, joined, and only the parts that apply' $false (
+        $picked.Count -eq 1 -and $picked[0] -ceq "- picked: -Only ^ui- $dot -Tags ui,smoke $dot rerun of the scenarios that failed last time" -and
+        $pickedTags.Count -eq 1 -and $pickedTags[0] -ceq '- picked: -Tags x' -and @(& $pickedBy (& $selOf @('a'))).Count -eq 0 -and @(& $pickedBy $null).Count -eq 0)
+    $unknownCommit = & $one1 (& $rowOf 'a'); $unknownCommit.toolCommit = $null
+    & $add 'report: a result without a commit says unknown commit' $false ((@(& $report $unknownCommit))[2] -clike "- tool 0.2.1 unknown commit $dot started *")
+    $skipped = & $resultOf @() (& $selOf @('a', 'b')) 'SKIPPED'; $skipped.skipReasons = @('a REAPER is running', 'a skip marker is there')
+    $lines = @(& $report $skipped)
+    & $add 'report: a SKIPPED result says so in the header, with its reasons' $false ($lines[0] -clike '# reaper-harness SKIPPED *' -and $lines -ccontains '- skipped: a REAPER is running; a skip marker is there')
+    $broke = & $one1 (& $rowOf 'a') 'INCOMPLETE'; $broke.error = 'the run stopped: disk full'
+    & $add 'report: a run that stopped on an error says so in the header' $false (@(& $report $broke) -ccontains '- stopped on an unexpected error: the run stopped: disk full')
+    $longHeader = & $one1 (& $rowOf 'a')
+    $longHeader.config = 'c' * 500; $longHeader.toolVersion = 'v' * 500
+    $longReport = @(& $report $longHeader @() 40 @{ Header = 'h' * 500; Lines = @('s' * 500) })
+    & $add 'report: the title, tool line, screenshots header and screenshot line are all capped at 300 characters' $false (
+        @($longReport | Where-Object { $_.Length -eq 300 -and $_.EndsWith($ellipsis) }).Count -eq 4 -and
+        @($longReport | Where-Object Length -gt 300).Count -eq 0)
+    # --- the line budget
+    $many = & $resultOf @((& $roundOf 1 @(1..12 | ForEach-Object { & $rowOf ('f{0:d2}' -f $_) 'FAIL' "problem $_" })))  (& $selOf @(1..12 | ForEach-Object { 'f{0:d2}' -f $_ })) 'FAIL'
+    $twelve = [pscustomobject]@{ Header = '12 compared with baseline g1, 12 changed over 5% (tolerance 24)'; Lines = @(1..12 | ForEach-Object { "- ``s/shot-$_.png`` $dot 50.00%" }) }
+    $full = @(& $report $many @() 1000 $twelve)
+    & $add "report: with room for everything the output has every line and no more ($($full.Count))" $false ($full.Count -eq 32 -and $full -ccontains '' -and @($full -clike '*more*').Count -eq 0)
+    $capped = @(foreach ($cap in 33, 32, 31, 20, 10) { , @(& $report $many @() $cap $twelve) })
+    & $add 'report: -MaxLines is a hard cap, hit exactly when the output is longer and not reached when it is not' $false (
+        $capped[0].Count -eq 32 -and $capped[1].Count -eq 32 -and $capped[2].Count -eq 31 -and $capped[3].Count -eq 20 -and $capped[4].Count -eq 10 -and @($capped[1] -clike '*more*').Count -eq 0 -and @($capped[2] -clike '*(1 more*').Count -eq 1)
+    & $add 'report: a cut section says how many lines are not shown, each in its own words, and the shared lines go round by round' $false (
+        $capped[3] -ccontains '## Not passed (12) (6 more in the result file)' -and $capped[3] -ccontains '## Screenshots to look at (12) (6 more not shown)' -and
+        @($capped[3] -clike '- f*').Count -eq 6 -and @($capped[3] -clike '- ``s/*').Count -eq 6 -and $capped[3][0] -clike '# reaper-harness FAIL*')
+    $few = & $resultOf @((& $roundOf 1 @((& $rowOf 'f1' 'FAIL' 'one'), (& $rowOf 'f2' 'FAIL' 'two')))) (& $selOf @('f1', 'f2')) 'FAIL'
+    $forty = [pscustomobject]@{ Header = '40 compared'; Lines = @(1..40 | ForEach-Object { "- ``s/shot-$_.png``" }) }
+    $shared = @(& $report $few @() 20 $forty)
+    & $add 'report: a short section gives back what it does not use: the other one gets the lines left over' $false (
+        $shared.Count -eq 20 -and $shared -ccontains '## Not passed (2)' -and $shared -ccontains '## Screenshots to look at (40) (30 more not shown)' -and @($shared -clike '- ``s/*').Count -eq 10)
+    $crowded = & $parse $many
+    $crowded['verdict'] = 'SKIPPED'; $crowded['skipReasons'] = @('a REAPER is running'); $crowded['error'] = 'it broke'; $crowded['selection']['only'] = 'f'
+    $crowdedFirst = @(Format-HarnessSummary -Result $crowded -Reduced (Get-HarnessSummaryEntries -Result $crowded) -Verdict ([pscustomobject]@{ Verdict = 'FAIL'; ExitCode = 1 }) -Shots $twelve -Update ([pscustomobject]@{ Ok = $false; Generation = $null; Reason = 'no room' }) -ResultName 'r.json' -MaxLines 10)
+    $thin = @(& $report $many @() 10 $twelve)
+    & $add 'report: the header counts first: when it leaves room for one heading only, the first section has it and the other is left out' $false (
+        $crowdedFirst.Count -eq 10 -and $crowdedFirst -ccontains '- baseline update FAILED: no room' -and @($crowdedFirst -clike '## *').Count -eq 1 -and $crowdedFirst[-1] -ceq '## Not passed (12) (12 more in the result file)' -and
+        $thin.Count -eq 10 -and @($thin -clike '## *').Count -eq 2)
+    # --- exit codes
+    $table = @(
+        @('PASS', @(), $false, 0), @('FAIL', @(), $false, 1), @('INCOMPLETE', @(), $false, 2), @('SKIPPED', @(), $false, 3), @('weird', @(), $false, 2), @('', @(), $false, 2),
+        @('PASS', @('PASS', 'PASS'), $false, 0), @('PASS', @('PASS', 'FAIL'), $false, 1), @('PASS', @('INCOMPLETE'), $false, 2), @('PASS', @('unknown'), $false, 2), @('PASS', @('SKIPPED'), $false, 2),
+        @('FAIL', @('INCOMPLETE'), $false, 1), @('INCOMPLETE', @('FAIL'), $false, 1), @('INCOMPLETE', @('PASS'), $false, 2), @('SKIPPED', @('INCOMPLETE'), $false, 3), @('SKIPPED', @('FAIL'), $false, 1),
+        @('PASS', @('PASS'), $true, 2), @('FAIL', @('FAIL'), $true, 1), @('INCOMPLETE', @(), $true, 2)
+    )
+    $wrong = @($table | Where-Object { (& $codeOf $_[0] $_[1] $_[2]) -ne $_[3] } | ForEach-Object { "$($_[0])/$($_[1] -join '+')/$($_[2])" })
+    & $add "report: exit codes for result verdicts, row statuses and baseline failures, including SKIPPED unless a row failed ($($wrong -join ', '))" $true ($wrong.Count -eq 0)
+    & $add 'report: a skipped run stays SKIPPED in the header, unless something failed' $false (
+        (Get-HarnessSummaryVerdict -Verdict 'SKIPPED' -Statuses @('INCOMPLETE')).Verdict -ceq 'SKIPPED' -and (Get-HarnessSummaryVerdict -Verdict 'SKIPPED' -Statuses @('FAIL')).Verdict -ceq 'FAIL' -and (Get-HarnessSummaryVerdict -Verdict 'PASS' -Statuses @('INCOMPLETE')).Verdict -ceq 'INCOMPLETE')
+    # --- no path in the report
+    $leaky = & $resultOf @((& $roundOf 1 @((& $rowOf 'a' 'FAIL' 'could not open C:\clips\a.wav for reading'), (& $rowOf 'b' 'INCOMPLETE' 'see D:/render/x.png'),
+                (& $rowOf 'c' 'INCOMPLETE' 'detail' ([ordered]@{ problems = @('\\server\share\a.wav missing') })))))  (& $selOf @('a', 'b', 'c')) 'FAIL'
+    $leaky.config = 'E:\cfg\demo'; $leaky.buildLabel = 'F:\build'; $leaky.skipReasons = @('G:\marker exists'); $leaky.error = 'H:\temp\x failed'; $leaky.selection.only = 'I:\only'; $leaky.runs[0].stoppedBecause = 'J:\stop'; $leaky.runs[0].moduleCheck.status = 'FAIL'; $leaky.runs[0].moduleCheck.detail = 'loaded from K:\other\x.vst3'; $leaky.verdict = 'SKIPPED'
+    $text = (@(& $report $leaky) -join "`n")
+    & $add 'report: no drive or UNC path is anywhere in the report, whatever the result holds' $true ($text -cnotmatch '[A-Za-z]:[\\/]|\\\\' -and $text -cmatch '<path>' -and $text -clike '*see <path>*')
+
+    # --- the PNG decoder
+    $images = Join-Path $work 'images'
+    $null = New-Item -ItemType Directory -Force -Path $images
+    $saveAs = { param([string]$Stem, [byte[]]$Octets) $to = Join-Path $images $Stem; $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to); [IO.File]::WriteAllBytes($to, $Octets); $to }
+    $decodes = { param([string]$Stem, [byte[]]$Octets, [int]$ColorType, [byte[]]$Pixels, [int]$Width, [int]$Height) $img = Read-HarnessSummaryImage (& $saveAs $Stem $Octets); $img.Width -eq $Width -and $img.Height -eq $Height -and [Convert]::ToHexString($img.Bgra) -ceq [Convert]::ToHexString((ConvertTo-AcceptanceBgra $Pixels $ColorType)) }
+    $px3 = Get-AcceptancePixels (4 * 6 * 3) 1; $px4 = Get-AcceptancePixels (4 * 6 * 4) 2
+    foreach ($f in 0..4) {
+        $name = @('None', 'Sub', 'Up', 'Average', 'Paeth')[$f]
+        & $add "png: filter type $f ($name) decodes to the exact pixels, RGB and RGBA" $false ((& $decodes "f$f-rgb.png" (New-AcceptancePng 4 6 $px3 2 @($f)) 2 $px3 4 6) -and (& $decodes "f$f-rgba.png" (New-AcceptancePng 4 6 $px4 6 @($f)) 6 $px4 4 6))
+    }
+    & $add 'png: every filter type in one image, row after row, decodes to the exact pixels (RGB and RGBA); an RGB image gets alpha 255' $false (
+        (& $decodes 'mixed-rgb.png' (New-AcceptancePng 4 6 $px3 2 @(4, 3, 2, 1, 0, 4)) 2 $px3 4 6) -and (& $decodes 'mixed-rgba.png' (New-AcceptancePng 4 6 $px4 6 @(1, 4, 3, 0, 2, 1)) 6 $px4 4 6) -and
+        (Read-HarnessSummaryImage (Join-Path $images 'mixed-rgb.png')).Bgra[3] -eq 255)
+    Initialize-HarnessCapture
+    $bgrx = Get-AcceptancePixels (7 * 5 * 4) 3
+    $made = [HarnessCapture].GetMethod('Png', [Reflection.BindingFlags]'NonPublic,Static').Invoke($null, @([byte[]]$bgrx, 7, 5))
+    $expected = [byte[]]::new(7 * 5 * 4); for ($i = 0; $i -lt 35; $i++) { $expected[4 * $i] = $bgrx[4 * $i]; $expected[4 * $i + 1] = $bgrx[4 * $i + 1]; $expected[4 * $i + 2] = $bgrx[4 * $i + 2]; $expected[4 * $i + 3] = 255 }
+    $fromHarness = Read-HarnessSummaryImage (& $saveAs 'harness.png' $made)
+    & $add 'png: an image the harness itself wrote (HarnessCapture) decodes to the exact pixels' $false ($fromHarness.Width -eq 7 -and $fromHarness.Height -eq 5 -and [Convert]::ToHexString($fromHarness.Bgra) -ceq [Convert]::ToHexString($expected))
+    $good3 = Get-AcceptancePixels (3 * 3 * 3) 4
+    $layoutPng = New-AcceptancePng 3 3 $good3
+    $pngStart = $layoutPng[0..7]; $pngHeader = $layoutPng[8..32]; $pngEnd = $layoutPng[($layoutPng.Length - 12)..($layoutPng.Length - 1)]
+    $packedIdat = [byte[]]$layoutPng[41..($layoutPng.Length - 17)]
+    $firstIdat = ConvertTo-AcceptanceChunk 'IDAT' $packedIdat[0..2]
+    $nextIdat = ConvertTo-AcceptanceChunk 'IDAT' $packedIdat[3..($packedIdat.Length - 1)]
+    $ancillary = ConvertTo-AcceptanceChunk 'tEXt' ([byte[]]@(97, 0, 98))
+    $critical = ConvertTo-AcceptanceChunk 'ABCD' ([byte[]]@())
+    $fdict = [byte[]]$packedIdat.Clone()
+    # 0x78 0x20 has a valid FCHECK and signals a preset dictionary.
+    $fdict[0] = 0x78; $fdict[1] = 0x20
+    $refuses = {
+        param([string]$Stem, [byte[]]$Octets, [string]$Like)
+        try { $null = Read-HarnessSummaryImage (& $saveAs "$Stem.png" $Octets); $false } catch { $_.Exception.Message -clike $Like }
+    }
+    $badImages = @(
+        @{ N = 'interlaced'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -Interlace 1); W = '*interlaced*' }
+        @{ N = 'palette'; B = (New-AcceptancePng 3 3 $good3 3 @(0)); W = '*colour type 3*' }
+        @{ N = 'grey'; B = (New-AcceptancePng 3 3 $good3 0 @(0)); W = '*colour type 0*' }
+        @{ N = '16-bit'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -Depth 16); W = '*bit depth 16*' }
+        @{ N = 'a bad CRC'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -BadCrc); W = '*wrong CRC*' }
+        @{ N = 'a truncated IDAT'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -CutIdat 6); W = '*image data*' }
+        @{ N = 'a missing zlib trailer with a valid chunk CRC'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -CutIdat 4); W = '*Adler-32 trailer*' }
+        @{ N = 'a zlib preset dictionary'; B = ($pngStart + $pngHeader + (ConvertTo-AcceptanceChunk 'IDAT' $fdict) + $pngEnd); W = '*invalid zlib header*' }
+        @{ N = 'an implausibly short IDAT for the declared size'; B = (New-AcceptancePng 1024 1024 -HeaderOnly); W = '*compressed data is too short for the declared size*' }
+        @{ N = 'nonconsecutive IDAT chunks'; B = ($pngStart + $pngHeader + $firstIdat + $ancillary + $nextIdat + $pngEnd); W = '*IDAT chunks are not consecutive*' }
+        @{ N = 'an unknown critical chunk'; B = ($pngStart + $pngHeader + $critical + $firstIdat + $nextIdat + $pngEnd); W = '*unknown critical chunk*' }
+        @{ N = 'IHDR after an ancillary chunk'; B = ($pngStart + $ancillary + $pngHeader + $firstIdat + $nextIdat + $pngEnd); W = '*first chunk is not IHDR*' }
+        @{ N = 'image data that is short'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -DropRows 1); W = '*image data is short*' }
+        @{ N = 'image data that is long'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -MoreData ([byte[]]@(1, 2, 3))); W = '*image data is long*' }
+        @{ N = 'too many pixels'; B = (New-AcceptancePng 10000 5001 -HeaderOnly); W = '*more than 50000000 pixels*' }
+        @{ N = 'a width of 0'; B = (New-AcceptancePng 0 3 -HeaderOnly); W = '*width or the height is 0*' }
+        @{ N = 'a height of 0'; B = (New-AcceptancePng 3 0 -HeaderOnly); W = '*width or the height is 0*' }
+        @{ N = 'no end'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -NoEnd); W = '*cut off*' }
+        @{ N = 'data after the end'; B = (New-AcceptancePng 3 3 $good3 2 @(0) -Trailing ([byte[]]@(0, 0))); W = '*after the IEND*' }
+        @{ N = 'not a PNG'; B = [byte[]]@(1..40); W = '*not a PNG*' }
+        @{ N = 'an empty file'; B = [byte[]]@(); W = '*not a PNG*' }
+    )
+    foreach ($culprit in $badImages) { & $add "png: $($culprit.N) is refused with its reason" $true (& $refuses ($culprit.N -replace '\W', '-') $culprit.B $culprit.W) }
+    & $add 'png: 50000000 pixels exactly are not too many (the check is on the header)' $true (-not (& $refuses 'edge' (New-AcceptancePng 10000 5000 -HeaderOnly) '*more than 50000000 pixels*'))
+    & $add 'png: consecutive IDAT chunks form one stream' $false (
+        & $decodes 'split.png' ($pngStart + $pngHeader + $firstIdat + $nextIdat + $pngEnd) 2 $good3 3 3)
+    $plteChunk = ConvertTo-AcceptanceChunk 'PLTE' ([byte[]]@(17, 23, 42))
+    $pltePng = $pngStart + $pngHeader + $plteChunk + $firstIdat + $nextIdat + $pngEnd
+    $rgbWithPalette = try { & $decodes 'rgb-with-plte.png' $pltePng 2 $good3 3 3 } catch { $false }
+    & $add 'png: an RGB image with a PLTE chunk decodes to the exact pixels' $false $rgbWithPalette
+    & $add 'png: a second IHDR is refused as a bad IHDR chunk' $true (
+        & $refuses 'duplicate-ihdr' ($pngStart + $pngHeader + $pngHeader + $firstIdat + $nextIdat + $pngEnd) '*bad IHDR chunk*')
+
+    $wrongCheck = [byte[]]$packedIdat.Clone()
+    $wrongCheck[1] = $wrongCheck[1] -bxor 1 # change FCHECK only, leaving FDICT clear
+    $wrongMethod = [byte[]]$packedIdat.Clone()
+    # 0x79 0x18 has valid FCHECK, no FDICT and an unsupported CM of 9.
+    $wrongMethod[0] = 0x79; $wrongMethod[1] = 0x18
+    foreach ($zlib in @(
+        @{ Name = 'bad-FCHECK'; Bytes = $wrongCheck }
+        @{ Name = 'bad-compression-method'; Bytes = $wrongMethod }
+        @{ Name = 'short-zlib'; Bytes = [byte[]]@(0x78, 0x01, 0x00, 0x00, 0x00) }
+    )) {
+        $zlibPng = $pngStart + $pngHeader + (ConvertTo-AcceptanceChunk 'IDAT' $zlib.Bytes) + $pngEnd
+        & $add "png: $($zlib.Name) is refused as an invalid zlib header" $true (
+            & $refuses $zlib.Name $zlibPng '*the image data has an invalid zlib header*')
+    }
+    # --- comparing two images
+    $flat = { param([int]$Wide, [int]$Tall, [byte[]]$Colour) $made = [byte[]]::new($Wide * $Tall * $Colour.Count); for ($i = 0; $i -lt $made.Length; $i++) { $made[$i] = $Colour[$i % $Colour.Count] }; , $made }
+    $bumped = { param([byte[]]$Pixels, [int]$PerPixel, [int[]]$Which, [int]$Channel, [int]$By) $copy = [byte[]]$Pixels.Clone(); foreach ($w in $Which) { $at = $w * $PerPixel + $Channel; $copy[$at] = [byte](($copy[$at] + $By) -band 255) }; , $copy }
+    $base10 = & $flat 10 10 @(100, 100, 100)
+    $imgBase = & $saveAs 'cmp/base.png' (New-AcceptancePng 10 10 $base10)
+    $compareTo = { param([string]$Stem, [byte[]]$Pixels, [int]$Tol = 24) Compare-HarnessSummaryImages -Current (& $saveAs "cmp/$Stem.png" (New-AcceptancePng 10 10 $Pixels)) -Reference $imgBase -Tolerance $Tol }
+    $same = Compare-HarnessSummaryImages -Current (& $saveAs 'cmp/copy.png' (New-AcceptancePng 10 10 $base10)) -Reference $imgBase
+    & $add 'compare: files with the same SHA-256 are 0 % with no note' $false ($same.Percent -eq 0.0 -and $null -eq $same.Note)
+    $at24 = & $compareTo 'at24' (& $bumped $base10 3 @(5) 0 24); $at25 = & $compareTo 'at25' (& $bumped $base10 3 @(5) 0 25)
+    & $add 'compare: a channel that differs by the tolerance is no change, by one more it is (default 24)' $false ($at24.Percent -eq 0.0 -and $at25.Percent -eq 1.0 -and (& $compareTo 'tol0' (& $bumped $base10 3 @(5) 0 1) 0).Percent -eq 1.0 -and (& $compareTo 'tol1' (& $bumped $base10 3 @(5) 0 1) 1).Percent -eq 0.0)
+    $down = & $compareTo 'down' (& $bumped $base10 3 @(5) 2 (-25 -band 255))
+    & $add 'compare: a difference downwards counts as much as one upwards, in any of the three colour channels' $false ($down.Percent -eq 1.0 -and (& $compareTo 'green' (& $bumped $base10 3 @(1) 1 30)).Percent -eq 1.0 -and (& $compareTo 'blue' (& $bumped $base10 3 @(1) 2 30)).Percent -eq 1.0)
+    $seven = & $compareTo 'seven' (& $bumped $base10 3 @(0, 1, 2, 3, 4, 5, 6) 0 60)
+    & $add 'compare: the percent is the share of pixels that changed, a pixel counted once however many channels differ' $false ($seven.Percent -eq 7.0 -and (& $compareTo 'many' (& $bumped (& $bumped (& $bumped $base10 3 @(3) 0 60) 3 @(3) 1 60) 3 @(3) 2 60)).Percent -eq 1.0)
+    $rgbaBase = & $flat 10 10 @(100, 100, 100, 200)
+    $rgbaRef = & $saveAs 'cmp/rgba-base.png' (New-AcceptancePng 10 10 $rgbaBase 6)
+    $alphaOf = { param([string]$Stem, [int]$By) (Compare-HarnessSummaryImages -Current (& $saveAs "cmp/$Stem.png" (New-AcceptancePng 10 10 (& $bumped $rgbaBase 4 @(7) 3 $By) 6)) -Reference $rgbaRef).Percent }
+    & $add 'compare: the alpha channel counts, with the same tolerance' $false ((& $alphaOf 'alpha24' 24) -eq 0.0 -and (& $alphaOf 'alpha25' 25) -eq 1.0)
+    $wider = Compare-HarnessSummaryImages -Current (& $saveAs 'cmp/wide.png' (New-AcceptancePng 12 10 (& $flat 12 10 @(100, 100, 100)))) -Reference $imgBase
+    & $add 'compare: images of another size are 100 % with a note that says both sizes, the current one first' $false ($wider.Percent -eq 100.0 -and $wider.Note -ceq 'size 12x10 was 10x10')
+    $noBase = Compare-HarnessSummaryImages -Current $imgBase -Reference (Join-Path $images 'cmp/none.png')
+    & $add 'compare: no baseline image is 100 % with a note' $true ($noBase.Percent -eq 100.0 -and $noBase.Note -ceq 'no baseline image')
+    $broken = Compare-HarnessSummaryImages -Current (& $saveAs 'cmp/junk.png' ([byte[]]@(1..40))) -Reference $imgBase
+    $brokenRef = Compare-HarnessSummaryImages -Current $imgBase -Reference (& $saveAs 'cmp/junk2.png' (New-AcceptancePng 10 10 $base10 2 @(0) -BadCrc))
+    $invalidA = & $saveAs 'cmp/invalid-a.png' ([byte[]]@(1, 2, 3))
+    $invalidB = & $saveAs 'cmp/invalid-b.png' ([byte[]]@(1, 2, 3))
+    $equalInvalid = Compare-HarnessSummaryImages -Current $invalidA -Reference $invalidB
+    & $add 'screenshots: identical files are unchanged even when decoding would fail' $false ($equalInvalid.Percent -eq 0 -and $null -eq $equalInvalid.Note)
+    & $add 'compare: an image that cannot be decoded, in either place, has no percent and says why' $true ($null -eq $broken.Percent -and $broken.Note -clike 'could not be compared: *not a PNG*' -and $null -eq $brokenRef.Percent -and $brokenRef.Note -clike 'could not be compared: *wrong CRC*')
+
+    # --- the screenshots of a result, against the baseline and between rounds
+    $shotsDir = Join-Path $work 'shots'
+    $shotResult = { # Specs: Id, Name and one PNG per round ($null: no shot in that round); the files are written under Dir as the harness keeps them
+        param([string]$ShotHome, $Specs, [int]$Rounds = 1)
+        $allRounds = for ($k = 1; $k -le $Rounds; $k++) {
+            $built = foreach ($spec in $Specs) {
+                $facts = $null
+                if ($null -ne $spec.Images[$k - 1]) {
+                    $rel = "renders/20261101-091244/run$k/$($spec.Id).shots/$($spec.Name)"
+                    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $ShotHome $rel))
+                    [IO.File]::WriteAllBytes((Join-Path $ShotHome $rel), [byte[]]$spec.Images[$k - 1])
+                    $sha = (Get-FileHash -LiteralPath (Join-Path $ShotHome $rel) -Algorithm SHA256).Hash.ToLowerInvariant()
+                    $facts = [ordered]@{ states = @([ordered]@{ name = 'armed'; status = 'PASS'; problems = @(); shots = @([ordered]@{ at = 0; name = $spec.Name; taken = $true; problem = $null; path = $rel; bytes = 1; sha256 = $sha; width = 10; height = 10 }) }) }
+                }
+                & $rowOf $spec.Id 'PASS' 'fine' $facts 'transport'
+            }
+            & $roundOf $k @($built)
+        }
+        & $parse (& $resultOf $allRounds (& $selOf @($Specs | ForEach-Object { $_.Id }) $Rounds))
+    }
+    $baseRoot = Join-Path $work 'baseline-a'
+    $makeBase = { param([string]$BlRoot, [string]$GenName, $Files) foreach ($rel in @($Files.get_Keys())) { $null = & $saveAs "../baseline-x/$rel" $Files[$rel]; Copy-Item -LiteralPath (Join-Path $images "../baseline-x/$rel") -Destination (New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path (Join-Path $BlRoot $GenName) $rel))).FullName -Force }; [IO.File]::WriteAllText((Join-Path $BlRoot 'current.txt'), "$GenName`n"); Resolve-HarnessSummaryBaseline $BlRoot }
+    $png = { param([byte[]]$Pixels) , (New-AcceptancePng 10 10 $Pixels) }
+    $shotLines = { param($Result, $ShotHome, $Baseline = $null, [double]$Threshold = 5) Get-HarnessSummaryShots -Result $Result -ResultDir $ShotHome -Baseline $Baseline -Threshold $Threshold }
+    $dirA = Join-Path $shotsDir 'a'
+    $one = & $shotResult $dirA @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, (& $png $base10)) })
+    $bl = & $makeBase $baseRoot 'g1' @{ 'scn-a/armed-0.png' = (& $png $base10) }
+    $got = & $shotLines $one $dirA $bl
+    & $add 'screenshots: an image equal to the baseline is compared and not listed; the header counts it' $false ($got.Lines.Count -eq 0 -and $got.Header -ceq '1 compared with baseline g1, 0 changed over 5% (tolerance 24)')
+    $px5 = & $png (& $bumped $base10 3 @(0, 1, 2, 3, 4) 0 50); $px6 = & $png (& $bumped $base10 3 @(0, 1, 2, 3, 4, 5) 0 50)
+    $at5 = & $shotLines (& $shotResult $dirA @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $px5) })) $dirA $bl
+    $at6 = & $shotLines (& $shotResult $dirA @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $px6) })) $dirA $bl
+    & $add 'screenshots: the threshold is strictly greater: 5 % is not listed at 5, 6 % is, and the line has the key, percent, current path and baseline' $false (
+        $at5.Lines.Count -eq 0 -and $at6.Lines.Count -eq 1 -and $at6.Lines[0] -ceq "- ``scn-a/armed-0.png`` $dot 6.00% $dot now renders/20261101-091244/run1/scn-a.shots/armed-0.png $dot baseline g1/scn-a/armed-0.png" -and
+        (& $shotLines (& $shotResult $dirA @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $px5) })) $dirA $bl 4.99).Lines.Count -eq 1)
+    & $add 'screenshots: the changed count excludes the exact threshold and includes the next percent' $false (
+        $at5.Header -ceq '1 compared with baseline g1, 0 changed over 5% (tolerance 24)' -and
+        $at6.Header -ceq '1 compared with baseline g1, 1 changed over 5% (tolerance 24)')
+    $newKey = & $shotLines (& $shotResult $dirA @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, (& $png $base10)) }, @{ Id = 'scn-n'; Name = 'fresh.png'; Images = @(, (& $png $base10)) })) $dirA $bl
+    & $add 'screenshots: a missing baseline image is listed at 100 % and counted as uncompared' $true (
+        $newKey.Lines.Count -eq 1 -and $newKey.Lines[0] -clike "- ````scn-n/fresh.png```` $dot 100.00% no baseline image $dot now *" -and
+        $newKey.Header -ceq '1 compared with baseline g1, 0 changed over 5% (tolerance 24), 1 could not be compared')
+    $sizeBase = & $makeBase (Join-Path $work 'baseline-b') 'g1' @{ 'scn-a/armed-0.png' = (New-AcceptancePng 12 10 (& $flat 12 10 @(100, 100, 100))) }
+    $sized = & $shotLines $one $dirA $sizeBase
+    & $add 'screenshots: another size than the baseline is listed at 100 % with both sizes' $true ($sized.Lines.Count -eq 1 -and $sized.Lines[0] -clike "*100.00% size 10x10 was 12x10*")
+    $junkBase = & $makeBase (Join-Path $work 'baseline-c') 'g1' @{ 'scn-a/armed-0.png' = [byte[]]@(1..30) }
+    $undecoded = & $shotLines $one $dirA $junkBase
+    & $add 'screenshots: an undecodable image is listed with its reason and counts only as uncompared' $true (
+        $undecoded.Lines.Count -eq 1 -and $undecoded.Lines[0] -clike "- ````scn-a/armed-0.png```` $dot could not be compared: *not a PNG* $dot now *" -and
+        $undecoded.Lines[0] -cnotmatch '\d%' -and $undecoded.Header -ceq '0 compared with baseline g1, 0 changed over 5% (tolerance 24), 1 could not be compared')
+    $noBaseYet = & $shotLines $one $dirA ([pscustomobject]@{ Dir = $null; Generation = $null })
+    $notCompared = & $shotLines $one $dirA $null
+    & $add 'screenshots: with no baseline yet, or none asked for, nothing is compared and nothing listed; the header says which' $false ($noBaseYet.Lines.Count -eq 0 -and $noBaseYet.Header -ceq '1 in the result, no baseline yet' -and $notCompared.Lines.Count -eq 0 -and $notCompared.Header -ceq '1 in the result, not compared with a baseline')
+    # rounds
+    $dirR = Join-Path $shotsDir 'r'
+    $diffRounds = & $shotResult $dirR @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @((& $png $base10), (& $png (& $bumped $base10 3 (0..30) 0 80))) }) 2
+    $stable = & $shotResult (Join-Path $shotsDir 's') @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @((& $png $base10), (& $png $base10)) }) 2
+    $withBl = & $shotLines $diffRounds $dirR $bl
+    & $add 'screenshots: with several rounds each shows its percent, round 2 is also compared with round 1 and the key says rounds differ' $false (
+        $withBl.Lines.Count -eq 1 -and $withBl.Lines[0] -clike "- ````scn-a/armed-0.png```` $dot 0.00% (run 1), 31.00% (run 2) $dot rounds differ $dot now renders/20261101-091244/run2/scn-a.shots/armed-0.png $dot baseline g1/scn-a/armed-0.png")
+    $noBl = & $shotLines $diffRounds $dirR $null
+    & $add 'screenshots: rounds that differ are listed with no baseline at all, and rounds that do not are not' $false (
+        $noBl.Lines.Count -eq 1 -and $noBl.Lines[0] -ceq "- ``scn-a/armed-0.png`` $dot rounds differ $dot now renders/20261101-091244/run2/scn-a.shots/armed-0.png" -and (& $shotLines $stable (Join-Path $shotsDir 's') $null).Lines.Count -eq 0 -and (& $shotLines $stable (Join-Path $shotsDir 's') $bl).Lines.Count -eq 0)
+    $edgeRoundsHome = Join-Path $shotsDir 'round-threshold'
+    $edgeRounds = & $shotResult $edgeRoundsHome @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @((& $png $base10), $px5) }) 2
+    $roundsAt5 = & $shotLines $edgeRounds $edgeRoundsHome $null 5
+    $roundsOver = & $shotLines $edgeRounds $edgeRoundsHome $null 4.99
+    & $add 'screenshots: rounds at the exact threshold are quiet and rounds just above it differ' $false (
+        $roundsAt5.Lines.Count -eq 0 -and $roundsOver.Lines.Count -eq 1 -and $roundsOver.Lines[0] -clike '*rounds differ*')
+    $badRoundHome = Join-Path $shotsDir 'bad-round-image'
+    $badRoundShots = & $shotResult $badRoundHome @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @((& $png $base10), [byte[]]@(1, 2, 3)) }) 2
+    $badRoundPics = & $shotLines $badRoundShots $badRoundHome
+    & $add 'screenshots: with no baseline an undecodable later round counts as a key that could not be compared' $true (
+        $badRoundPics.Header -ceq '1 in the result, not compared with a baseline, 1 could not be compared' -and
+        $badRoundPics.Lines.Count -eq 1 -and $badRoundPics.Lines[0] -clike '*rounds could not be compared: not a PNG file*')
+    $left = & $bumped $base10 3 (0..3) 0 50; $rightPx = & $bumped $base10 3 (4..7) 0 50
+    $closeBl = & $makeBase (Join-Path $work 'baseline-d') 'g1' @{ 'scn-a/armed-0.png' = (& $png $base10) }
+    $within = & $shotResult (Join-Path $shotsDir 'w') @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @((& $png $left), (& $png $rightPx)) }) 2
+    $nearby = & $shotLines $within (Join-Path $shotsDir 'w') $closeBl
+    & $add 'screenshots: a key whose rounds differ is listed but counts as unchanged when both rounds are within threshold' $false (
+        $nearby.Lines.Count -eq 1 -and $nearby.Lines[0] -clike '*4.00% (run 1), 4.00% (run 2)*rounds differ*' -and
+        $nearby.Header -ceq '1 compared with baseline g1, 0 changed over 5% (tolerance 24)')
+    $lateHome = Join-Path $shotsDir 'late'
+    $lateShots = & $shotResult $lateHome @(
+        @{ Id = 'scn-a'; Name = 'first.png'; Images = @((& $png $base10), $null, $null) }
+        @{ Id = 'scn-b'; Name = 'late.png'; Images = @($null, $px5, (& $png $rightPx)) }
+    ) 3
+    $latePics = & $shotLines $lateShots $lateHome
+    $lateRoot = Join-Path $work 'late-base'
+    $lateUpdate = Update-HarnessSummaryBaseline $lateRoot (Resolve-HarnessSummaryBaseline $lateRoot) $latePics
+    & $add 'screenshots: an image first seen in run 2 is listed as not in run 1, never a round reference or an update image' $false (
+        $latePics.Lines.Count -eq 1 -and $latePics.Lines[0] -clike '*scn-b/late.png*not in run 1*' -and $latePics.Lines[0] -cnotlike '*rounds differ*' -and
+        $lateUpdate.Ok -and (Test-Path -LiteralPath (Join-Path $lateRoot "$($lateUpdate.Generation)/scn-a/first.png")) -and
+        -not (Test-Path -LiteralPath (Join-Path $lateRoot "$($lateUpdate.Generation)/scn-b/late.png")))
+    # the file of the result
+    $dirC = Join-Path $shotsDir 'c'
+    $lostFiles = & $shotResult $dirC @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, (& $png $base10)) }, @{ Id = 'scn-b'; Name = 'gone.png'; Images = @(, (& $png $base10)) }, @{ Id = 'scn-c'; Name = 'edited.png'; Images = @(, (& $png $base10)) })
+    Remove-Item -LiteralPath (Join-Path $dirC 'renders/20261101-091244/run1/scn-b.shots/gone.png')
+    [IO.File]::WriteAllBytes((Join-Path $dirC 'renders/20261101-091244/run1/scn-c.shots/edited.png'), $px6)
+    $checked = & $shotLines $lostFiles $dirC $bl
+    & $add 'screenshots: a file that is missing, or that is not the one the result recorded, is listed as that and not compared' $true (
+        $checked.Lines.Count -eq 2 -and $checked.Lines[0] -clike "- ````scn-b/gone.png```` $dot missing $dot now *" -and $checked.Lines[1] -clike "- ````scn-c/edited.png```` $dot changed since the run $dot now *" -and $checked.Lines[1] -cnotmatch '\d%')
+    $traversal = & $parse $one
+    $traversal.runs[0].scenarios[0].facts.states[0].shots[0].path = 'renders/x/run1/../../../outside.png'
+    $odd = & $shotLines $traversal $dirA $bl
+    & $add 'screenshots: a path in the result that is not renders/<stamp>/run<k>/<id>.shots/<file> is listed as unusable and never read' $true ($odd.Lines.Count -eq 1 -and $odd.Lines[0] -ceq "- ``scn-a/?`` $dot unusable path in the result" -and $null -eq $odd.Items['scn-a/?'][0].Full)
+    $changedExit = & $reduce (& $one1 (& $rowOf 'scn-a'))
+    & $add 'screenshots: changed screenshots never change the exit code' $false (
+        $at6.Lines.Count -eq 1 -and $sized.Lines.Count -eq 1 -and (& $codeOf 'PASS' @($changedExit.Entries | ForEach-Object { $_.Status })) -eq 0)
+
+    # --- the baseline root and its pointer
+    $rootOf = { param([string]$Stem) Join-Path $work "root-$Stem" }
+    $none1 = Resolve-HarnessSummaryBaseline (& $rootOf 'missing')
+    $null = New-Item -ItemType Directory -Force -Path (& $rootOf 'empty')
+    $none2 = Resolve-HarnessSummaryBaseline (& $rootOf 'empty')
+    & $add 'baseline: a root that is not there, or one with no current.txt, is no baseline yet: not an error' $false ($null -eq $none1.Generation -and $null -eq $none1.Dir -and $null -eq $none2.Generation -and -not (Test-Path -LiteralPath (& $rootOf 'missing')))
+    $pointer = { param([string]$Stem, $Content, [switch]$MakeGeneration) $r = & $rootOf $Stem; $null = New-Item -ItemType Directory -Force -Path $r; if ($MakeGeneration) { $null = New-Item -ItemType Directory -Force -Path (Join-Path $r 'g1') }; [IO.File]::WriteAllBytes((Join-Path $r 'current.txt'), [Text.UTF8Encoding]::new($false).GetBytes($Content)); $r }
+    $okRoot = Resolve-HarnessSummaryBaseline (& $pointer 'ok' "g1`r`n" -MakeGeneration)
+    $okPlain = Resolve-HarnessSummaryBaseline (& $pointer 'ok-plain' 'g1' -MakeGeneration)
+    & $add 'baseline: current.txt names the generation, with or without a line end' $false ($okRoot.Generation -ceq 'g1' -and $okRoot.Dir -ceq (Join-Path (& $rootOf 'ok') 'g1') -and $okPlain.Generation -ceq 'g1')
+    $badPointers = @('', "g1`ng2`n", '../g1', 'a/b', 'a\b', '.hidden', ' g1', 'g1 ', ('g' * 81), "g1`n`n", 'g:1')
+    $badNamed = @($badPointers | ForEach-Object { $i = [array]::IndexOf($badPointers, $_); if (-not (Test-Usage { Resolve-HarnessSummaryBaseline (& $pointer "bad-$i" $_ -MakeGeneration) } '*current.txt*')) { "[$_]" } })
+    & $add "baseline: a current.txt that is not one generation name is a usage error ($($badNamed -join ' '))" $true ($badNamed.Count -eq 0)
+    $longRoot = & $pointer 'long2' ('g' * 80); $null = New-Item -ItemType Directory -Force -Path (Join-Path $longRoot ('g' * 80))
+    & $add 'baseline: a pointer to a generation that is not a directory of the root is a usage error, one of 80 characters is fine' $true (
+        (Resolve-HarnessSummaryBaseline $longRoot).Generation.Length -eq 80 -and (Test-Usage { Resolve-HarnessSummaryBaseline (& $pointer 'nodir' 'g1') } '*not a plain directory*') -and
+        (Test-Usage { $r = & $pointer 'file' 'g1'; [IO.File]::WriteAllText((Join-Path $r 'g1'), 'x'); Resolve-HarnessSummaryBaseline $r } '*not a plain directory*'))
+    $target = Join-Path $work 'junction-target'; $null = New-Item -ItemType Directory -Force -Path $target
+    $viaJunction = & $pointer 'gen-junction' 'g1'
+    $null = New-Item -ItemType Junction -Path (Join-Path $viaJunction 'g1') -Target $target
+    try { & $add 'baseline: a generation that is a junction is a usage error' $true (Test-Usage { Resolve-HarnessSummaryBaseline $viaJunction } '*not a plain directory*') }
+    finally { [IO.Directory]::Delete((Join-Path $viaJunction 'g1')) }
+    $linkRoot = & $rootOf 'link'
+    $null = New-Item -ItemType Junction -Path $linkRoot -Target $target
+    try { & $add 'baseline: a root that is a junction is refused' $true (Test-Refused { Resolve-HarnessSummaryBaseline $linkRoot } '*-Baseline is a link or junction*') }
+    finally { [IO.Directory]::Delete($linkRoot) }
+    $asFile = & $rootOf 'plain-file'; [IO.File]::WriteAllText($asFile, 'x')
+    & $add 'baseline: a root that is a file is a usage error' $true (Test-Usage { Resolve-HarnessSummaryBaseline $asFile } '*is a file*')
+    $pointerDir = & $rootOf 'pointer-dir'; $null = New-Item -ItemType Directory -Force -Path (Join-Path $pointerDir 'current.txt')
+    & $add 'baseline: a current.txt that is a directory is a usage error' $true (Test-Usage { Resolve-HarnessSummaryBaseline $pointerDir } '*current.txt*')
+    # guards
+    $gitRoot = Join-Path $work 'in-git'; $null = New-Item -ItemType Directory -Force -Path (Join-Path $gitRoot '.git')
+    $gitFile = Join-Path $work 'in-worktree'; $null = New-Item -ItemType Directory -Force -Path $gitFile; [IO.File]::WriteAllText((Join-Path $gitFile '.git'), 'gitdir: elsewhere')
+    $viaLink = Join-Path $work 'via-link'; $null = New-Item -ItemType Junction -Path $viaLink -Target $gitRoot
+    try {
+        $gitWord = '*-Baseline is inside a git working tree*'
+        & $add 'baseline guard: a root below a directory that holds .git is refused, whether it exists or not' $true ((Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $gitRoot 'a/b/c') } $gitWord) -and (Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $gitRoot 'shots') } $gitWord))
+        & $add 'baseline guard: the root itself holding .git is refused, and so is a .git file (a worktree)' $true ((Test-Refused { Resolve-HarnessSummaryBaseline $gitRoot } $gitWord) -and (Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $gitFile 'x') } $gitWord))
+        & $add 'baseline guard: a root that reaches a git working tree through a link in its path is refused' $true (Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $viaLink 'baseline') } $gitWord)
+    } finally { [IO.Directory]::Delete($viaLink) }
+    $usedVolumes = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpperInvariant() })
+    $driveLetter = $script:SubstLetters | Where-Object { $_ -notin $usedVolumes } | Select-Object -First 1
+    $mappedDir = Join-Path $gitRoot 'below-git'; $null = [IO.Directory]::CreateDirectory($mappedDir)
+    $mapped = $false
+    if ($driveLetter) { & subst.exe "${driveLetter}:" $mappedDir 2>&1 | Out-Null; $mapped = $LASTEXITCODE -eq 0 }
+    if ($mapped) {
+        try {
+            & $add 'baseline guard: walks above a subst drive root for both an existing and an absent path' $true (
+                (Test-Refused { Resolve-HarnessSummaryBaseline "${driveLetter}:\" } $gitWord) -and
+                (Test-Refused { Resolve-HarnessSummaryBaseline "${driveLetter}:\not-yet\baseline" } $gitWord))
+        } finally {
+            & subst.exe "${driveLetter}:" /d 2>&1 | Out-Null
+            & $add 'baseline guard: removed the subst drive used by the case' $false ($LASTEXITCODE -eq 0)
+        }
+    } else { & $add '(no subst drive could be made: baseline alias cases did not run for real)' $false $true }
+    & $add 'baseline guard: an unreadable final path is refused even when the spelling looks safe' $true (
+        Invoke-WithModuleStub 'Resolve-HarnessSummaryBaseline' 'Get-SummaryFinalPath' { $null } {
+            Test-Refused { Resolve-HarnessSummaryBaseline (& $rootOf 'empty') } '*cannot be proven that the root is outside every git working tree*'
+        })
+    $probeParent = Join-Path $work 'unreadable-git-probe'
+    $null = [IO.Directory]::CreateDirectory($probeParent)
+    $unreadableGit = Join-Path $probeParent '.git'
+    $gitProbe = {
+        param($Path)
+        if ($Path -ceq $unreadableGit) { throw [UnauthorizedAccessException]::new('the .git attributes are unreadable') }
+        try { [IO.File]::GetAttributes($Path) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $null }
+    }.GetNewClosure()
+    & $add 'baseline guard: a failed .git probe in a parent refuses the root with the probe reason' $true (
+        Invoke-WithModuleStub 'Resolve-HarnessSummaryBaseline' 'Get-SummaryAttributes' $gitProbe {
+            Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $probeParent 'baseline') } '*a .git entry cannot be looked for above -Baseline*'
+        })
+    $defaultWord = '*-Baseline is the default REAPER resource directory, or below it, or points there: that directory is never touched*'
+    & $add 'baseline guard: the default REAPER resource directory, or anything below it, is refused as the root, naming -Baseline' $true ((Test-Refused { Resolve-HarnessSummaryBaseline $defaultDir } $defaultWord) -and (Test-Refused { Resolve-HarnessSummaryBaseline (Join-Path $defaultDir 'Data\shots') } $defaultWord))
+    & $add 'baseline guard: the option name is a parameter of the shared guard, and -ResultDir keeps its own words' $true (
+        (Test-Refused { Assert-HarnessResultDir $defaultDir } '*-ResultDir is the default REAPER resource directory, or below it, or points there: that directory is never touched') -and
+        (Test-Refused { Assert-HarnessResultDir $defaultDir -OptionName '-Out' } '*-Out is the default REAPER resource directory*never touched'))
+
+    # --- updating the baseline
+    $upResult = Join-Path $work 'update'
+    $imgNew = & $png (& $bumped $base10 3 (0..40) 0 90)
+    $mkUpdate = {
+        param([string]$Stem, [switch]$KeepBoth)
+        $dir = Join-Path $upResult $Stem
+        $res = & $shotResult $dir @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $imgNew) }, @{ Id = 'scn-b'; Name = 'old.png'; Images = @(, $null) })
+        $res.selection.scenarios = @('scn-a', 'scn-b')
+        $root = Join-Path $work "up-$Stem"
+        $prev = & $makeBase $root 'g0' @{ 'scn-a/armed-0.png' = (& $png $base10); 'scn-b/old.png' = (& $png $base10); 'scn-c/x.png' = $px6; 'scn-c/y.png' = $px5 }
+        [pscustomobject]@{ Dir = $dir; Result = $res; Root = $root; Prev = $prev }
+    }
+    $treeOf = { param([string]$BlRoot) @(Get-ChildItem -LiteralPath $BlRoot -Recurse -File | Where-Object Name -cne 'update.lock' | ForEach-Object { "$($_.FullName.Substring($BlRoot.Length + 1))=$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" } | Sort-Object) -join '|' }
+    $u = & $mkUpdate 'a'
+    $pics = Get-HarnessSummaryShots -Result $u.Result -ResultDir $u.Dir -Baseline $u.Prev
+    $digest = Get-HarnessSummaryEntries -Result $u.Result
+    $oldTree = & $treeOf (Join-Path $u.Root 'g0')
+    $done = Update-HarnessSummaryBaseline -Root $u.Root -Previous $u.Prev -Shots $pics -Picked $digest.Picked
+    $newDir = Join-Path $u.Root $done.Generation
+    & $add 'update: a new generation named by the time is made, current.txt names it and the old generation is untouched' $false (
+        $done.Ok -and $done.Generation -cmatch '^\d{8}-\d{6}-\d{3}$' -and [IO.File]::ReadAllText((Join-Path $u.Root 'current.txt')) -ceq "$($done.Generation)`n" -and (& $treeOf (Join-Path $u.Root 'g0')) -ceq $oldTree -and
+        (Get-FileHash -LiteralPath (Join-Path $newDir 'scn-a/armed-0.png')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $u.Dir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png')).Hash)
+    & $add 'update: the images of ids this run did not pick are carried over; a picked id keeps only this run''s images' $false (
+        (Test-Path -LiteralPath (Join-Path $newDir 'scn-c/x.png')) -and (Test-Path -LiteralPath (Join-Path $newDir 'scn-c/y.png')) -and -not (Test-Path -LiteralPath (Join-Path $newDir 'scn-b')) -and
+        (Get-FileHash -LiteralPath (Join-Path $newDir 'scn-c/x.png')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $u.Root 'g0/scn-c/x.png')).Hash)
+    & $add 'update: no temporary file is left in the root, and the next report reads the new generation' $false (
+        @(Get-ChildItem -LiteralPath $u.Root -Force | Where-Object Name -like '*.tmp').Count -eq 0 -and (Resolve-HarnessSummaryBaseline $u.Root).Generation -ceq $done.Generation)
+    $next = Get-HarnessSummaryShots -Result $u.Result -ResultDir $u.Dir -Baseline (Resolve-HarnessSummaryBaseline $u.Root)
+    & $add 'update: the run that made the baseline reads 0 changed against it' $false ($next.Lines.Count -eq 0 -and $next.Header -clike '1 compared with baseline *, 0 changed over 5%*')
+    $withoutSel = & $parse $u.Result; $withoutSel.Remove('selection')
+    & $add 'update: without selection the ids that have rows are the ones picked' $false ((@((Get-HarnessSummaryEntries -Result $withoutSel).Picked) -join ',') -ceq 'scn-a,scn-b' -and (@($digest.Picked) -join ',') -ceq 'scn-a,scn-b')
+    # a hash that does not match
+    $m = & $mkUpdate 'mismatch'
+    [IO.File]::WriteAllBytes((Join-Path $m.Dir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png'), $px6)
+    $mPics = Get-HarnessSummaryShots -Result $m.Result -ResultDir $m.Dir -Baseline $m.Prev
+    $mTree = & $treeOf $m.Root; $mPointer = [IO.File]::ReadAllText((Join-Path $m.Root 'current.txt'))
+    $failed = Update-HarnessSummaryBaseline -Root $m.Root -Previous $m.Prev -Shots $mPics -Picked @('scn-a', 'scn-b')
+    & $add 'update: an image that is not the one the result recorded fails the update, removes the new directory and leaves current.txt' $true (
+        -not $failed.Ok -and $failed.Reason -clike '*scn-a/armed-0.png does not match the hash the result recorded*' -and (& $treeOf $m.Root) -ceq $mTree -and [IO.File]::ReadAllText((Join-Path $m.Root 'current.txt')) -ceq $mPointer -and
+        @(Get-ChildItem -LiteralPath $m.Root -Directory).Count -eq 1)
+    & $add 'update: a failed update is exit code 2 (FAIL stays 1) and the header says baseline update FAILED' $true (
+        (& $codeOf 'PASS' @('PASS') $true) -eq 2 -and (& $codeOf 'FAIL' @('FAIL') $true) -eq 1 -and @(& $report (& $one1 (& $rowOf 'a')) @() 40 $none $failed) -clike '- baseline update FAILED: *does not match the hash*')
+    $snapshot = & $mkUpdate 'snapshot'
+    $snapshotFile = Join-Path $snapshot.Dir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png'
+    $snapshotPics = Get-HarnessSummaryShots -Result $snapshot.Result -ResultDir $snapshot.Dir -Baseline $snapshot.Prev
+    [IO.File]::WriteAllBytes($snapshotFile, $px6)
+    $shotSnapshot = Update-HarnessSummaryBaseline $snapshot.Root $snapshot.Prev $snapshotPics -Picked @('scn-a', 'scn-b')
+    & $add 'update: publication uses the verified shot bytes even if its source changes after comparison' $false (
+        $shotSnapshot.Ok -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $snapshot.Root "$($shotSnapshot.Generation)/scn-a/armed-0.png"))) -ceq [Convert]::ToHexString($imgNew))
+    $verifyRoot = Join-Path $work 'up-read-back'
+    $badWrite = Invoke-WithModuleStub 'Update-HarnessSummaryBaseline' 'Read-SummaryImageBytes' { @{ Hash = 'different' } } {
+        Update-HarnessSummaryBaseline $verifyRoot (Resolve-HarnessSummaryBaseline $verifyRoot) $snapshotPics
+    }
+    & $add 'update: a mismatched read-back hash fails verification before publication' $true (
+        -not $badWrite.Ok -and $badWrite.Reason -clike '*differs from the original*' -and -not (Test-Path -LiteralPath (Join-Path $verifyRoot 'current.txt')) -and
+        @(Get-ChildItem -LiteralPath $verifyRoot -Directory -Force).Count -eq 0)
+    $carrySnapshot = & $mkUpdate 'carry-snapshot'
+    $carryPics = Get-HarnessSummaryShots -Result $carrySnapshot.Result -ResultDir $carrySnapshot.Dir -Baseline $carrySnapshot.Prev
+    # Drop the shot after it was compared so the same key is now only a carry-over.
+    $carryPics.Items.Remove('scn-a/armed-0.png')
+    [IO.File]::WriteAllBytes((Join-Path $carrySnapshot.Prev.Dir 'scn-a/armed-0.png'), $px5)
+    $savedCarry = Update-HarnessSummaryBaseline $carrySnapshot.Root $carrySnapshot.Prev $carryPics -Picked @('scn-b')
+    & $add 'update: carry-over reuses baseline bytes already read for comparison' $false (
+        $savedCarry.Ok -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $carrySnapshot.Root "$($savedCarry.Generation)/scn-a/armed-0.png"))) -ceq [Convert]::ToHexString((& $png $base10)))
+    # nothing to take
+    $nothing = & $one1 (& $rowOf 'scn-a' 'PASS' 'fine' $null 'transport') 'PASS' (& $selOf @('scn-a'))
+    $nPics = Get-HarnessSummaryShots -Result $nothing -ResultDir (Join-Path $work 'nowhere') -Baseline $null
+    $nRoot = Join-Path $work 'up-nothing'
+    $fresh = Update-HarnessSummaryBaseline -Root $nRoot -Previous (Resolve-HarnessSummaryBaseline $nRoot) -Shots $nPics -Picked @('scn-a')
+    $noPublication = { param($BaselineRoot) -not (Test-Path -LiteralPath $BaselineRoot) -or @(Get-ChildItem -LiteralPath $BaselineRoot -Force | Where-Object Name -cne 'update.lock').Count -eq 0 }
+    & $add 'update: no image to take leaves no pointer, generation or temporary artifact' $true (
+        -not $fresh.Ok -and $fresh.Reason -clike '*no image to take*' -and (& $noPublication $nRoot))
+    $carryOnly = & $mkUpdate 'carry'
+    $cPics = Get-HarnessSummaryShots -Result (& $one1 (& $rowOf 'scn-a' 'PASS' 'fine' $null 'transport') 'PASS' (& $selOf @('scn-a'))) -ResultDir $carryOnly.Dir -Baseline $null
+    $carried = Update-HarnessSummaryBaseline -Root $carryOnly.Root -Previous $carryOnly.Prev -Shots $cPics -Picked @('scn-a')
+    & $add 'update: a run with no image still succeeds when there are images of other ids to carry over' $false ($carried.Ok -and (Test-Path -LiteralPath (Join-Path $carryOnly.Root "$($carried.Generation)/scn-c/x.png")) -and -not (Test-Path -LiteralPath (Join-Path $carryOnly.Root "$($carried.Generation)/scn-a")))
+    $created = Join-Path $work 'up-created/deeper'
+    $c = & $mkUpdate 'created'
+    $first = Update-HarnessSummaryBaseline -Root $created -Previous ([pscustomobject]@{ Root = $created; Generation = $null; Dir = $null }) -Shots (Get-HarnessSummaryShots -Result $c.Result -ResultDir $c.Dir -Baseline $null) -Picked @('scn-a', 'scn-b')
+    & $add 'update: a root that is not there is made (after the guards), and the first generation has this run''s images' $false ($first.Ok -and (Test-Path -LiteralPath (Join-Path $created "$($first.Generation)/scn-a/armed-0.png")) -and (Resolve-HarnessSummaryBaseline $created).Generation -ceq $first.Generation)
+    $guardedRoot = Join-Path $gitRoot 'direct-update'
+    $directShots = Get-HarnessSummaryShots -Result $c.Result -ResultDir $c.Dir
+    $guardedUpdate = Update-HarnessSummaryBaseline $guardedRoot @{ Generation = $null } $directShots
+    & $add 'update: calling the updater directly refuses a git tree before creating the root' $true (
+        -not $guardedUpdate.Ok -and $guardedUpdate.Reason -clike $gitWord -and -not [IO.Directory]::Exists($guardedRoot))
+
+    $newGitRoot = Join-Path $work 'git-after-create'
+    $newGit = Join-Path $newGitRoot '.git'
+    $gitAfterCreate = {
+        param($Path)
+        if ($Path -ceq $newGit -and [IO.Directory]::Exists($newGitRoot)) { return [IO.FileAttributes]::Directory }
+        try { [IO.File]::GetAttributes($Path) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $null }
+    }.GetNewClosure()
+    $lateRefusal = Invoke-WithModuleStub 'Update-HarnessSummaryBaseline' 'Get-SummaryAttributes' $gitAfterCreate {
+        Update-HarnessSummaryBaseline $newGitRoot @{ Generation = $null } $directShots
+    }
+    & $add 'update: a .git entry seen only after creating the root blocks the lock and publication' $true (
+        -not $lateRefusal.Ok -and $lateRefusal.Reason -clike $gitWord -and [IO.Directory]::Exists($newGitRoot) -and
+        @(Get-ChildItem -LiteralPath $newGitRoot -Force).Count -eq 0)
+
+    $collisionRoot = Join-Path $work 'up-there'
+    $there = Invoke-WithModuleStub 'Update-HarnessSummaryBaseline' 'Write-SummaryBaselineImage' {
+        param($Path, $Image)
+        $stage = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($Path))
+        $namedStage = [regex]::Match([IO.Path]::GetFileName($stage), '^\.(\d{8}-\d{6}-\d{3})\.[a-f0-9]{32}\.tmp$')
+        if (-not $namedStage.Success) { throw 'the image was written outside the staging directory' }
+        $parentDir = [IO.Path]::GetDirectoryName($stage)
+        $occupied = [IO.Directory]::CreateDirectory((Join-Path $parentDir $namedStage.Groups[1].Value))
+        [IO.File]::WriteAllText((Join-Path $occupied.FullName 'sentinel.txt'), 'other generation')
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+        [IO.File]::WriteAllBytes($Path, $Image.Bytes)
+    } {
+        Update-HarnessSummaryBaseline $collisionRoot (Resolve-HarnessSummaryBaseline $collisionRoot) (Get-HarnessSummaryShots -Result $c.Result -ResultDir $c.Dir)
+    }
+    $occupiedDirs = @(Get-ChildItem -LiteralPath $collisionRoot -Directory -Force)
+    & $add 'update: a generation collision at publication leaves the other directory untouched and removes only the staged one' $true (
+        -not $there.Ok -and $occupiedDirs.Count -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $collisionRoot 'current.txt')) -and
+        [IO.File]::ReadAllText((Join-Path $occupiedDirs[0].FullName 'sentinel.txt')) -ceq 'other generation')
+    $waiting = & $mkUpdate 'locked'
+    $waitingPics = Get-HarnessSummaryShots -Result $waiting.Result -ResultDir $waiting.Dir -Baseline $waiting.Prev
+    $heldLock = [IO.File]::Open((Join-Path $waiting.Root 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    try { $contended = Update-HarnessSummaryBaseline $waiting.Root $waiting.Prev $waitingPics } finally { $heldLock.Dispose() }
+    & $add 'update: an exclusive lock is retried for up to 10 seconds and a contending update publishes nothing' $true (
+        -not $contended.Ok -and $contended.Reason -ceq 'another baseline update is running' -and $elapsed.ElapsedMilliseconds -ge 9900 -and
+        @(Get-ChildItem -LiteralPath $waiting.Root -Directory -Force).Count -eq 1)
+    $summaryModule = (Get-Command Update-HarnessSummaryBaseline).Module
+    $shareLock = & $summaryModule { param($LockRoot) Open-SummaryBaselineLock $LockRoot } $waiting.Root
+    try {
+        $readable = @(foreach ($share in (0..7 + 16..23)) {
+            try {
+                $reader = [IO.File]::Open((Join-Path $waiting.Root 'update.lock'), 'Open', 'Read', [IO.FileShare]$share)
+                try { $share } finally { $reader.Dispose() }
+            } catch [IO.IOException] {
+                if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -ne 32) { $share }
+            }
+        })
+        & $add 'update: the held baseline lock denies a reader under every sharing mode' $false ($readable.Count -eq 0)
+    } finally { $shareLock.Dispose() }
+
+    if (-not ('HarnessAcceptanceLockRelease' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.IO;
+using System.Threading;
+
+public static class HarnessAcceptanceLockRelease
+{
+    public static Timer AfterTwoSeconds(FileStream stream)
+    {
+        return new Timer(_ => stream.Dispose(), null, 2000, Timeout.Infinite);
+    }
+}
+'@
+    }
+    $release = & $mkUpdate 'lock-then-release'
+    $releasePics = Get-HarnessSummaryShots -Result $release.Result -ResultDir $release.Dir -Baseline $release.Prev
+    $releaseLock = [IO.File]::Open((Join-Path $release.Root 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $releaseTimer = $null
+    try {
+        $releaseElapsed = [Diagnostics.Stopwatch]::StartNew()
+        $releaseTimer = [HarnessAcceptanceLockRelease]::AfterTwoSeconds($releaseLock)
+        $retried = Update-HarnessSummaryBaseline $release.Root $release.Prev $releasePics -Picked @('scn-a', 'scn-b')
+        $releaseElapsed.Stop()
+    } finally {
+        if ($releaseTimer) { $null = $releaseTimer.DisposeAsync().AsTask().GetAwaiter().GetResult() }
+        $releaseLock.Dispose()
+    }
+    & $add 'update: a contender succeeds when the held lock is released after two seconds' $false (
+        $retried.Ok -and $releaseElapsed.ElapsedMilliseconds -lt 15000 -and
+        (Resolve-HarnessSummaryBaseline $release.Root).Generation -ceq $retried.Generation)
+
+    foreach ($lockKind in 'Directory', 'Junction') {
+        $blockedLockRoot = Join-Path $work "lock-$lockKind"
+        $null = [IO.Directory]::CreateDirectory($blockedLockRoot)
+        $blockedLockPath = Join-Path $blockedLockRoot 'update.lock'
+        $lockArgs = @{ ItemType = $lockKind; Path = $blockedLockPath }
+        if ($lockKind -ceq 'Junction') { $lockArgs.Target = $target }
+        $null = New-Item @lockArgs
+        try {
+            $badLock = Update-HarnessSummaryBaseline $blockedLockRoot @{ Generation = $null } $directShots
+            & $add "update: an update.lock $lockKind reports that the lock is not a plain file and publishes nothing" $true (
+                -not $badLock.Ok -and $badLock.Reason -ceq 'update.lock is not a plain file' -and
+                (& $noPublication $blockedLockRoot) -and @(Get-ChildItem -LiteralPath $target -Force).Count -eq 0)
+        } finally { [IO.Directory]::Delete($blockedLockPath) }
+    }
+
+    $waitingPointer = Join-Path $waiting.Root 'current.txt'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $waiting.Root 'g1'))
+    [IO.File]::WriteAllText($waitingPointer, "g1`n")
+    $stale = Update-HarnessSummaryBaseline $waiting.Root $waiting.Prev $waitingPics
+    & $add 'update: a stale comparison cannot move a newer baseline pointer' $true (
+        -not $stale.Ok -and $stale.Reason -ceq 'the baseline changed while this report ran; run the report again' -and
+        [IO.File]::ReadAllText($waitingPointer) -ceq "g1`n" -and @(Get-ChildItem -LiteralPath $waiting.Root -Directory -Force).Count -eq 2)
+    $oldWaiting = Resolve-HarnessSummaryBaseline $waiting.Root
+    $heldPointer = [IO.File]::Open($waitingPointer, 'Open', 'Read', 'Read')
+    try { $unpublished = Update-HarnessSummaryBaseline $waiting.Root $oldWaiting $waitingPics } finally { $heldPointer.Dispose() }
+    & $add 'update: when the pointer move fails, the moved generation and temporary artifacts are removed' $true (
+        -not $unpublished.Ok -and [IO.File]::ReadAllText($waitingPointer) -ceq "g1`n" -and
+        @(Get-ChildItem -LiteralPath $waiting.Root -Directory -Force).Count -eq 2 -and
+        @(Get-ChildItem -LiteralPath $waiting.Root -Force | Where-Object Name -like '*.tmp').Count -eq 0)
+    $linked = & $mkUpdate 'link'
+    $linkTarget = Join-Path $work 'link-target'; $null = New-Item -ItemType Directory -Force -Path $linkTarget
+    $null = New-Item -ItemType Junction -Path (Join-Path $linked.Root 'g0/scn-d') -Target $linkTarget
+    try {
+        $viaLinkUp = Update-HarnessSummaryBaseline -Root $linked.Root -Previous $linked.Prev -Shots (Get-HarnessSummaryShots -Result $linked.Result -ResultDir $linked.Dir -Baseline $null) -Picked @('scn-a', 'scn-b')
+        & $add 'update: a link in the previous generation fails the update and is never followed' $true (-not $viaLinkUp.Ok -and $viaLinkUp.Reason -clike '*holds a link*' -and @(Get-ChildItem -LiteralPath $linked.Root -Directory).Count -eq 1)
+    } finally { [IO.Directory]::Delete((Join-Path $linked.Root 'g0/scn-d')) }
+
+    # --- the options of report.ps1
+    $resultFile = Join-Path $work 'opts-result.json'; [IO.File]::WriteAllText($resultFile, (ConvertTo-HarnessJsonText -Value (& $one1 (& $rowOf 'a'))))
+    $optOf = { param($Extra = @{}) ConvertTo-HarnessSummaryOptions (@{ Result = $resultFile } + $Extra) }
+    $defaults = & $optOf
+    & $add 'options: the defaults are 40 lines, threshold 5, tolerance 24, no baseline, no -Out' $false ($defaults.Result -ceq $resultFile -and $defaults.MaxLines -eq 40 -and $defaults.Threshold -eq 5.0 -and $defaults.Tolerance -eq 24 -and $null -eq $defaults.Baseline -and $null -eq $defaults.Out -and -not $defaults.Update -and @($defaults.Expect).Count -eq 0)
+    $badOpts = @(
+        @{ L = 'no -Result'; B = @{}; Drop = 'Result'; W = '*-Result is required*' }
+        @{ L = 'an empty -Result'; B = @{ Result = ' ' }; W = '*-Result needs a value*' }
+        @{ L = '-MaxLines 9'; B = @{ MaxLines = '9' }; W = '*-MaxLines*10 to 1000*' }
+        @{ L = '-MaxLines 1001'; B = @{ MaxLines = '1001' }; W = '*-MaxLines*10 to 1000*' }
+        @{ L = '-MaxLines ten'; B = @{ MaxLines = 'ten' }; W = '*-MaxLines*' }
+        @{ L = '-MaxLines 10.5'; B = @{ MaxLines = '10.5' }; W = '*-MaxLines*' }
+        @{ L = '-Threshold 100.5'; B = @{ Threshold = '100.5' }; W = '*-Threshold*0 to 100*' }
+        @{ L = '-Threshold -1'; B = @{ Threshold = '-1' }; W = '*-Threshold*' }
+        @{ L = '-Threshold 5,5'; B = @{ Threshold = '5,5' }; W = '*-Threshold*' }
+        @{ L = '-Tolerance 256'; B = @{ Tolerance = '256' }; W = '*-Tolerance*0 to 255*' }
+        @{ L = '-Tolerance 1.5'; B = @{ Tolerance = '1.5' }; W = '*-Tolerance*' }
+        @{ L = '-Expect with an id that is no id'; B = @{ Expect = 'ok,Not Ok' }; W = "*-Expect: 'Not'*" }
+        @{ L = '-Expect with an upper case id'; B = @{ Expect = 'Upper' }; W = '*-Expect*Upper*' }
+        @{ L = '-Expect with an id of 61 characters'; B = @{ Expect = ('a' * 61) }; W = '*-Expect*' }
+        @{ L = '-Expect with only separators'; B = @{ Expect = ' , ' }; W = '*-Expect needs a value*' }
+        @{ L = '-UpdateBaseline without -Baseline'; B = @{ UpdateBaseline = $true }; W = '*-UpdateBaseline needs -Baseline*' }
+        @{ L = 'an option report.ps1 does not have'; B = @{ Unexpected = @('-Bogus', '5') }; W = '*unexpected argument: -Bogus*' }
+        @{ L = 'a stray value'; B = @{ Unexpected = @('stray.json') }; W = '*unexpected argument: stray.json*' }
+        @{ L = '-Out that is a directory'; B = @{ Out = $work }; W = '*-Out is a directory*' }
+        @{ L = '-Out in a directory that is not there'; B = @{ Out = (Join-Path $work 'no/such/dir/out.md') }; W = '*-Out: the directory it would be in does not exist*' }
+        @{ L = '-Out without a Markdown extension'; B = @{ Out = $resultFile }; W = '*-Out must end in .md*' }
+        @{ L = '-Out inside -Baseline'; B = @{ Out = (Join-Path $work 'nested.md'); Baseline = $work }; W = '*-Out must be outside -Baseline*' }
+        @{ L = '-Threshold with an exponent'; B = @{ Threshold = '1e1' }; W = '*-Threshold*' }
+        @{ L = '-Threshold with a sign'; B = @{ Threshold = '+5' }; W = '*-Threshold*' }
+        @{ L = '-Threshold just above 100'; B = @{ Threshold = '100.00000000000000000001' }; W = '*-Threshold*' }
+        @{ L = '-Tolerance with an exponent'; B = @{ Tolerance = '1e1' }; W = '*-Tolerance*' }
+        @{ L = '-Tolerance with a sign'; B = @{ Tolerance = '+24' }; W = '*-Tolerance*' }
+    )
+    foreach ($culprit in $badOpts) {
+        $bound = @{ Result = $resultFile }
+        foreach ($name in @($culprit.B.get_Keys())) { $bound[$name] = $culprit.B[$name] }
+        if ($culprit.ContainsKey('Drop')) { $bound.Remove($culprit.Drop) }
+        & $add "options: $($culprit.L) is a usage error" $true (Test-Usage { $null = ConvertTo-HarnessSummaryOptions $bound } $culprit.W)
+    }
+    & $add 'options: -Result is required, with the others given or not' $true (Test-Usage { $null = ConvertTo-HarnessSummaryOptions @{ MaxLines = '20' } } '*-Result is required*')
+    $goodOpts = & $optOf @{ MaxLines = '10'; Threshold = '0'; Tolerance = '0'; Expect = 'a, b c,a'; Out = (Join-Path $work 'new-out.md'); Baseline = (Join-Path $work 'some-baseline'); UpdateBaseline = $true }
+    & $add 'options: the edges are fine (10 lines, threshold 0, tolerance 0, 60-character id), -Expect splits on commas and blanks, and a full path is made of each path' $false (
+        $goodOpts.MaxLines -eq 10 -and $goodOpts.Threshold -eq 0.0 -and $goodOpts.Tolerance -eq 0 -and (@($goodOpts.Expect) -join ',') -ceq 'a,b,c' -and $goodOpts.Update -and $goodOpts.Out -ceq (Join-Path $work 'new-out.md') -and
+        (& $optOf @{ MaxLines = '1000'; Threshold = '100'; Tolerance = '255'; Expect = ('a' * 60) }).Threshold -eq 100.0)
+    & $add 'options: threshold accepts a leading dot, a trailing dot and more than six decimal places; tolerance accepts leading zeros' $false (
+        (& $optOf @{ Threshold = '.5' }).Threshold -eq 0.5 -and (& $optOf @{ Threshold = '5.' }).Threshold -eq 5 -and
+        (& $optOf @{ Threshold = '5.0000001'; Tolerance = '000255'; Out = (Join-Path $work 'report.MD') }).Threshold -eq 5.0000001 -and
+        (& $optOf @{ Tolerance = '000255' }).Tolerance -eq 255)
+    $rawConfig = ConvertFrom-HarnessJson ([IO.File]::ReadAllText((Join-Path $RepoRoot 'tests/fixtures/config.json')))
+    $badScenarioId = 'a' * 61
+    $rawConfig['scenarios'][0]['id'] = $badScenarioId
+    $validatorProblems = (Test-HarnessConfigData -Raw $rawConfig).Problems
+    & $add 'options: -Expect rejects a scenario id rejected by the configuration validator' $true (
+        @($validatorProblems -clike "config.scenarios*'$badScenarioId'*does not match*").Count -gt 0 -and
+        (Test-Usage { $null = & $optOf @{ Expect = $badScenarioId } } '*-Expect*not a scenario id*'))
+    Push-Location $work
+    try { $relative = & $optOf @{ Out = 'rel-out.md'; Baseline = 'rel-base' } } finally { Pop-Location }
+    & $add 'options: a relative path is taken from the current directory' $false ([string]::Equals($relative.Out, (Join-Path $work 'rel-out.md'), [StringComparison]::OrdinalIgnoreCase) -and [string]::Equals($relative.Baseline, (Join-Path $work 'rel-base'), [StringComparison]::OrdinalIgnoreCase))
+    $badPath = Test-Usage { $null = ConvertTo-HarnessSummaryOptions @{ Result = "bad`0path" } } '*-Result*'
+    & $add 'options: a path that is not a path is a usage error' $true $badPath
+    & $add 'options: -Out inside the default REAPER resource directory is refused, naming -Out, and nothing is written there' $true (
+        (Test-Refused { $null = Invoke-HarnessSummary -Bound @{ Result = $resultFile; Out = (Join-Path $defaultDir 'report.md') } } '*-Out is the default REAPER resource directory*never touched*') -and -not (Test-Path -LiteralPath (Join-Path $defaultDir 'report.md')))
+
+    # --- what report.ps1 does, without a process: Invoke-HarnessSummary with its console text caught
+    $script:AcceptanceSaid = [Collections.Generic.List[string]]::new()
+    $runReport = {
+        param($AskedFor)
+        $script:AcceptanceSaid.Clear()
+        $exitNum = Invoke-WithModuleStub 'Invoke-HarnessSummary' 'Write-SummaryText' { param([string]$Shown) $script:AcceptanceSaid.Add($Shown) } { Invoke-HarnessSummary -Bound $AskedFor }
+        [pscustomobject]@{ Code = $exitNum; Text = ($script:AcceptanceSaid -join '') }
+    }
+    $invDir = Join-Path $work 'invoke'
+    $null = New-Item -ItemType Directory -Force -Path $invDir
+    $fileOf = { param([string]$FileLeaf, $Doc) $to = Join-Path $invDir $FileLeaf; [IO.File]::WriteAllText($to, (ConvertTo-HarnessJsonText -Value $Doc), [Text.UTF8Encoding]::new($false)); $to }
+    $okFile = & $fileOf 'ok.json' (& $one1 (& $rowOf 'a'))
+    $failFile = & $fileOf 'fail.json' (& $one1 (& $rowOf 'a' 'FAIL' 'broke') 'FAIL')
+    $incFile = & $fileOf 'inc.json' (& $one1 (& $rowOf 'a' 'INCOMPLETE' 'no evidence') 'INCOMPLETE')
+    $skipFile = & $fileOf 'skip.json' $skipped
+    $brokeFile = & $fileOf 'broke.json' $broke
+    $missingFile = & $fileOf 'missing.json' $partial
+    $codes = @($okFile, $failFile, $incFile, $skipFile, $brokeFile, $missingFile | ForEach-Object { (& $runReport @{ Result = $_ }).Code })
+    & $add "report.ps1: the exit code of PASS, FAIL, INCOMPLETE, SKIPPED, an error of the run and a scenario with no row is 0, 1, 2, 3, 2, 2 ($($codes -join ','))" $true ([string]::Equals(($codes -join ','), '0,1,2,3,2,2', [StringComparison]::Ordinal))
+    $withExpect = & $runReport @{ Result = $okFile; Expect = 'a, zz' }
+    & $add 'report.ps1: -Expect names an id the result has no row of: INCOMPLETE, exit 2, and the line says so' $true ($withExpect.Code -eq 2 -and $withExpect.Text -clike '*- zz INCOMPLETE: no result row (run 1)*' -and (& $runReport @{ Result = $okFile; Expect = 'a' }).Code -eq 0)
+    $plain = & $runReport @{ Result = $failFile }
+    & $add 'report.ps1: the report goes to the console as LF lines with one at the end, and says the problem' $false (
+        $plain.Text -clike "# reaper-harness FAIL $dot demo $dot build b1`n*" -and $plain.Text -cnotmatch "`r" -and $plain.Text.EndsWith("`n") -and -not $plain.Text.EndsWith("`n`n") -and $plain.Text -clike "*## Not passed (1)`n- a FAIL: broke`n")
+    $before = (Get-FileHash -LiteralPath $failFile -Algorithm SHA256).Hash
+    $outFile = Join-Path $invDir 'report.md'
+    $written = & $runReport @{ Result = $failFile; Out = $outFile }
+    $reportBytes = [IO.File]::ReadAllBytes($outFile)
+    & $add 'report.ps1: -Out has the same report as UTF-8 with no BOM and LF; the console gets the first line and the exit code only' $false (
+        $reportBytes.Length -gt 3 -and $reportBytes[0] -ne 0xEF -and $reportBytes -notcontains [byte]13 -and $reportBytes[-1] -eq 10 -and [Text.Encoding]::UTF8.GetString($reportBytes) -ceq $plain.Text -and
+        $written.Text -ceq "# reaper-harness FAIL $dot demo $dot build b1 (exit 1)`n" -and $written.Code -eq 1)
+    $second = & $runReport @{ Result = $okFile; Out = $outFile }
+    & $add 'report.ps1: -Out replaces an earlier file, leaves no temporary file, and the result file is never changed' $false (
+        [IO.File]::ReadAllText($outFile) -clike "# reaper-harness PASS*" -and $second.Code -eq 0 -and @(Get-ChildItem -LiteralPath $invDir -File | Where-Object { $_.Name -clike '*.tmp' }).Count -eq 0 -and (Get-FileHash -LiteralPath $failFile -Algorithm SHA256).Hash -ceq $before)
+    $wideTitle = & $one1 (& $rowOf 'a' 'FAIL' 'broke') 'FAIL'
+    $titleWithEmptyConfig = "# reaper-harness FAIL $dot  $dot build b1"
+    $wideTitle.config = 'c' * (298 - $titleWithEmptyConfig.Length)
+    $wideOut = Join-Path $invDir 'long-title.md'
+    $wideReport = & $runReport @{ Result = (& $fileOf 'long-title.json' $wideTitle); Out = $wideOut }
+    $consoleTitle = $wideReport.Text.TrimEnd("`n")
+    & $add 'report.ps1: the -Out console title fits 300 characters including its exit suffix' $false (
+        $wideReport.Code -eq 1 -and ([IO.File]::ReadLines($wideOut) | Select-Object -First 1).Length -eq 298 -and
+        $consoleTitle.Length -le 300 -and $consoleTitle -cnotmatch '[\r\n]' -and
+        $consoleTitle.EndsWith(' (exit 1)', [StringComparison]::Ordinal))
+
+    $sameOutput = & $fileOf 'x.md' (& $one1 (& $rowOf 'a'))
+    $sameOutputHash = (Get-FileHash -LiteralPath $sameOutput).Hash
+    & $add 'report.ps1: using the same Markdown file for -Result and -Out is a usage error' $true (
+        (Test-Usage { $null = & $runReport @{ Result = $sameOutput; Out = $sameOutput } } '*-Out is the result file itself*') -and
+        (Get-FileHash -LiteralPath $sameOutput).Hash -ceq $sameOutputHash)
+
+    $unreadableOut = Join-Path $invDir 'unreadable-out.md'
+    foreach ($parentOption in '-Out', '-Result') {
+        $guardArgs = @{ Result = $okFile }
+        if ($parentOption -ceq '-Out') { $guardArgs.Out = $unreadableOut }
+        & $add "report.ps1: an unreadable volume path for the $parentOption parent is a refusal (exit 64)" $true (
+            Invoke-WithModuleStub 'Invoke-HarnessSummary' 'Get-SummaryFinalPath' { $null } {
+                (Test-Refused { $null = & $runReport $guardArgs } "*$parentOption cannot be proven to be outside the default REAPER resource directory*") -and
+                -not [IO.File]::Exists($unreadableOut)
+            })
+    }
+
+    $notes = @(
+        @{ L = 'a file that is not there'; F = (Join-Path $invDir 'nope.json'); W = '*-Result must be an existing file*' }
+        @{ L = 'a directory'; F = $invDir; W = '*-Result must be an existing file*' }
+        @{ L = 'text that is not JSON'; F = (& { $to = Join-Path $invDir 'text.json'; [IO.File]::WriteAllText($to, 'this is not json'); $to }); W = '*-Result is not valid JSON*' }
+        @{ L = 'bytes that are not UTF-8'; F = (& { $to = Join-Path $invDir 'latin.json'; [IO.File]::WriteAllBytes($to, [byte[]]@(123, 34, 97, 34, 58, 34, 233, 34, 125)); $to }); W = '*-Result is not valid JSON*' }
+        @{ L = 'JSON of another tool'; F = (& $fileOf 'other.json' ([ordered]@{ schema = 1; tool = 'something-else'; runs = @() })); W = '*not a result file of reaper-harness*' }
+        @{ L = 'JSON of another schema'; F = (& $fileOf 'schema2.json' ([ordered]@{ schema = 2; tool = 'reaper-harness'; runs = @() })); W = '*not a result file of reaper-harness*' }
+        @{ L = 'a listing'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.listing = [ordered]@{ scenarios = @() }; & $fileOf 'listing.json' $tweaked }); W = '*is a listing*' }
+        @{ L = 'a result with a row that has no id'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.runs[0].scenarios[0].Remove('id'); & $fileOf 'noid.json' $tweaked }); W = '*no readable runs*' }
+        @{ L = 'a marker with a culturally ignorable character'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.tool = "reaper$([char]0x00AD)-harness"; & $fileOf 'marker.json' $tweaked }); W = '*not a result file of reaper-harness*' }
+    )
+    foreach ($note in $notes) { & $add "report.ps1: $($note.L) as -Result is a usage error" $true (Test-Usage { $null = & $runReport @{ Result = $note.F } } $note.W) }
+    $evidenceCases = @(
+        @{ Name = 'no runs'; Edit = { param($d) $d.Remove('runs') }; Line = '- the result has no round' }
+        @{ Name = 'runs is a dictionary'; Edit = { param($d) $d.runs = @{ index = 1 } }; Line = '- the result has no round' }
+        @{ Name = 'runs is empty'; Edit = { param($d) $d.runs = @() }; Line = '- the result has no round' }
+        @{ Name = 'selection is null'; Edit = { param($d) $d.selection = $null }; Line = '- selection in the result is malformed' }
+        @{ Name = 'scenarios is a string'; Edit = { param($d) $d.selection.scenarios = 'a' }; Line = '- selection in the result is malformed' }
+        @{ Name = 'scenarios contains a non-string'; Edit = { param($d) $d.selection.scenarios = @('absent', 12) }; Line = '- selection in the result is malformed' }
+        @{ Name = 'repeat is not an integer'; Edit = { param($d) $d.selection.repeat = '1' }; Line = '- selection in the result is malformed' }
+        @{ Name = 'repeat is zero'; Edit = { param($d) $d.selection.repeat = 0 }; Line = '- selection in the result is malformed' }
+        @{ Name = 'repeat exceeds the cap'; Edit = { param($d) $d.selection.repeat = 1001; $d.selection.scenarios = @() }; Line = '- rounds above 1000 were not checked' }
+        @{ Name = 'duplicate index'; Edit = { param($d) $d.runs += @((& $roundOf 1 @((& $rowOf 'a')))) }; Line = '- round numbering in the result is broken' }
+        @{ Name = 'missing index'; Edit = { param($d) $d.runs[0].Remove('index') }; Line = '- round numbering in the result is broken' }
+        @{ Name = 'string index'; Edit = { param($d) $d.runs[0].index = '1' }; Line = '- round numbering in the result is broken' }
+        @{ Name = 'out of range index'; Edit = { param($d) $d.runs[0].index = 2 }; Line = '- round numbering in the result is broken' }
+        @{ Name = 'non-string error'; Edit = { param($d) $d.error = $false }; Line = '- error: (not readable)' }
+        @{ Name = 'empty array error'; Edit = { param($d) $d.error = @() }; Line = '- error: (not readable)' }
+        @{ Name = 'empty string error'; Edit = { param($d) $d.error = '' }; Line = $null }
+    )
+    $evidenceNo = 0
+    foreach ($badEvidence in $evidenceCases) {
+        $evidenceDoc = & $one1 (& $rowOf 'a') 'PASS' (& $selOf @())
+        & $badEvidence.Edit $evidenceDoc
+        $observed = & $runReport @{ Result = (& $fileOf "evidence-$evidenceNo.json" $evidenceDoc) }
+        $evidenceNo++
+        & $add "report.ps1: evidence when $($badEvidence.Name)" ([bool]$badEvidence.Line) (
+            $badEvidence.Line ? ($observed.Code -eq 2 -and ($observed.Text -split "`n") -ccontains $badEvidence.Line -and $observed.Text -cnotlike '*no result row*') : ($observed.Code -eq 0 -and $observed.Text -cnotlike '*error:*'))
+    }
+    $badSelection = & $one1 (& $rowOf 'a') 'PASS' (& $selOf @('absent'))
+    $badSelection.selection.repeat = -1
+    & $add 'report: a malformed selection falls back to picking the ids with rows for carry-over' $true (
+        ((& $reduce $badSelection).Picked -join ',') -ceq 'a')
+    $brokenOrder = & $resultOf @(
+        (& $roundOf 1 @((& $rowOf 'a')))
+        (& $roundOf 1 @((& $rowOf 'a' 'FAIL' 'second array entry')))
+    ) (& $selOf @('a') 2)
+    $orderReport = & $runReport @{ Result = (& $fileOf 'broken-order.json' $brokenOrder) }
+    & $add 'report: broken round numbering leaves rows in array order and FAIL still wins' $true (
+        $orderReport.Code -eq 1 -and $orderReport.Text -clike '*- a FAIL (run 2 of 2): second array entry*' -and
+        $orderReport.Text -clike '*- round numbering in the result is broken*')
+    $withBom = Join-Path $invDir 'bom.json'; [IO.File]::WriteAllBytes($withBom, [byte[]]@(239, 187, 191) + [IO.File]::ReadAllBytes($okFile))
+    & $add 'report.ps1: a result file with a BOM is read' $false ((& $runReport @{ Result = $withBom }).Code -eq 0)
+    $locked = [IO.File]::Open($okFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    try { $lockedCode = try { (& $runReport @{ Result = $okFile }).Code } catch { $_.Exception.Message -like 'USAGE:*' ? 'usage' : 'unexpected' } } finally { $locked.Dispose() }
+    & $add 'report.ps1: a result file that is locked is no usage error: it is thrown as it is, and report.ps1 turns it into exit 2' $true ($lockedCode -eq 'unexpected')
+    # screenshots and the baseline through the whole run
+    $sceneDir = Join-Path $invDir 'scene'
+    $scene = & $shotResult $sceneDir @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, (& $png $base10)) })
+    $sceneFile = Join-Path $sceneDir 'result.json'; [IO.File]::WriteAllText($sceneFile, (ConvertTo-HarnessJsonText -Value $scene), [Text.UTF8Encoding]::new($false))
+    $changedDir = Join-Path $invDir 'scene-changed'
+    $moved = & $shotResult $changedDir @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $imgNew) })
+    $changedFile = Join-Path $changedDir 'result.json'; [IO.File]::WriteAllText($changedFile, (ConvertTo-HarnessJsonText -Value $moved), [Text.UTF8Encoding]::new($false))
+    $roundReadFile = Join-Path $edgeRoundsHome 'read-once.json'
+    [IO.File]::WriteAllText($roundReadFile, (ConvertTo-HarnessJsonText -Value $edgeRounds))
+    $readCounts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::OrdinalIgnoreCase)
+    $originalImageRead = & $summaryModule { (Get-Item function:Read-SummaryImageBytes).ScriptBlock }
+    $countImageRead = {
+        param($Path)
+        $fullImage = [IO.Path]::GetFullPath($Path)
+        if (-not $readCounts.ContainsKey($fullImage)) { $readCounts.Add($fullImage, 0) }
+        $readCounts[$fullImage]++
+        & $originalImageRead $Path
+    }.GetNewClosure()
+    $readReport = Invoke-WithModuleStub 'Invoke-HarnessSummary' 'Read-SummaryImageBytes' $countImageRead {
+        & $runReport @{ Result = $roundReadFile; Baseline = $bl.Root; Threshold = '4' }
+    }
+    $expectedReads = @(
+        (Join-Path $bl.Dir 'scn-a/armed-0.png')
+        (Join-Path $edgeRoundsHome 'renders/20261101-091244/run1/scn-a.shots/armed-0.png')
+        (Join-Path $edgeRoundsHome 'renders/20261101-091244/run2/scn-a.shots/armed-0.png')
+    )
+    & $add 'screenshots: a report reads each shot and its shared baseline image exactly once' $false (
+        $readReport.Code -eq 0 -and $readReport.Text -clike '*1 compared with baseline g1, 1 changed over 4%*rounds differ*' -and
+        $readCounts.Count -eq $expectedReads.Count -and
+        @($expectedReads | Where-Object {
+            $fullImage = [IO.Path]::GetFullPath($_)
+            $readCounts.ContainsKey($fullImage) -and $readCounts[$fullImage] -eq 1
+        }).Count -eq $expectedReads.Count)
+
+    # Even with a name check removed, these fixtures must never open a Windows device.
+    $avoidDevice = {
+        param($Path)
+        if ([IO.Path]::GetFileName($Path) -cin 'con', 'nul.x', 'nul.png', 'com1.png') { return $null }
+        try { [IO.File]::GetAttributes($Path) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $null }
+    }
+    $badNames = @(
+        @{ Id = '..'; Leaf = 'armed-0.png' }
+        @{ Id = 'a.'; Leaf = 'armed-0.png' }
+        @{ Id = 'a b'; Leaf = 'armed-0.png' }
+        @{ Id = 'con'; Leaf = 'armed-0.png'; NoSource = $true }
+        @{ Id = 'nul.x'; Leaf = 'armed-0.png'; NoSource = $true }
+        @{ Id = 'scn-a'; Leaf = 'nul.png' }
+        @{ Id = 'scn-a'; Leaf = 'com1.png' }
+    )
+    for ($badNameIndex = 0; $badNameIndex -lt $badNames.Count; $badNameIndex++) {
+        $badName = $badNames[$badNameIndex]
+        $badNameHome = Join-Path $work "unsafe-shot-$badNameIndex"
+        $badNameResultDir = Join-Path $badNameHome 'result'
+        $badNameDoc = & $shotResult $badNameResultDir @(@{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, (& $png $base10)) })
+        $badNameRow = $badNameDoc.runs[0].scenarios[0]
+        $badNameRow.id = $badName.Id
+        $badNameDoc.selection.scenarios = @($badName.Id)
+        $badNameShot = $badNameRow.facts.states[0].shots[0]
+        if ($badName['NoSource']) { [IO.File]::Delete((Join-Path $badNameResultDir $badNameShot.path)) }
+        $badNameShot.path = "renders/20261101-091244/run1/scn-a.shots/$($badName.Leaf)"
+        $badNameFile = Join-Path $badNameResultDir 'result.json'
+        [IO.File]::WriteAllText($badNameFile, (ConvertTo-HarnessJsonText -Value $badNameDoc))
+        $badNameRoot = Join-Path $badNameHome 'baseline'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $badNameRoot 'g0'))
+        $badNamePointer = Join-Path $badNameRoot 'current.txt'
+        [IO.File]::WriteAllText($badNamePointer, "g0`n")
+        $beforeBadName = & $treeOf $badNameHome
+        $beforeBadNameDirs = @(Get-ChildItem -LiteralPath $badNameHome -Directory -Recurse -Force).Count
+        $badNameReport = Invoke-WithModuleStub 'Invoke-HarnessSummary' 'Get-SummaryAttributes' $avoidDevice {
+            & $runReport @{ Result = $badNameFile; Baseline = $badNameRoot; UpdateBaseline = $true }
+        }
+        & $add "screenshots: id '$($badName.Id)' and leaf '$($badName.Leaf)' give an unusable path and publish nothing" $true (
+            $badNameReport.Code -eq 2 -and $badNameReport.Text -clike '*- baseline update FAILED:*has no usable image (unusable path in the result)*' -and
+            ($badNameReport.Text -split "`n") -ccontains "- ``$($badName.Id)/?`` $dot unusable path in the result" -and
+            (& $treeOf $badNameHome) -ceq $beforeBadName -and
+            @(Get-ChildItem -LiteralPath $badNameHome -Directory -Recurse -Force).Count -eq $beforeBadNameDirs -and
+            @(Get-ChildItem -LiteralPath $badNameRoot -Force | Where-Object Name -cne 'update.lock').Count -eq 2 -and
+            [IO.File]::ReadAllText($badNamePointer) -ceq "g0`n")
+    }
+
+    $bothSources = & $mkUpdate 'same-destination'
+    $bothShots = & $shotResult $bothSources.Dir @(
+        @{ Id = 'scn-a'; Name = 'armed-0.png'; Images = @(, $imgNew) }
+        @{ Id = 'scn-c'; Name = 'x.png'; Images = @(, $px5) }
+    )
+    $bothShots.selection.scenarios = @('scn-a')
+    $bothSourcesFile = Join-Path $bothSources.Dir 'result.json'
+    [IO.File]::WriteAllText($bothSourcesFile, (ConvertTo-HarnessJsonText -Value $bothShots))
+    $bothBefore = & $treeOf $bothSources.Root
+    $bothUpdate = & $runReport @{ Result = $bothSourcesFile; Baseline = $bothSources.Root; UpdateBaseline = $true }
+    & $add 'update: a shot and a carried-over image with the same destination block publication' $true (
+        $bothUpdate.Code -eq 2 -and $bothUpdate.Text -clike '*baseline update FAILED: two baseline images have the same destination*' -and
+        (& $treeOf $bothSources.Root) -ceq $bothBefore -and
+        @(Get-ChildItem -LiteralPath $bothSources.Root -Force | Where-Object Name -cne 'update.lock').Count -eq 2 -and
+        (Resolve-HarnessSummaryBaseline $bothSources.Root).Generation -ceq 'g0')
+
+    $guardLink = & $rootOf 'update-link'
+    $null = New-Item -ItemType Junction -Path $guardLink -Target $target
+    try {
+        $gitUpdate = Join-Path $gitRoot 'no-update'; $defaultUpdate = Join-Path $defaultDir 'no-update'
+        & $add 'baseline guard: real updates to a git tree, a junction and the fake default directory create nothing' $true (
+            (Test-Refused { $null = & $runReport @{ Result = $sceneFile; Baseline = $gitUpdate; UpdateBaseline = $true } } $gitWord) -and
+            (Test-Refused { $null = & $runReport @{ Result = $sceneFile; Baseline = $guardLink; UpdateBaseline = $true } } '*-Baseline is a link or junction*') -and
+            (Test-Refused { $null = & $runReport @{ Result = $sceneFile; Baseline = $defaultUpdate; UpdateBaseline = $true } } $defaultWord) -and
+            -not (Test-Path -LiteralPath $gitUpdate) -and -not (Test-Path -LiteralPath $defaultUpdate) -and
+            @(Get-ChildItem -LiteralPath $target -Force).Count -eq 0)
+    } finally { [IO.Directory]::Delete($guardLink) }
+    & $add 'report.ps1: a result inside the fake default directory is refused, even before checking whether the file exists' $true (
+        Test-Refused { $null = & $runReport @{ Result = (Join-Path $defaultDir 'result.json') } } '*-Result is the default REAPER resource directory*')
+    $defaultResultDir = Join-Path $defaultDir 'result-alias-target'
+    $null = [IO.Directory]::CreateDirectory($defaultResultDir)
+    [IO.File]::Copy($okFile, (Join-Path $defaultResultDir 'result.json'))
+    $resultAlias = Join-Path $work 'result-alias'
+    $null = New-Item -ItemType Junction -Path $resultAlias -Target $defaultResultDir
+    try {
+        $aliasResult = Join-Path $resultAlias 'result.json'
+        # The shared guard also resolves the original parent. Let it through so the explicit real-parent guard is reached.
+        $originalParentGuard = & $summaryModule { (Get-Item function:Assert-SummaryResultParent).ScriptBlock }
+        $skipAliasParent = {
+            param($ParentPath, $OptionName)
+            if ($ParentPath -cne $resultAlias) { & $originalParentGuard $ParentPath $OptionName }
+        }.GetNewClosure()
+        & $add 'report.ps1: the resolved parent of a junction result is refused inside the fake default directory' $true (
+            Invoke-WithModuleStub 'Read-HarnessSummaryResult' 'Assert-SummaryResultParent' $skipAliasParent {
+                Test-Refused { $null = & $runReport @{ Result = $aliasResult } } '*-Result is the default REAPER resource directory*'
+            })
+        & $add 'report.ps1: the resolved file of a junction result is refused inside the fake default directory' $true (
+            Invoke-WithModuleStub 'Read-HarnessSummaryResult' 'Assert-SummaryResultParent' { } {
+                Test-Refused { $null = & $runReport @{ Result = $aliasResult } } '*-Result points into the default REAPER resource directory*'
+            })
+    } finally {
+        [IO.Directory]::Delete($resultAlias)
+        [IO.File]::Delete((Join-Path $defaultResultDir 'result.json'))
+        [IO.Directory]::Delete($defaultResultDir)
+    }
+
+    $outputAlias = Join-Path $work 'output-alias'
+    $null = New-Item -ItemType Junction -Path $outputAlias -Target $baseRoot
+    try {
+        & $add 'report.ps1: -Out cannot write inside the baseline through a directory alias' $true (
+            (Test-Usage { $null = & $runReport @{ Result = $sceneFile; Baseline = $baseRoot; Out = (Join-Path $outputAlias 'outside.md') } } '*-Out must be outside -Baseline*') -and
+            -not (Test-Path -LiteralPath (Join-Path $baseRoot 'outside.md')))
+    } finally { [IO.Directory]::Delete($outputAlias) }
+    $outLink = Join-Path $work 'report-link.md'
+    $null = New-Item -ItemType Junction -Path $outLink -Target $target
+    try {
+        & $add 'report.ps1: the output path itself cannot be a link' $true (
+            Test-Refused { $null = & $runReport @{ Result = $sceneFile; Out = $outLink } } '*-Out is a link or junction*')
+    } finally { [IO.Directory]::Delete($outLink) }
+    foreach ($part in @('', 'renders', 'renders/20261101-091244', 'renders/20261101-091244/run1', 'renders/20261101-091244/run1/scn-a.shots')) {
+        $junction = if ($part) { Join-Path $sceneDir $part } else { $sceneDir }
+        $detached = "$junction-target"
+        [IO.Directory]::Move($junction, $detached)
+        try {
+            $null = New-Item -ItemType Junction -Path $junction -Target $detached
+            try {
+                $linkShot = & $shotLines $scene $sceneDir $bl
+                & $add "screenshots: a junction at the result root or component '$part' makes that shot unusable" $true (
+                    $linkShot.Lines.Count -eq 1 -and $linkShot.Lines[0] -clike '*unusable path in the result*' -and
+                    $linkShot.Header -clike '0 compared*, 1 could not be compared')
+            } finally { [IO.Directory]::Delete($junction) }
+        } finally { [IO.Directory]::Move($detached, $junction) }
+    }
+    $linkedBase = & $makeBase (Join-Path $work 'compared-link-base') 'g0' @{ 'scn-a/armed-0.png' = (& $png $base10) }
+    $linkedId = Join-Path $linkedBase.Dir 'scn-a'
+    $realId = Join-Path $work 'compared-link-target'
+    [IO.Directory]::Move($linkedId, $realId)
+    $null = New-Item -ItemType Junction -Path $linkedId -Target $realId
+    try {
+        $linkComparison = & $runReport @{ Result = $sceneFile; Baseline = $linkedBase.Root; UpdateBaseline = $true }
+        & $add 'screenshots: a link in a picked baseline id is listed and prevents publication' $true (
+            $linkComparison.Code -eq 2 -and $linkComparison.Text -clike '*could not be compared: the baseline holds a link*' -and
+            (Resolve-HarnessSummaryBaseline $linkedBase.Root).Generation -ceq 'g0')
+    } finally { [IO.Directory]::Delete($linkedId); [IO.Directory]::Move($realId, $linkedId) }
+    # Simulate file-level reparse points even on runners without permission to create file symlinks.
+    foreach ($relativeSide in 'baseline', 'shot') {
+        $asLink = if ($relativeSide -ceq 'baseline') { Join-Path $linkedId 'armed-0.png' }
+        else { Join-Path $sceneDir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png' }
+        $stubAttr = {
+            param($Path)
+            if ([string]::Equals([IO.Path]::GetFullPath($Path), [IO.Path]::GetFullPath($asLink), [StringComparison]::OrdinalIgnoreCase)) {
+                return [IO.FileAttributes]::ReparsePoint
+            }
+            try { [IO.File]::GetAttributes($Path) } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { $null }
+        }.GetNewClosure()
+        $fileLink = Invoke-WithModuleStub 'Get-HarnessSummaryShots' 'Get-SummaryAttributes' $stubAttr {
+            & $shotLines $scene $sceneDir $linkedBase
+        }
+        $linkReason = $relativeSide -ceq 'baseline' ? 'could not be compared: the baseline holds a link' : 'unusable path in the result'
+        & $add "screenshots: an image that is itself a link is rejected on the $relativeSide side" $true (
+            $fileLink.Lines.Count -eq 1 -and $fileLink.Lines[0] -clike "*$linkReason*" -and $fileLink.Header -clike '0 compared*')
+    }
+    $big = {
+        param([string]$Path)
+        $empty = [IO.File]::Open($Path, 'Create', 'Write', 'None')
+        try { $empty.SetLength(64MB + 1) } finally { $empty.Dispose() }
+    }
+    $tooBigResult = Join-Path $invDir 'oversized.json'
+    & $big $tooBigResult
+    $denyBigRead = [IO.File]::Open($tooBigResult, 'Open', 'Read', 'None')
+    try {
+        & $add 'report.ps1: -Result over 64 MiB is refused by size before opening it for read' $true (
+            Test-Usage { $null = & $runReport @{ Result = $tooBigResult } } '*-Result is larger than 64 MiB*')
+    } finally { $denyBigRead.Dispose() }
+
+    $sizeUpdate = & $mkUpdate 'over-limit'
+    $sizeResult = Join-Path $sizeUpdate.Dir 'result.json'
+    [IO.File]::WriteAllText($sizeResult, (ConvertTo-HarnessJsonText -Value $sizeUpdate.Result))
+    $oversizeShot = Join-Path $sizeUpdate.Dir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png'
+    & $big $oversizeShot
+    $shotTooBig = & $runReport @{ Result = $sizeResult; Baseline = $sizeUpdate.Root; UpdateBaseline = $true }
+    [IO.File]::WriteAllBytes($oversizeShot, $imgNew)
+    $oversizeReference = Join-Path $sizeUpdate.Prev.Dir 'scn-a/armed-0.png'
+    & $big $oversizeReference
+    $refTooBig = & $runReport @{ Result = $sizeResult; Baseline = $sizeUpdate.Root; UpdateBaseline = $true }
+    [IO.File]::WriteAllBytes($oversizeReference, $px5)
+    & $big (Join-Path $sizeUpdate.Prev.Dir 'scn-c/x.png')
+    $carryTooBig = & $runReport @{ Result = $sizeResult; Baseline = $sizeUpdate.Root; UpdateBaseline = $true }
+    & $add 'screenshots: shots and compared baseline files over 64 MiB are listed and block the update' $true (
+        $shotTooBig.Code -eq 2 -and $shotTooBig.Text -clike '*could not be compared: file over 64 MiB*' -and
+        $refTooBig.Code -eq 2 -and $refTooBig.Text -clike '*could not be compared: file over 64 MiB*')
+    & $add 'update: a carry-over file over 64 MiB is refused without publishing a generation' $true (
+        $carryTooBig.Code -eq 2 -and $carryTooBig.Text -clike '*baseline update FAILED:*scn-c/x.png: file over 64 MiB*' -and
+        (Resolve-HarnessSummaryBaseline $sizeUpdate.Root).Generation -ceq 'g0' -and @(Get-ChildItem -LiteralPath $sizeUpdate.Root -Directory -Force).Count -eq 1)
+    $root = Join-Path $invDir 'baseline-root'
+    $first = & $runReport @{ Result = $sceneFile; Baseline = $root }
+    & $add 'report.ps1: -Baseline of a root that is not there says no baseline yet, makes nothing and exits 0' $false ($first.Code -eq 0 -and $first.Text -clike '*- screenshots: 1 in the result, no baseline yet*' -and -not (Test-Path -LiteralPath $root))
+    $made = & $runReport @{ Result = $sceneFile; Baseline = $root; UpdateBaseline = $true }
+    $generation = (Get-Content -LiteralPath (Join-Path $root 'current.txt') -Raw).Trim()
+    & $add 'report.ps1: -UpdateBaseline makes the root, a generation and current.txt, and the report says which' $false (
+        $made.Code -eq 0 -and $made.Text -clike "*- baseline updated: $generation`n*" -and (Test-Path -LiteralPath (Join-Path $root "$generation/scn-a/armed-0.png")))
+    $again = & $runReport @{ Result = $sceneFile; Baseline = $root }
+    & $add 'report.ps1: the next report against that baseline has 0 changed and no screenshots section' $false ($again.Code -eq 0 -and $again.Text -clike "*- screenshots: 1 compared with baseline $generation, 0 changed over 5% (tolerance 24)*" -and $again.Text -cnotlike '*## Screenshots*')
+    $pointerBefore = [IO.File]::ReadAllText((Join-Path $root 'current.txt'))
+    $diff = & $runReport @{ Result = $changedFile; Baseline = $root }
+    & $add 'report.ps1: a changed screenshot is listed with its percent, now and baseline, and the exit code stays 0; the baseline is not touched' $false (
+        $diff.Code -eq 0 -and $diff.Text -clike '*## Screenshots to look at (1)*' -and $diff.Text -clike '*41.00%*' -and $diff.Text -clike "*baseline $generation/scn-a/armed-0.png*" -and [IO.File]::ReadAllText((Join-Path $root 'current.txt')) -ceq $pointerBefore -and
+        @(Get-ChildItem -LiteralPath $root -Directory).Count -eq 1)
+    $loose = & $runReport @{ Result = $changedFile; Baseline = $root; Threshold = '50' }
+    $strict = & $runReport @{ Result = $changedFile; Baseline = $root; Tolerance = '255' }
+    & $add 'report.ps1: -Threshold above the change, or -Tolerance 255, lists nothing' $false ($loose.Text -cnotlike '*## Screenshots*' -and $strict.Text -cnotlike '*## Screenshots*' -and $loose.Code -eq 0 -and $strict.Code -eq 0)
+    $newer = & $runReport @{ Result = $changedFile; Baseline = $root; UpdateBaseline = $true }
+    $generations = @(Get-ChildItem -LiteralPath $root -Directory | ForEach-Object { $_.Name })
+    & $add 'report.ps1: a second -UpdateBaseline makes a second generation and keeps the first' $false ($newer.Code -eq 0 -and $generations.Count -eq 2 -and $generations -ccontains $generation -and (Get-Content -LiteralPath (Join-Path $root 'current.txt') -Raw).Trim() -cne $generation)
+    [IO.File]::WriteAllBytes((Join-Path $changedDir 'renders/20261101-091244/run1/scn-a.shots/armed-0.png'), $px6)
+    $broken = & $runReport @{ Result = $changedFile; Baseline = $root; UpdateBaseline = $true }
+    & $add 'report.ps1: a failed -UpdateBaseline exits 2 and says so in the header' $true ($broken.Code -eq 2 -and $broken.Text -clike '*- baseline update FAILED: *' -and @(Get-ChildItem -LiteralPath $root -Directory).Count -eq 2)
+    $failedRoot = Join-Path $invDir 'baseline-fail'
+    $failedUpdate = & $runReport @{ Result = $failFile; Baseline = $failedRoot; UpdateBaseline = $true }
+    & $add 'report.ps1: a FAIL holds the update and leaves the baseline root absent' $true (
+        $failedUpdate.Code -eq 1 -and
+        [string]::Equals(($failedUpdate.Text -split "`n" | Where-Object { $_.StartsWith('- baseline ', [StringComparison]::Ordinal) }), '- baseline not updated: the report is FAIL, not PASS', [StringComparison]::Ordinal) -and
+        -not (Test-Path -LiteralPath $failedRoot))
+    & $add 'report.ps1: a -Baseline in the default REAPER resource directory is refused before the result is read, and nothing is made there' $true (
+        (Test-Refused { $null = & $runReport @{ Result = (Join-Path $invDir 'nope.json'); Baseline = (Join-Path $defaultDir 'baseline') } } '*-Baseline is the default REAPER resource directory*never touched*') -and -not (Test-Path -LiteralPath (Join-Path $defaultDir 'baseline')))
     $cases
 }
 
@@ -5545,7 +7106,7 @@ function Invoke-HarnessSelfTest {
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample },
             { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
-            { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-SummaryCases },
+            { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($group in $groups) {

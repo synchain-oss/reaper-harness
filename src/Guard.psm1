@@ -29,6 +29,7 @@ if (-not ('HarnessFileId' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class HarnessFileId {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
@@ -36,6 +37,20 @@ public static class HarnessFileId {
     static extern bool GetFileInformationByHandleEx(IntPtr handle, int infoClass, byte[] buffer, uint size);
     [DllImport("kernel32.dll")]
     static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+    public static string FinalPath(string path) {
+        IntPtr h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (h == new IntPtr(-1)) return null;
+        try {
+            var buffer = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandleW(h, buffer, (uint)buffer.Capacity, 0); // normalized, VOLUME_NAME_DOS
+            if (length == 0 || length >= (uint)buffer.Capacity) return null;
+            string full = buffer.ToString();
+            if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return @"\\" + full.Substring(8);
+            return full.StartsWith(@"\\?\", StringComparison.Ordinal) ? full.Substring(4) : null;
+        } finally { CloseHandle(h); }
+    }
     public static string Get(string path) {
         // FILE_READ_ATTRIBUTES, share everything, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (needed for directories)
         IntPtr h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
@@ -170,17 +185,19 @@ function Assert-HarnessOutsideDefaultDir([string]$CfgDir) {
 # be read proves nothing and is refused, as for -CfgDir: that of the default resource directory (it exists, so the
 # comparison has to be made), and that of the directory or of any parent on the way to the drive root. Nothing else is
 # asked of it: unlike -CfgDir it may be elsewhere under AppData or on a network drive, because REAPER never runs from it.
-function Assert-HarnessResultDir([string]$ResultDir) {
+# OptionName is the option the refusal names: report.ps1 asks the same of -Baseline, -Out and -Result.
+function Assert-HarnessResultDir([string]$ResultDir, [string]$OptionName = '-ResultDir') {
     $default = Get-HarnessDefaultCfgDir
+    $said = "$OptionName is the default REAPER resource directory, or below it, or points there: that directory is never touched"
+    if (Test-HarnessUnder $ResultDir $default) { Stop-Refuse $said }
     $real = Resolve-HarnessRealPath $ResultDir
-    $said = '-ResultDir is the default REAPER resource directory, or below it, or points there: that directory is never touched'
     if (Test-HarnessUnder $real (Resolve-HarnessRealPath $default)) { Stop-Refuse $said }
     $baseId = Get-HarnessFileIdentity $default
     if (-not $baseId) { return }
-    if ($baseId.StartsWith('ERROR:')) { Stop-Refuse "the default REAPER resource directory exists but its file identity cannot be read ($baseId), so -ResultDir cannot be proven not to be it" }
+    if ($baseId.StartsWith('ERROR:')) { Stop-Refuse "the default REAPER resource directory exists but its file identity cannot be read ($baseId), so $OptionName cannot be proven not to be it" }
     for ($p = $real; $p; $p = [IO.Path]::GetDirectoryName($p)) {
         $id = Get-HarnessFileIdentity $p
-        if ($id -and $id.StartsWith('ERROR:')) { Stop-Refuse "the file identity of -ResultDir or one of its parents cannot be read ($id), so it cannot be proven not to be the default REAPER resource directory" }
+        if ($id -and $id.StartsWith('ERROR:')) { Stop-Refuse "the file identity of $OptionName or one of its parents cannot be read ($id), so it cannot be proven not to be the default REAPER resource directory" }
         if ($id -ceq $baseId) { Stop-Refuse "$said (detected by file identity)" }
     }
 }

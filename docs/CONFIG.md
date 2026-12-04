@@ -2,7 +2,8 @@
 
 One JSON file describes what to test: the plugins, the track layouts and the scenarios. It is read strictly:
 an unknown key, a wrong type, a value out of range or a reference to something that does not exist is a usage
-error (exit code 64) and REAPER is never started. Every problem is listed at once.
+error (exit code 64) and REAPER is never started. Every problem is listed at once. The validator compares keys,
+allowed values and references ordinally, with case ignored where the corresponding rule allows it.
 
 `schema/config.schema.json` is a JSON Schema (draft 2020-12) of the structure. It is generated from the validator
 (`pwsh run.ps1 -WriteSchema`) and the self-test checks that it is current and that `Test-Json` agrees with the
@@ -140,7 +141,7 @@ its editor's look, for one). Each is copied into the private plugins directory b
 bundle is: an older copy is replaced, and the copy is checked against its source by its hash. A name has 1 to 120
 characters, none of `\ / : * ? " < > |` or a control character, and does not end in `.` or a space (Windows would
 read `Helper.dll.` as `Helper.dll`, and `...` as the directory itself); it is not the `bundle` of any plugin and is
-given once in a plugin (names are compared without regard to case, as Windows compares file names); several plugins
+given once in a plugin (names are compared ordinally without regard to case); several plugins
 may list the same name, which is copied once. These are usage errors (exit code 64).
 
 The preflight (the run is SKIPPED, REAPER never starts) refuses a resource that is not in `-PluginDir` as an entry of
@@ -267,17 +268,17 @@ A layout is a list of tracks in project order.
 
 | key | required | meaning |
 |---|---|---|
-| `name` | yes | unique within the layout; no double quotes or control characters |
+| `name` | yes | unique within the layout, also when case is ignored; no double quotes or control characters |
 | `source` | yes | the track carries the test signal |
 | `signal` | | this track's own signal: `seed`, `noiseDb`, `sine` replace the top-level ones; only on a `source` track |
 | `file` | | a WAV file the track plays instead of the test signal, relative to the configuration file; only on a `source` track and not together with `signal` (see [source files](#source-files)) |
 | `folder` | | a REAPER folder (bus) track |
-| `parent` | | name of the folder track above this one; children follow their folder directly |
+| `parent` | | name of the folder track above this one, exactly as written there (case included); children follow their folder directly |
 | `volume` | | linear track volume 0 … 4, default 1 |
 | `pan` | | -1 (left) … 1 (right), default 0 |
 | `mute` | | default false |
 | `masterSend` | | default true; false keeps the track out of the master (or out of its folder) |
-| `sends` | | sends to other tracks of the layout: `{ "to", "mode", "volume" }` |
+| `sends` | | sends to other tracks of the layout: `{ "to", "mode", "volume" }`; `to` names the track exactly (case included) |
 | `fx` | | the FX chain, in order |
 
 An FX is `{ "plugin": "<id>", "state": "<name>", "bypass": true|false, "params": { "<parameter name>": <value> } }`.
@@ -390,6 +391,10 @@ Every scenario has `id` and `kind`. The built-in kinds are `render`, `device`, `
 full speed; `1x` is REAPER's 1x offline render, at real-time speed but still an offline render; `online` is an online
 render, in real time. Whether a plugin is told that it runs offline depends on REAPER's preference to inform plugins
 of the offline rendering state, which the tool sets per scenario (`informOfflineState`, see [host](#host)).
+
+Optional `tags` selects groups of scenarios with `-Tags`. Give an array of 1 to 16 distinct strings.
+Each is case-sensitive and must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Matrix and variant expansions inherit
+their source scenario's tags.
 
 ### host
 
@@ -1073,6 +1078,8 @@ A negative case is a scenario that must come out a certain way: the same fields 
 |---|---|
 | `expect` | `PASS`, `FAIL`, `SKIPPED`, `INCOMPLETE` or `REFUSED` |
 | `expectDetail` | a .NET regex, case sensitive, that the outcome detail must match; one that matches the empty text (`.*`, `^`) would accept any reason and is refused |
+
+Configuration negative cases accept the same optional `tags` array as other scenarios.
 
 A negative row is PASS only when both the outcome and the detail match. Outcomes alone can come about without the
 case having run (a lock that was busy, a render that never started); a matching outcome with another detail is

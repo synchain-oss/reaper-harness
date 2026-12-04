@@ -6,6 +6,8 @@ Runs refused by a guard or stopped by a usage error (exit 64) write nothing. A r
 past the preflight writes its file, with `error` set and a verdict of at least INCOMPLETE; an error before that only
 reaches the console (exit 2). When the file itself cannot be written, the console says so and the verdict stands: a FAIL
 stays a FAIL (exit 1), anything else has no record and so no conclusion (exit 2).
+`report.ps1` reads such a file (`tool` `reaper-harness`, `schema` 1, not a listing) and writes a short Markdown
+report of it ([USAGE.md](USAGE.md#acceptance-report)).
 
 Local paths never appear in a result file: drive paths and UNC paths in any text, the `facts` of a row included, are
 replaced by `<path>`. A path can hold spaces, apostrophes, semicolons and commas, so what ends it is a closing quote,
@@ -23,9 +25,10 @@ kept render or of a parameter listing). A hash says nothing about the content it
 |---|---|---|
 | `schema` | integer | `1`; changes when a field changes meaning or goes away |
 | `tool` | string | `reaper-harness` |
-| `toolVersion` | string | the version of the harness (`0.2.0`) |
+| `toolVersion` | string | the version of the harness (`0.2.1`) |
 | `toolCommit` | string or null | the commit the harness ran from (40 hex digits), read from its own `.git` without running git: a `.git` directory or a `gitdir:` file (a worktree), `HEAD` as a commit or as a branch found as a loose ref or in `packed-refs`; null for anything else (no `.git`, an unusual layout). Changes not committed are not detected: the commit does not prove the code was exactly that |
 | `config` | string | `name` of the configuration |
+| `selection` | object or null | scenario selection, also present when SKIPPED. Listings use null. |
 | `buildLabel` | string | `-BuildLabel`, or derived from the plugin hashes: up to five plugins their hash prefixes joined by `-`, more plugins the first 12 hex digits of one hash over all of them |
 | `startedUtc` | string | ISO 8601 |
 | `reaper` | string | product version of `reaper.exe` (empty when not found) |
@@ -43,6 +46,17 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | `runs` | object[] | one per round |
 | `error` | string or null | why the run stopped on an unexpected error (paths masked); null otherwise |
 | `listing` | object or null | the parameter listing of `run.ps1 -List params` ([parameter listing](#parameter-listing)) or the class listing of `run.ps1 -List classes` ([class listing](#class-listing)); null for any other run |
+
+A scenario run's `selection` has these fields.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `only` | string or null | path-masked `-Only` regex, if supplied and nonempty |
+| `tags` | string array | deduplicated `-Tags` values, or an empty array |
+| `rerun` | string or null | `failed` for a failed-scenario rerun, also when nothing had failed and the whole selection ran |
+| `noNegative` | boolean | whether `-NoNegative` was supplied |
+| `repeat` | integer | requested number of rounds |
+| `scenarios` | string array | picked ids in run order, positive scenarios followed by negative cases |
 
 ## A round (`runs[]`)
 
@@ -66,7 +80,7 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | field | type | |
 |---|---|---|
 | `id` | string | scenario id, after matrix and variant expansion; `learn` for the learn launch (first, when any scenario needs it), `learn.1` … `learn.<n>` when learning took several launches ([`learnBatchSize`](CONFIG.md#limits)), one row each; `params` (last) in a [parameter listing](#parameter-listing); `classes` (the only one but `round-error`) in a [class listing](#class-listing); `round-error` (kind `internal`, last) when the round stopped on an unexpected error. A scenario that did not run for want of learned blocks says why and names the learn row: `not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)` |
-| `kind` | string | |
+| `kind` | string | the scenario's kind; `learn`, `internal`, `params` and `classes` are the kinds of the rows the tool writes itself, which no scenario has |
 | `status` | string | `PASS`, `FAIL` or `INCOMPLETE` |
 | `seconds` | number | |
 | `detail` | string | one line; for renders the comparer line (`identical= lag= maxdiff= head= frames= channels= rate= format= nonfinite= peak=`, then `rms=` and `nan= inf=` when they apply), then ` \| stem <track>: <its line>` per stem, then ` \| report <plugin>.<field>=<end> (+<growth>)` when the render is judged by a report, then `; probe: <n> files collected, <bytes> bytes` (`1 file` when it is one) and what was not collected with [probe](CONFIG.md#probes); `device` and `savereopen` end with `states saved back unchanged: <plugin> <state> <sha256>, ...` when the layout has states; `transport`: one part per state, joined by ` \| ` ([CONFIG.md](CONFIG.md#transport)), then `; shots: ...` when an image could not be kept or nothing was collected (`nothing collected: the capture service did not stop in time`, or `... the shot directory was replaced by a link or junction`) |
@@ -237,8 +251,10 @@ Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-r
 
 ```json
 {
-  "schema": 1, "tool": "reaper-harness", "toolVersion": "0.2.0", "toolCommit": "0123456789abcdef0123456789abcdef01234567",
+  "schema": 1, "tool": "reaper-harness", "toolVersion": "0.2.1", "toolCommit": "0123456789abcdef0123456789abcdef01234567",
   "config": "my-plugin", "buildLabel": "3f2a9c41b0de-77e10c5a9b13",
+  "selection": { "only": null, "tags": [], "rerun": null, "noNegative": false, "repeat": 1,
+                 "scenarios": ["chain-offline-48000", "neg-offset-1-sample"] },
   "startedUtc": "2026-11-01T09:12:44.1234567Z", "reaper": "7.82", "verdict": "PASS", "launches": 31,
   "skipReasons": [], "locks": ["Local\\ReaperHarness-gui"], "extensions": [],
   "plugins": [ { "id": "gain", "bundle": "My Gain.vst3", "layout": "bundle", "name": "VST3: My Gain (Me)",
