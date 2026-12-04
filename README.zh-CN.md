@@ -3,7 +3,7 @@
 在 Windows 上用 REAPER 无人值守地测试 VST3 插件：渲染对拍（null test）、旁路、存盘重开、反复加减实例。
 每次运行都用一份私有的、隔离的 REAPER 配置，不会碰你自己的 REAPER 设置。
 
-> **状态：** v0.2.0，第二个预览版（[CHANGELOG.md](CHANGELOG.md)）。只支持 Windows x64 和 VST3 效果器；真机只在 REAPER 7.82
+> **状态：** v0.2.1，第三个预览版（[CHANGELOG.md](CHANGELOG.md)）。只支持 Windows x64 和 VST3 效果器；真机只在 REAPER 7.82
 > 上测过。配置文件和结果文件都带 `schema: 1`：两种格式的改动要么向后兼容，要么升这个数字，并在 CHANGELOG 里写明怎么迁移。
 > 0.x 版本之间命令行参数仍可能变。
 
@@ -55,11 +55,19 @@ pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg 
 # 运行
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
+# 把一个结果文件做成简短的 Markdown 报告，并给出相对基线变了的截图（不会启动 REAPER）
+pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\reaper-harness\baseline
+
 # 工具自己的自测（不需要 REAPER）
 pwsh run.ps1 -SelfTest
 ```
 
+用 `-Tags` 选择带有指定标签的场景，或用 `-Rerun failed` 重跑失败和未完成的场景。
+参见[选择场景](docs/USAGE.md#picking-scenarios)。
+
 退出码：0 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
+
+`report.ps1` 把一个结果文件做成简短的报告，写出哪些没通过、哪些截图有变化（[验收报告](docs/USAGE.md#acceptance-report)）；退出码：0 全部 PASS，1 FAIL，2 INCOMPLETE，3 SKIPPED，64 被护栏拒绝或用法错误。
 
 ## 在你的插件项目里使用
 

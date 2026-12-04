@@ -41,6 +41,18 @@ $script:ShotReasons = [ordered]@{
     exists      = 'its file was there already and is never overwritten'
 }
 
+# The report decoder uses the same CRC table as the encoder without loading the capture service.
+$script:PngCrcSource = @'
+    static readonly uint[] CrcTable = MakeCrcTable();
+    static uint[] MakeCrcTable()
+    {
+        var t = new uint[256];
+        for (uint n = 0; n < 256; n++) { uint c = n; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[n] = c; }
+        return t;
+    }
+'@
+function Get-HarnessPngCrcSource { $script:PngCrcSource }
+
 $script:ServiceSource = @'
 using System;
 using System.Globalization;
@@ -256,13 +268,7 @@ public sealed class HarnessCapture
         finally { DeleteDC(dc); }
     }
 
-    static readonly uint[] CrcTable = MakeCrcTable();
-    static uint[] MakeCrcTable()
-    {
-        var t = new uint[256];
-        for (uint n = 0; n < 256; n++) { uint c = n; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1; t[n] = c; }
-        return t;
-    }
+    /* PNG CRC table */
     static void BigEndian(byte[] b, int at, uint v) { b[at] = (byte)(v >> 24); b[at + 1] = (byte)(v >> 16); b[at + 2] = (byte)(v >> 8); b[at + 3] = (byte)v; }
     static void Chunk(Stream s, string type, byte[] data)
     {
@@ -300,7 +306,7 @@ public sealed class HarnessCapture
 
 function Initialize-HarnessCapture {
     if ('HarnessCapture' -as [type]) { return }
-    try { Add-Type -TypeDefinition $script:ServiceSource -ErrorAction Stop }
+    try { Add-Type -TypeDefinition ($script:ServiceSource.Replace('    /* PNG CRC table */', (Get-HarnessPngCrcSource))) -ErrorAction Stop }
     catch { throw "the capture service could not be built: $($_.Exception.Message -replace '\s+', ' ')" }
 }
 
@@ -413,4 +419,4 @@ function Get-HarnessShotFacts {
         })
 }
 
-Export-ModuleMember -Function Initialize-HarnessCapture, Get-HarnessCapturePlan, Read-HarnessShotAnswer, Test-HarnessShotImage, Get-HarnessShotFacts, New-HarnessShotFact
+Export-ModuleMember -Function Initialize-HarnessCapture, Get-HarnessCapturePlan, Read-HarnessShotAnswer, Test-HarnessShotImage, Get-HarnessShotFacts, New-HarnessShotFact, Get-HarnessPngCrcSource

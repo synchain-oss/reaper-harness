@@ -4,7 +4,8 @@
 # reaper-harness: drives a real REAPER through a private configuration to test VST3 plugins. See docs/USAGE.md.
 #   pwsh run.ps1 -Config <config.json> -CfgDir <private configuration directory> -PluginDir <directory with the .vst3
 #                bundles> -ResultDir <directory> [-SkipMarker <path>]... [-ExtraGuiLock <Local\name>]... [-Only <id regex>]
-#                [-Repeat <n>] [-NoNegative] [-BuildLabel <label>] [-KeepWork] [-ReaperExe <reaper.exe>]
+#                [-Tags <tag,tag...>] [-Rerun failed] [-Repeat <n>] [-NoNegative] [-BuildLabel <label>]
+#                [-KeepWork] [-ReaperExe <reaper.exe>]
 #   pwsh run.ps1 -List params -Config ... -CfgDir ... -PluginDir ... -ResultDir ... [-ListPlugin <id,id...>]
 #                [-ListParam <name> | -ListParamFile <file of names>] [-ListValues <v,v...>]
 #                lists the parameters of the configured plugins (one learn launch under every guard; no scenario runs)
@@ -29,6 +30,8 @@ param(
     [string[]]$SkipMarker = @(),
     [string[]]$ExtraGuiLock = @(),
     [string]$Only = '',
+    [string]$Tags = '',
+    [string]$Rerun = '',
     [int]$Repeat = 1,
     [switch]$NoNegative,
     [string]$BuildLabel = '',
@@ -68,13 +71,16 @@ Import-Module (Join-Path $PSScriptRoot 'src/Suite.psm1') -ErrorAction Stop
 
 try {
     $listRequest = Test-HarnessListRequest -Bound $PSBoundParameters # $null without -List
+    $baseDir = (Get-Location -PSProvider FileSystem).ProviderPath
     $params = @{
-        CfgDir = $CfgDir; Config = [IO.Path]::GetFullPath($Config); PluginDir = [IO.Path]::GetFullPath($PluginDir); ResultDir = [IO.Path]::GetFullPath($ResultDir)
+        CfgDir = $CfgDir; Config = [IO.Path]::GetFullPath($Config, $baseDir); PluginDir = [IO.Path]::GetFullPath($PluginDir, $baseDir); ResultDir = [IO.Path]::GetFullPath($ResultDir, $baseDir)
         ReaperExe = $ReaperExe; SkipMarker = $SkipMarker; ExtraGuiLock = $ExtraGuiLock; Only = $Only; Repeat = $Repeat; NoNegative = $NoNegative; BuildLabel = $BuildLabel; KeepWork = $KeepWork
         List = $listRequest
     }
+    foreach ($option in 'Tags', 'Rerun') { if ($PSBoundParameters.ContainsKey($option)) { $params[$option] = $PSBoundParameters[$option] } }
     $outcome = Invoke-HarnessSuite @params
     $exitCode = Complete-HarnessRun -Outcome $outcome -ResultDir $params.ResultDir
+    Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config
 } catch {
     $message = Hide-HarnessPaths $_.Exception.Message
     if ($message -like 'REFUSED:*' -or $message -like 'USAGE:*') { Write-Host $message; exit 64 }

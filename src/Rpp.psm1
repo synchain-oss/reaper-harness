@@ -52,7 +52,7 @@ function Get-HarnessBlockTextSha([string[]]$BlockLines) {
 }
 
 # Whether an FX is written bypassed: its own flag, or the scenario's bypass ('*' = every FX, or plugin ids)
-function Test-HarnessFxBypassed($Effect, [string[]]$Bypass = @()) { [bool]($Effect.Bypass -or ('*' -cin $Bypass) -or ($Effect.Plugin -cin $Bypass)) }
+function Test-HarnessFxBypassed($Effect, [string[]]$Bypass = @()) { [bool]($Effect.Bypass -or ([Array]::IndexOf(@($Bypass), '*') -ge 0) -or ([Array]::IndexOf(@($Bypass), [string]$Effect.Plugin) -ge 0)) }
 
 # Quotes a value for an .rpp line. Names come from the validated configuration (no double quotes, no control
 # characters); paths come from this tool.
@@ -129,12 +129,12 @@ function New-HarnessProjectText {
         & $add "    VOLPAN $(Format-Number $vol) $(Format-Number $t.Pan) -1 -1 1"
         & $add "    MUTESOLO $($t.Mute ? 1 : 0) 0 0"
         & $add "    ISBUS $($flags[$i])"
-        & $add "    SEL $($t.Name -cin $Stems ? 1 : 0)"
+        & $add "    SEL $([Array]::IndexOf(@($Stems), $t.Name) -ge 0 ? 1 : 0)"
         & $add '    NCHAN 2'
         # Sends are receives of the receiving track: source track index (0-based), mode, volume, pan 0, ...
         for ($s = 0; $s -lt $Layout.Tracks.Count; $s++) {
             foreach ($send in $Layout.Tracks[$s].Sends) {
-                if ($send.To -ceq $t.Name) { & $add "    AUXRECV $s $($script:SendMode[$send.Mode]) $(Format-Number $send.Volume) 0 0 0 0 0 0 -1:U 0 -1 ''" }
+                if ([string]::Equals($send.To, $t.Name, [StringComparison]::Ordinal)) { & $add "    AUXRECV $s $($script:SendMode[$send.Mode]) $(Format-Number $send.Volume) 0 0 0 0 0 0 -1:U 0 -1 ''" }
             }
         }
         & $add "    MAINSEND $($t.MasterSend ? 1 : 0) 0"

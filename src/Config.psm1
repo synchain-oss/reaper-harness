@@ -34,6 +34,7 @@ function SAny([object[]]$Options, [string]$Label, [string]$Doc = '') { @{ t = 'a
 function SRef([string]$Name) { @{ t = 'ref'; name = $Name } }
 
 $script:IdPattern = '^[a-z][a-z0-9-]{0,39}$'
+$script:TagPattern = '^[a-z0-9][a-z0-9._-]{0,31}$'
 $script:ScenarioIdPattern = '^[a-z0-9][a-z0-9-]{0,59}$'
 $script:StatePattern = '^[a-z0-9][a-z0-9-]{0,39}$'
 $script:TrackNamePattern = '^[^"\u0000-\u001f]{1,64}$'
@@ -48,8 +49,17 @@ $script:Modes = 'offline', '1x', 'online'
 $script:Expectable = 'PASS', 'FAIL', 'SKIPPED', 'INCOMPLETE', 'REFUSED'
 $script:BuiltinKinds = 'render', 'device', 'savereopen', 'instances', 'transport'
 $script:InternalKinds = 'hang', 'guard' # built-in negative cases only; never accepted from a configuration file
+# The kinds of the rows the harness writes itself (learning, a round's own error, the two listings). No scenario may
+# have one, so the kind of a row in a result file tells those rows apart: extensions cannot register them
+# (Extensions.psm1) and report.ps1 groups rows by them (Summary.psm1). This is the one list of them.
+$script:RowKinds = 'learn', 'internal', 'params', 'classes'
 $script:SendModes = @{ post = 0; prefx = 1; pre = 3 } # REAPER's send modes: post-fader, pre-FX, post-FX (pre-fader)
 $script:JsfxNames = 'harness-pdc-delay' # the JSFX in jsfx/ a configuration can name (the others are tools of the transport kind)
+
+function Get-HarnessTagPattern { $script:TagPattern }
+function Get-HarnessScenarioIdPattern { $script:ScenarioIdPattern }
+function Get-HarnessRowKinds { , [string[]]$script:RowKinds }
+function Get-TagSpec { SArr (SStr $script:TagPattern) -Min 1 -Max 16 -Unique }
 
 function New-HarnessSpec {
     $defs = [ordered]@{}
@@ -177,7 +187,7 @@ function New-HarnessSpec {
     $stemProps = [ordered]@{ track = (SStr $script:TrackNamePattern); compare = (SStr -Enum 'reference', 'none' -Doc 'reference: with the same stem of the reference render (default unless the scenario compares with none); none: on its own') }
     foreach ($e in $criteria.GetEnumerator()) { $stemProps[$e.Key] = $e.Value }
     $defs.stem = SAny @((SStr $script:TrackNamePattern), (SObj $stemProps @('track'))) 'a track name or { track, criteria }'
-    $common = { [ordered]@{ id = (SStr $script:ScenarioIdPattern); kind = (SStr -Enum $args[0]) } }
+    $common = { [ordered]@{ id = (SStr $script:ScenarioIdPattern); kind = (SStr -Enum $args[0]); tags = (Get-TagSpec) } }
     $Kinds = [ordered]@{}
     # The render criteria are fields of the scenario itself (not an "expect" object): in negative cases "expect" is
     # the expected outcome
@@ -262,7 +272,7 @@ function Test-SpecValue($Spec, $Value, [string]$Path, [Collections.Generic.List[
         }
         'object' {
             if ($Value -isnot [System.Collections.IDictionary]) { $Problems.Add("${Path}: must be an object"); return }
-            foreach ($k in $Value.get_Keys()) { if ($k -cnotin @($Spec.props.get_Keys())) { $Problems.Add("${Path}: unknown key '$k'") } }
+            foreach ($k in $Value.get_Keys()) { if ([Array]::IndexOf(@($Spec.props.get_Keys()), $k) -lt 0) { $Problems.Add("${Path}: unknown key '$k'") } }
             foreach ($r in $Spec.req) { if (-not $Value.Contains($r)) { $Problems.Add("${Path}: missing '$r'") } }
             foreach ($k in $Spec.props.get_Keys()) { if ($Value.Contains($k)) { Test-SpecValue $Spec.props[$k] $Value[$k] "$Path.$k" $Problems $Kinds } }
         }
@@ -279,14 +289,16 @@ function Test-SpecValue($Spec, $Value, [string]$Path, [Collections.Generic.List[
             if ($Value.Count -lt $Spec.min) { $Problems.Add("${Path}: needs at least $($Spec.min) item$($Spec.min -eq 1 ? '' : 's')") }
             if ($Spec.max -and $Value.Count -gt $Spec.max) { $Problems.Add("${Path}: has more than $($Spec.max) item$($Spec.max -eq 1 ? '' : 's')") }
             if ($Spec.unique) {
-                $texts = @($Value | ForEach-Object { Get-SpecText $_ })
-                if (@($texts | Sort-Object -Unique -CaseSensitive).Count -ne $texts.Count) { $Problems.Add("${Path}: items must be unique") }
+                $texts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($item in $Value) {
+                    if (-not $texts.Add((Get-SpecText $item))) { $Problems.Add("${Path}: items must be unique"); break }
+                }
             }
             for ($i = 0; $i -lt $Value.Count; $i++) { Test-SpecValue $Spec.items $Value[$i] "$Path[$i]" $Problems $Kinds }
         }
         'string' {
             if ($Value -isnot [string]) { $Problems.Add("${Path}: must be a string"); return }
-            if ($Spec.enum.Count -and $Value -cnotin $Spec.enum) { $Problems.Add("${Path}: must be one of $($Spec.enum -join ', ')") }
+            if ($Spec.enum.Count -and [Array]::IndexOf($Spec.enum, $Value) -lt 0) { $Problems.Add("${Path}: must be one of $($Spec.enum -join ', ')") }
             if ($Spec.pattern -and -not (Test-Pattern $Value $Spec.pattern)) { $Problems.Add("${Path}: '$Value' does not match $($Spec.pattern)") }
         }
         'integer' {
@@ -320,7 +332,7 @@ function Test-SpecValue($Spec, $Value, [string]$Path, [Collections.Generic.List[
 function Test-SpecShape($Spec, $Value) {
     $s = ($Spec.t -eq 'ref') ? $script:Spec.Defs[$Spec.name] : $Spec
     switch ($s.t) {
-        'object' { return $Value -is [System.Collections.IDictionary] -and @($Value.get_Keys() | Where-Object { $_ -cin @($s.props.get_Keys()) }).Count -gt 0 }
+        'object' { return $Value -is [System.Collections.IDictionary] -and @($Value.get_Keys() | Where-Object { [Array]::IndexOf(@($s.props.get_Keys()), $_) -ge 0 }).Count -gt 0 }
         'map' { return $Value -is [System.Collections.IDictionary] }
         'array' { return $Value -is [object[]] }
         'string' { return $Value -is [string] }
@@ -336,7 +348,7 @@ function Test-ScenarioItem($Value, [string]$Path, [Collections.Generic.List[stri
     if ($Value -isnot [System.Collections.IDictionary]) { $Problems.Add("${Path}: must be an object"); return }
     $Kind = $Value['kind']
     if ($Kind -isnot [string]) { $Problems.Add("${Path}: missing 'kind' (a string)"); return }
-    if ($Kind -cin $script:BuiltinKinds) {
+    if ([Array]::IndexOf($script:BuiltinKinds, $Kind) -ge 0) {
         $kindSpec = $Negative ? (Get-NegativeKindSpec $Kind) : $script:Spec.Kinds[$Kind]
         return Test-SpecValue $kindSpec $Value $Path $Problems $Kinds
     }
@@ -344,11 +356,12 @@ function Test-ScenarioItem($Value, [string]$Path, [Collections.Generic.List[stri
         $Id = $Value['id']
         if ($Id -isnot [string] -or -not (Test-Pattern $Id $script:ScenarioIdPattern)) { $Problems.Add("${Path}: 'id' must match $($script:ScenarioIdPattern)") }
         if ($Negative) {
-            if ($Value['expect'] -cnotin $script:Expectable) { $Problems.Add("${Path}: 'expect' must be one of $($script:Expectable -join ', ')") }
+            if ([Array]::IndexOf($script:Expectable, $Value['expect']) -lt 0) { $Problems.Add("${Path}: 'expect' must be one of $($script:Expectable -join ', ')") }
             if ($Value['expectDetail'] -isnot [string]) { $Problems.Add("${Path}: missing 'expectDetail' (a regex string)") }
         }
+        if ($Value.Contains('tags')) { Test-SpecValue (Get-TagSpec) $Value['tags'] "$Path.tags" $Problems }
         $copy = [ordered]@{}
-        foreach ($k in $Value.get_Keys()) { if ($k -cnotin 'id', 'kind', 'expect', 'expectDetail') { $copy[$k] = $Value[$k] } }
+        foreach ($k in $Value.get_Keys()) { if ($k -cnotmatch '\A(?:id|kind|expect|expectDetail|tags)\z') { $copy[$k] = $Value[$k] } }
         try { foreach ($x in @(& $Kinds[$Kind].Validate $copy)) { if ($x) { $Problems.Add("${Path}: $x") } } }
         catch { $Problems.Add("${Path}: the validator of extension kind '$Kind' threw: $($_.Exception.Message)") }
         return
@@ -411,6 +424,7 @@ function ConvertTo-ScenarioSchema([switch]$Negative) {
     }
     $req = $Negative ? @('id', 'kind', 'expect', 'expectDetail') : @('id', 'kind')
     $Props = [ordered]@{ id = [ordered]@{ type = 'string'; pattern = $script:ScenarioIdPattern }; kind = [ordered]@{ type = 'string'; not = [ordered]@{ enum = @($script:InternalKinds) } } }
+    $Props.tags = ConvertTo-SchemaNode (Get-TagSpec)
     if ($Negative) { $Props.expect = [ordered]@{ enum = @($script:Expectable) }; $Props.expectDetail = [ordered]@{ type = 'string' } }
     [ordered]@{ type = 'object'; required = $req; properties = $Props; allOf = @($branches) }
 }
@@ -489,12 +503,12 @@ function New-RenderDefaults {
 
 # A residual that is reported, not judged: maxDiffDb is the word "report", exactly (criteria built by hand are not
 # validated, so no other spelling may mean it).
-function Test-HarnessResidualReported($Holder) { $Holder.maxDiffDb -is [string] -and $Holder.maxDiffDb -ceq 'report' }
+function Test-HarnessResidualReported($Holder) { $Holder.maxDiffDb -is [string] -and [string]::Equals($Holder.maxDiffDb, 'report', [StringComparison]::Ordinal) }
 
 # Whether a render scenario reports a residual: its own, or one of a stem compared with the reference.
 function Test-HarnessScenarioReports($Scenario) {
     if (Test-HarnessResidualReported $Scenario) { return $true }
-    foreach ($st in @($Scenario.stems)) { if ($st.Compare -ceq 'reference' -and (Test-HarnessResidualReported $st.Criteria)) { return $true } }
+    foreach ($st in @($Scenario.stems)) { if ([string]::Equals($st.Compare, 'reference', [StringComparison]::Ordinal) -and (Test-HarnessResidualReported $st.Criteria)) { return $true } }
     $false
 }
 function New-HostDefaults { [pscustomobject]@{ AnticipativeFx = $true; RunFxWhenStopped = $true; InformOfflineState = $true } }
@@ -505,8 +519,8 @@ function ConvertTo-Bypass($Value, [string]$Path, $LayoutPlugins, $Problems, $All
     if ($Value -is [bool]) { return , @('*') }
     $ids = @($Value | ForEach-Object { [string]$_ })
     foreach ($i in $ids) {
-        if ($i -cnotin $AllPlugins) { $Problems.Add("${Path}: plugin '$i' is not defined in plugins") }
-        elseif ($null -ne $LayoutPlugins -and $i -cnotin $LayoutPlugins) { $Problems.Add("${Path}: plugin '$i' is not used in that layout") }
+        if ([Array]::IndexOf(@($AllPlugins), $i) -lt 0) { $Problems.Add("${Path}: plugin '$i' is not defined in plugins") }
+        elseif ($null -ne $LayoutPlugins -and [Array]::IndexOf(@($LayoutPlugins), $i) -lt 0) { $Problems.Add("${Path}: plugin '$i' is not used in that layout") }
     }
     , $ids
 }
@@ -523,10 +537,13 @@ function ConvertTo-ParamTable($Raw) {
     $params
 }
 
-# Parameters of one FX (pure): Top over Base, names in the order of Sort-Object -CaseSensitive.
+# Parameters of one FX (pure): Top over Base, names in the order of Sort-Object -CaseSensitive (-Stable: names that
+# sort equal, such as two that differ only by an ignorable character, keep their input order).
 function Merge-HarnessParams($Base, $Top) {
     $params = [System.Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-    foreach ($pn in @(@($Base.get_Keys()) + @($Top.get_Keys()) | Sort-Object -Unique -CaseSensitive)) { $params[$pn] = $Top.Contains($pn) ? $Top[$pn] : $Base[$pn] }
+    foreach ($pn in @(@($Base.get_Keys()) + @($Top.get_Keys()) | Sort-Object -CaseSensitive -Stable)) {
+        if (-not $params.Contains($pn)) { $params[$pn] = $Top.Contains($pn) ? $Top[$pn] : $Base[$pn] }
+    }
     $params
 }
 
@@ -649,13 +666,13 @@ function ConvertTo-ScenarioProbe($Raw, [string]$Path, $UsedIn, $PluginTable, [st
     $probe = Get-LayoutProbe $UsedIn $PluginTable
     if (-not $probe.get_Count()) { $Problems.Add("$Path.probe: layout '$($UsedIn.Id)' uses no plugin that declares probe variables"); return $null }
     foreach ($pluginId in @($probe.get_Values() | ForEach-Object { $_.Plugin } | Select-Object -Unique)) {
-        $uses = @($UsedIn.Tracks | ForEach-Object { $_.Fx } | Where-Object { $_.Plugin -ceq $pluginId }).Count
+        $uses = @($UsedIn.Tracks | ForEach-Object { $_.Fx } | Where-Object { [string]::Equals($_.Plugin, $pluginId, [StringComparison]::Ordinal) }).Count
         if ($uses -ne 1) { $Problems.Add("$Path.probe: the layout uses '$pluginId' $uses times; a plugin told its paths needs exactly one instance") }
     }
     $dirs = @($probe.get_Values() | Where-Object { $_.Kind -ceq 'dir' }).Count
     if ($dirs -gt 1) { $Problems.Add("$Path.probe: the plugins of the layout declare $dirs dir variables; a render collects one directory") }
     # The dry reference has no FX; a repeat or a compare variant would render the plugin a second time without them
-    if ($CompareKind -cin 'repeat', 'variant') { $Problems.Add("$Path.probe: a render that sets probe variables compares with ""dry"" or ""none"": a repeat or a compare variant would load the plugin again without them") }
+    if ([Array]::IndexOf(@('repeat', 'variant'), $CompareKind) -ge 0) { $Problems.Add("$Path.probe: a render that sets probe variables compares with ""dry"" or ""none"": a repeat or a compare variant would load the plugin again without them") }
     if ($Raw -is [bool]) { return $probe }
     Merge-HarnessProbe $probe (ConvertTo-ProbeOverrides $Raw "$Path.probe" $probe $UsedIn.Id $Problems)
 }
@@ -669,12 +686,12 @@ function ConvertTo-ReportCriteria($Raw, [string]$Path, $PluginTable, $UsedIn, $P
     foreach ($pluginId in $Raw.get_Keys()) {
         $rep = $PluginTable.Contains($pluginId) ? $PluginTable[$pluginId].Report : $null
         if ($null -eq $rep) { $Problems.Add("$Path.${pluginId}: plugin '$pluginId' $($PluginTable.Contains($pluginId) ? 'declares no report' : 'is not defined in plugins')"); continue }
-        $uses = $UsedIn ? @($UsedIn.Tracks | ForEach-Object { $_.Fx } | Where-Object { $_.Plugin -ceq $pluginId }).Count : 1
+        $uses = $UsedIn ? @($UsedIn.Tracks | ForEach-Object { $_.Fx } | Where-Object { [string]::Equals($_.Plugin, $pluginId, [StringComparison]::Ordinal) }).Count : 1
         if ($uses -ne 1) { $Problems.Add("$Path.${pluginId}: the layout uses '$pluginId' $uses times; a judged report needs exactly one instance") }
         $out[$pluginId] = [ordered]@{}
         foreach ($f in $Raw[$pluginId].get_Keys()) {
             $p = "$Path.$pluginId.$f"
-            if ($f -cnotin $rep.Fields) { $Problems.Add("${p}: '$f' is not one of the report's fields") }
+            if ([Array]::IndexOf($rep.Fields, $f) -lt 0) { $Problems.Add("${p}: '$f' is not one of the report's fields") }
             $c = $Raw[$pluginId][$f]
             if ($c.get_Count() -eq 0) { $Problems.Add("${p}: needs delta or value") }
             $bounds = @{}
@@ -717,9 +734,10 @@ function ConvertTo-Layout([string]$Id, $Raw, $Plugins, $Signal, $Problems) {
         $parent = Get-Or $t 'parent' ''
         if ($parent) {
             if (-not $names.ContainsKey($parent)) { $Problems.Add("${Path}: parent '$parent' is not a track listed before this one") }
+            elseif (-not [string]::Equals($names[$parent].Name, $parent, [StringComparison]::Ordinal)) { $Problems.Add("${Path}: parent '$parent' must match the track name '$($names[$parent].Name)' exactly (case included)") }
             elseif (-not $names[$parent].Folder) { $Problems.Add("${Path}: parent '$parent' is not a folder track") }
-            elseif ($parent -cnotin $open) { $Problems.Add("${Path}: tracks of folder '$parent' must follow it without other tracks in between") }
-            else { while ($open.Count -and $open[$open.Count - 1] -cne $parent) { $open.RemoveAt($open.Count - 1) } }
+            elseif (-not $open.Contains($parent)) { $Problems.Add("${Path}: tracks of folder '$parent' must follow it without other tracks in between") }
+            else { while ($open.Count -and -not [string]::Equals($open[$open.Count - 1], $parent, [StringComparison]::Ordinal)) { $open.RemoveAt($open.Count - 1) } }
         } else { $open.Clear() }
         $fxList = [Collections.Generic.List[object]]::new()
         $j = 0
@@ -749,16 +767,18 @@ function ConvertTo-Layout([string]$Id, $Raw, $Plugins, $Signal, $Problems) {
         $i++
     }
     foreach ($t in $tracks) {
-        if ($t.Folder -and -not @($tracks | Where-Object { $_.Parent -ceq $t.Name }).Count) { $Problems.Add("layouts.${Id}: folder track '$($t.Name)' has no tracks in it") }
+        if ($t.Folder -and -not @($tracks | Where-Object { [string]::Equals($_.Parent, $t.Name, [StringComparison]::Ordinal) }).Count) { $Problems.Add("layouts.${Id}: folder track '$($t.Name)' has no tracks in it") }
         foreach ($s in $t.Sends) {
             if (-not $names.ContainsKey($s.To)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to '$($s.To)', which is not a track of this layout") }
-            elseif ($s.To -ceq $t.Name) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to itself") }
+            elseif (-not [string]::Equals($names[$s.To].Name, $s.To, [StringComparison]::Ordinal)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to '$($s.To)', which must match the track name '$($names[$s.To].Name)' exactly (case included)") }
+            elseif ([string]::Equals($s.To, $t.Name, [StringComparison]::Ordinal)) { $Problems.Add("layouts.${Id}: track '$($t.Name)' sends to itself") }
         }
     }
     $loop = Find-RoutingCycle $tracks.ToArray()
     if ($loop) { $Problems.Add("layouts.${Id}: the routing has a loop: $loop") }
     if (-not @($tracks | Where-Object { $_.Source }).Count) { $Problems.Add("layouts.${Id}: no track has source: true, so nothing would be rendered") }
-    [pscustomobject]@{ Id = $Id; Tracks = $tracks.ToArray(); Plugins = @($tracks | ForEach-Object { $_.Fx } | ForEach-Object { $_.Plugin } | Sort-Object -Unique -CaseSensitive) }
+    $usedPlugins = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    [pscustomobject]@{ Id = $Id; Tracks = $tracks.ToArray(); Plugins = @($tracks | ForEach-Object { $_.Fx } | ForEach-Object { $_.Plugin } | Where-Object { $usedPlugins.Add($_) } | Sort-Object -CaseSensitive -Stable) }
 }
 
 # Signal flow between tracks: a send goes from its track to the receiving one; a track with its master / parent send
@@ -767,7 +787,7 @@ function Find-RoutingCycle([object[]]$Nodes) {
     $edges = @{}
     foreach ($t in $Nodes) {
         $out = [Collections.Generic.List[string]]::new()
-        foreach ($s in $t.Sends) { if ($s.To -cne $t.Name) { $out.Add($s.To) } }
+        foreach ($s in $t.Sends) { if (-not [string]::Equals($s.To, $t.Name, [StringComparison]::Ordinal)) { $out.Add($s.To) } }
         if ($t.Parent -and $t.MasterSend) { $out.Add($t.Parent) }
         $edges[$t.Name] = $out
     }
@@ -810,7 +830,7 @@ function Expand-Matrix($Raw) {
     }
     , @(foreach ($o in $out) {
         $copy = [ordered]@{}
-        foreach ($k in $Raw.get_Keys()) { if ($k -cne 'matrix') { $copy[$k] = $Raw[$k] } }
+        foreach ($k in $Raw.get_Keys()) { if (-not [string]::Equals($k, 'matrix', [StringComparison]::Ordinal)) { $copy[$k] = $Raw[$k] } }
         $copy['id'] = [string]$Raw['id'] + $o.suffix
         foreach ($k in $o.picked.get_Keys()) { $copy[$k] = $o.picked[$k] }
         $copy
@@ -861,14 +881,14 @@ function ConvertTo-Host($Raw) {
 function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $PluginTable, $Limits, $Problems, [hashtable]$Kinds) {
     $Plugins = @($PluginTable.get_Keys())
     $Kind = [string]$Raw['kind']
-    $o = [ordered]@{ id = [string]$Raw['id']; kind = $Kind; negative = $Negative; builtin = $false }
+    $o = [ordered]@{ id = [string]$Raw['id']; kind = $Kind; negative = $Negative; builtin = $false; tags = [string[]]@(Get-Or $Raw 'tags' @()) }
     if ($Negative) {
         $o.expect = [string]$Raw['expect']; $o.expectDetail = [string]$Raw['expectDetail']
         # A regex that matches the empty text (nothing at all, .*, ^, a?) matches every reason: the case would pass on its outcome alone
         try { if ([regex]::IsMatch('', $o.expectDetail)) { $Problems.Add("${Path}: expectDetail must not match an empty text: it would accept any reason") } }
         catch { $Problems.Add("${Path}: expectDetail is not a valid regex") }
     }
-    if ($Kind -cnotin $script:BuiltinKinds) {
+    if ([Array]::IndexOf($script:BuiltinKinds, $Kind) -lt 0) {
         # Extension kinds: a string 'layout' is checked here and its plugin variants are learned like any other
         if ($Raw['layout'] -is [string]) {
             $o.layout = $Raw['layout']
@@ -907,7 +927,7 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 }
             }
             $Channels = $o.mono ? 1 : 2
-            $hasRef = $o.compare.Kind -ne 'none'
+            $hasRef = -not [string]::Equals($o.compare.Kind, 'none', [StringComparison]::Ordinal)
             $crit = ConvertTo-Criteria $Raw (New-CriteriaDefaults) $Path $Channels $hasRef $Problems
             foreach ($k in $crit.get_Keys()) { $o[$k] = $crit[$k] }
             # A stem takes the scenario's maxDiffDb, lag, peakMaxDb and notSilent unless it gives its own; levels and
@@ -921,17 +941,17 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 $sp = "$Path.stems[$si]"
                 $sraw = ($st -is [string]) ? [ordered]@{ track = $st } : $st
                 $tn = [string]$sraw['track']
-                if ($layout -and -not @($layout.Tracks | Where-Object { $_.Name -ceq $tn }).Count) { $Problems.Add("${sp}: '$tn' is not a track of layout '$($o.layout)'") }
+                if ($layout -and -not @($layout.Tracks | Where-Object { [string]::Equals($_.Name, $tn, [StringComparison]::Ordinal) }).Count) { $Problems.Add("${sp}: '$tn' is not a track of layout '$($o.layout)'") }
                 if ($tn -cnotmatch $script:StemNamePattern -or $tn.Contains("`n")) { $Problems.Add("${sp}: '$tn' cannot name a stem file: use letters, digits, space and ( ) + _ . - only, not ending in a space or a dot") }
-                if ($tn -ieq 'Master') { $Problems.Add("${sp}: a track named Master cannot be a stem (REAPER names the master file so)") }
+                if ([string]::Equals($tn, 'Master', [StringComparison]::OrdinalIgnoreCase)) { $Problems.Add("${sp}: a track named Master cannot be a stem (REAPER names the master file so)") }
                 if ($seenStems.ContainsKey($tn.ToLowerInvariant())) { $Problems.Add("${sp}: '$tn' is listed twice (file names ignore case)") }
                 $seenStems[$tn.ToLowerInvariant()] = $true
                 $sc = [string](Get-Or $sraw 'compare' ($hasRef ? 'reference' : 'none'))
-                if ($sc -eq 'reference' -and -not $hasRef) { $Problems.Add("${sp}: compare reference needs a reference, but the scenario compares with none") }
-                if ($sc -eq 'reference' -and $o.compare.Kind -eq 'variant' -and $variantLayout -and -not @($variantLayout.Tracks | Where-Object { $_.Name -ceq $tn }).Count) {
+                if ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal) -and -not $hasRef) { $Problems.Add("${sp}: compare reference needs a reference, but the scenario compares with none") }
+                if ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal) -and [string]::Equals($o.compare.Kind, 'variant', [StringComparison]::Ordinal) -and $variantLayout -and -not @($variantLayout.Tracks | Where-Object { [string]::Equals($_.Name, $tn, [StringComparison]::Ordinal) }).Count) {
                     $Problems.Add("${sp}: the layout compared with ('$($o.compare.Layout)') has no track '$tn'")
                 }
-                $sCrit = ConvertTo-Criteria $sraw $stemBase $sp $Channels ($sc -eq 'reference') $Problems
+                $sCrit = ConvertTo-Criteria $sraw $stemBase $sp $Channels ([string]::Equals($sc, 'reference', [StringComparison]::Ordinal)) $Problems
                 $stems.Add([pscustomobject]@{ Track = $tn; Compare = $sc; Criteria = [pscustomobject]$sCrit })
                 $si++
             }
@@ -941,12 +961,12 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
             $reports = Test-HarnessScenarioReports $o
             # The second render would be the driver's render step and the first -renderproject: a difference between the
             # two ways of rendering would read as a plugin that is not deterministic
-            if ($o.report.get_Count() -and $o.compare.Kind -eq 'repeat' -and $reports) { $Problems.Add("$Path.report: a repeat that reports its residual cannot judge plugin reports as well: its two renders would be made in two different ways") }
+            if ($o.report.get_Count() -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::Ordinal) -and $reports) { $Problems.Add("$Path.report: a repeat that reports its residual cannot judge plugin reports as well: its two renders would be made in two different ways") }
             $o.probe = ConvertTo-ScenarioProbe (Get-Or $Raw 'probe' $null) $Path $layout $PluginTable $o.compare.Kind $Problems
             $o.mutate = $null
             $o.keep = [bool](Get-Or $Raw 'keep' $false)
             $o.keepFirst = [bool](Get-Or $Raw 'keepFirst' $false)
-            if ($Raw.Contains('keepFirst') -and -not ($o.keep -and $o.compare.Kind -eq 'repeat' -and $reports)) { $Problems.Add("$Path.keepFirst: needs keep true, compare ""repeat"" and maxDiffDb ""report"" (on the scenario or a stem compared with the reference)") }
+            if ($Raw.Contains('keepFirst') -and -not ($o.keep -and [string]::Equals($o.compare.Kind, 'repeat', [StringComparison]::Ordinal) -and $reports)) { $Problems.Add("$Path.keepFirst: needs keep true, compare ""repeat"" and maxDiffDb ""report"" (on the scenario or a stem compared with the reference)") }
             # Per leg: the frames of the tail at this leg's rate
             $o.tailSeconds = [double](Get-Or $Raw 'tailSeconds' 0)
             $o.tailFrames = [long][Math]::Round($o.tailSeconds * $o.sr, [MidpointRounding]::AwayFromZero)
@@ -961,7 +981,7 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
         }
         'instances' {
             $o.plugins = @(Get-Or $Raw 'plugins' $Plugins | ForEach-Object { [string]$_ })
-            foreach ($i in $o.plugins) { if ($i -cnotin $Plugins) { $Problems.Add("${Path}.plugins: plugin '$i' is not defined in plugins") } }
+            foreach ($i in $o.plugins) { if ([Array]::IndexOf($Plugins, $i) -lt 0) { $Problems.Add("${Path}.plugins: plugin '$i' is not defined in plugins") } }
             foreach ($k in 'cycles', 'warmup', 'play', 'maxHandleGrowth', 'maxPrivateGrowthMB') { $o[$k] = Get-Or $Raw $k $Limits.instances[$k] }
             if ([int]$o.warmup -ge [int]$o.cycles) { $Problems.Add("${Path}: warmup ($($o.warmup)) must be smaller than cycles ($($o.cycles))") }
         }
@@ -971,7 +991,7 @@ function ConvertTo-Scenario($Raw, [string]$Path, [bool]$Negative, $Layouts, $Plu
                 $names = @($layout.Tracks | ForEach-Object { $_.Name })
                 if ($Raw.Contains('track')) {
                     $o.track = [string]$Raw['track']
-                    if ($o.track -cnotin $names) { $Problems.Add("$Path.track: '$($o.track)' is not a track of layout '$($o.layout)'") }
+                    if ([Array]::IndexOf($names, $o.track) -lt 0) { $Problems.Add("$Path.track: '$($o.track)' is not a track of layout '$($o.layout)'") }
                 } elseif ($names.Count -eq 1) { $o.track = $names[0] }
                 else { $Problems.Add("${Path}: layout '$($o.layout)' has $($names.Count) tracks: name the tested one in 'track'") }
             }
@@ -994,7 +1014,7 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
     $seen = @{}
     $judged = 0
     $shotCount = 0
-    $trackFx = @($UsedIn ? @($UsedIn.Tracks | Where-Object { $_.Name -ceq $TestedTrack } | Select-Object -First 1 | ForEach-Object { $_.Fx }) : @())
+    $trackFx = @($UsedIn ? @($UsedIn.Tracks | Where-Object { [string]::Equals($_.Name, $TestedTrack, [StringComparison]::Ordinal) } | Select-Object -First 1 | ForEach-Object { $_.Fx }) : @())
     $out = for ($i = 0; $i -lt $Raw.Count; $i++) {
         $r = $Raw[$i]
         $p = "$Path.states[$i]"
@@ -1007,7 +1027,7 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
         $win = $null
         if ($null -ne $w) {
             $judged++
-            $at = @(for ($k = 0; $k -lt $trackFx.Count; $k++) { if ($trackFx[$k].Plugin -ceq $w['plugin']) { $k } })
+            $at = @(for ($k = 0; $k -lt $trackFx.Count; $k++) { if ([string]::Equals($trackFx[$k].Plugin, $w['plugin'], [StringComparison]::Ordinal)) { $k } })
             if ($UsedIn -and $at.Count -ne 1) { $Problems.Add("$p.windows.plugin: '$($w['plugin'])' is on the tested track $($at.Count) times; its window needs exactly one") }
             $win = [pscustomobject]@{ Plugin = [string]$w['plugin']; Count = [int]$w['count']; HoldMs = [int](Get-Or $w 'holdMs' 0); MaxBlockDiff = [int](Get-Or $w 'maxBlockDiff' 4); Fx = ($at.Count ? $at[0] : -1)
                 Capture = [int[]]@(Get-Or $w 'capture' @() | ForEach-Object { [int]$_ }) }
@@ -1032,7 +1052,7 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
             if ($e.get_Count() -eq 0) { $Problems.Add("$p.expect: needs at least one of called, input, channels, monitoring, report") }
             $x = [pscustomobject]@{ Called = (Get-Or $e 'called' $null); Input = (Get-Or $e 'input' $null); Channels = (Get-Or $e 'channels' $null); Monitoring = (Get-Or $e 'monitoring' $null) }
             if ($false -eq $x.Called -and ($null -ne $x.Input -or $null -ne $x.Channels)) { $Problems.Add("$p.expect: called false leaves no input to judge: drop input and channels, or expect called true") }
-            if ('silent' -ceq $x.Input -and $null -ne $x.Channels) { $Problems.Add("$p.expect: channels describe a signal, and input silent says there is none") }
+            if ([string]::Equals('silent', $x.Input, [StringComparison]::Ordinal) -and $null -ne $x.Channels) { $Problems.Add("$p.expect: channels describe a signal, and input silent says there is none") }
         }
         $crit = ConvertTo-ReportCriteria (Get-Or $e 'report' $null) "$p.expect.report" $PluginTable $UsedIn $Problems
         [pscustomobject]@{ Name = $stateName; Transport = [string]$r['transport']; Arm = [bool]$r['arm']; Monitor = [string]$r['monitor']; Samples = $samples; Windows = $win; Report = $crit; Expect = $x }
@@ -1046,7 +1066,7 @@ function ConvertTo-TransportStates([object[]]$Raw, [string]$Path, [int]$Sr, [int
 # The variants of one scenario item, checked once before its matrix is expanded: @{ Id; Fx (plugin -> @{ State; Params });
 # Bypass; Probe (name -> override) } each. None when the item has none, or when its layout is not defined (a problem of its own already).
 function ConvertTo-Variants($ScenarioRaw, [string]$Path, $Layouts, $PluginTable, $Problems) {
-    if ($ScenarioRaw['kind'] -cne 'render' -or -not $ScenarioRaw.Contains('variants')) { return , @() }
+    if (-not [string]::Equals($ScenarioRaw['kind'], 'render', [StringComparison]::Ordinal) -or -not $ScenarioRaw.Contains('variants')) { return , @() }
     if (-not $ScenarioRaw.Contains('compare')) { $Problems.Add("${Path}: a scenario with variants needs compare (`"none`" to only render)") }
     $layoutId = [string]$ScenarioRaw['layout']
     if (-not $Layouts.Contains($layoutId)) { return , @() }
@@ -1064,7 +1084,7 @@ function ConvertTo-Variants($ScenarioRaw, [string]$Path, $Layouts, $PluginTable,
         foreach ($pluginId in @($rawFx.get_Keys())) {
             $fp = "$vp.fx.$pluginId"
             if (-not $PluginTable.Contains($pluginId)) { $Problems.Add("${fp}: plugin '$pluginId' is not defined in plugins"); continue }
-            if ($pluginId -cnotin $used) { $Problems.Add("${fp}: plugin '$pluginId' is not used in layout '$layoutId'"); continue }
+            if ([Array]::IndexOf($used, $pluginId) -lt 0) { $Problems.Add("${fp}: plugin '$pluginId' is not used in layout '$layoutId'"); continue }
             $vState = [string](Get-Or $rawFx[$pluginId] 'state' '')
             if ($vState -and -not $PluginTable[$pluginId].States.Contains($vState)) { $Problems.Add("${fp}: plugin '$pluginId' has no state '$vState'") }
             $vParams = ConvertTo-ParamTable (Get-Or $rawFx[$pluginId] 'params' $null)
@@ -1108,7 +1128,7 @@ function New-HarnessVariantLayout($BaseLayout, $Variant) {
 # Two bypass lists as one (pure): '*' (every FX) wins, otherwise each plugin id once, in order
 function Join-HarnessBypass([string[]]$ScenarioBypass, [string[]]$VariantBypass) {
     $ids = @(@($ScenarioBypass) + @($VariantBypass) | Where-Object { $_ })
-    if ('*' -cin $ids) { return , @('*') }
+    if ([Array]::IndexOf($ids, '*') -ge 0) { return , @('*') }
     , @($ids | Select-Object -Unique)
 }
 
@@ -1120,7 +1140,7 @@ function New-HarnessVariantScenario($Scenario, $Variant, $BaseLayout) {
     $s.variant = $Variant.Id
     $s.variantLayout = New-HarnessVariantLayout $BaseLayout $Variant
     $s.bypass = Join-HarnessBypass $Scenario.bypass $Variant.Bypass
-    if ($s.compare.Kind -ceq 'variant' -and $s.compare.SameLayout -and -not $s.compare.OwnBypass) { $c = $s.compare.PSObject.Copy(); $c.Bypass = $s.bypass; $s.compare = $c }
+    if ([string]::Equals($s.compare.Kind, 'variant', [StringComparison]::Ordinal) -and $s.compare.SameLayout -and -not $s.compare.OwnBypass) { $c = $s.compare.PSObject.Copy(); $c.Bypass = $s.bypass; $s.compare = $c }
     # A new map: the legs of a matrix and the other variants share the scenario's
     if ($Variant.PSObject.Properties['Probe'] -and $Variant.Probe.get_Count() -and $s.probe) { $s.probe = Merge-HarnessProbe $s.probe $Variant.Probe }
     $s
@@ -1150,7 +1170,7 @@ function Test-HarnessDisplays([object[]]$Layouts, $Problems) {
                 if ($null -eq $d) { continue }
                 $k = "$($fx.Variant)`n$pn"
                 if (-not $first.ContainsKey($k)) { $first[$k] = $d; continue }
-                if ($first[$k] -cne $d -and -not $told.ContainsKey($k)) {
+                if (-not [string]::Equals($first[$k], $d, [StringComparison]::Ordinal) -and -not $told.ContainsKey($k)) {
                     $told[$k] = $true # once per setting
                     $Problems.Add("plugin '$($fx.Plugin)' parameter '$pn' at $($fx.Params[$pn].Normalized.ToString('R', [Globalization.CultureInfo]::InvariantCulture)) is asked to show both '$($first[$k])' and '$d': one learned setting has one display text")
                 }
@@ -1183,9 +1203,11 @@ function Test-HarnessConfigData {
     Test-SpecValue $script:Spec.Root $Raw 'config' $Problems $Kinds
     if ($Problems.Count) { return [pscustomobject]@{ Problems = $Problems.ToArray(); Config = $null } }
     $Plugins = ConvertTo-Plugins $Raw.plugins $Problems
-    $bundles = @($Plugins.get_Values() | Where-Object { $_.Bundle } | ForEach-Object { $_.Bundle.ToLowerInvariant() })
-    if (@($bundles | Sort-Object -Unique).Count -ne $bundles.Count) { $Problems.Add('config.plugins: two plugins use the same bundle') }
-    foreach ($p in @($Plugins.get_Values())) { foreach ($n in $p.Resources) { if ($n.ToLowerInvariant() -cin $bundles) { $Problems.Add("config.plugins.$($p.Id).resources: '$n' is the bundle of a plugin") } } }
+    $bundles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $duplicateBundle = $false
+    foreach ($p in $Plugins.get_Values()) { if ($p.Bundle -and -not $bundles.Add($p.Bundle)) { $duplicateBundle = $true } }
+    if ($duplicateBundle) { $Problems.Add('config.plugins: two plugins use the same bundle') }
+    foreach ($p in @($Plugins.get_Values())) { foreach ($n in $p.Resources) { if ($bundles.Contains($n)) { $Problems.Add("config.plugins.$($p.Id).resources: '$n' is the bundle of a plugin") } } }
     $sig = Get-Or $Raw 'signal' $null
     $Signal = [pscustomobject]@{
         Seconds = [double](Get-Or $sig 'seconds' $script:Defaults.signal.seconds); Seed = [uint32](Get-Or $sig 'seed' $script:Defaults.signal.seed); NoiseDb = [double](Get-Or $sig 'noiseDb' $script:Defaults.signal.noiseDb)
@@ -1224,8 +1246,8 @@ function Test-HarnessConfigData {
     $seen = @{}
     foreach ($s in $all) {
         if ($s.id.Length -gt 80) { $Problems.Add("scenario id '$($s.id)' is longer than 80 characters after matrix and variant expansion") }
-        if ($s.id -cin 'learn', 'round-error') { $Problems.Add("scenario id '$($s.id)' is the id of a row the tool writes") }
-        elseif ($s.id -cin $reserved) { $Problems.Add("scenario id '$($s.id)' is reserved for a built-in negative case") }
+        if ([Array]::IndexOf(@('learn', 'round-error'), $s.id) -ge 0) { $Problems.Add("scenario id '$($s.id)' is the id of a row the tool writes") }
+        elseif ([Array]::IndexOf($reserved, $s.id) -ge 0) { $Problems.Add("scenario id '$($s.id)' is reserved for a built-in negative case") }
         if ($seen.ContainsKey($s.id)) { $Problems.Add("scenario id '$($s.id)' is used twice") }
         $seen[$s.id] = $true
     }
@@ -1251,5 +1273,5 @@ function Read-HarnessConfigExtensions([Parameter(Mandatory)][string]$Path) {
     [pscustomobject]@{ Modules = @(Get-Or $ext 'modules' @()); Lua = @(Get-Or $ext 'lua' @()); ConfigDir = (Split-Path -Parent ([IO.Path]::GetFullPath($Path))) }
 }
 
-Export-ModuleMember -Function Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
-    Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames
+Export-ModuleMember -Function Get-HarnessRowKinds, Read-HarnessConfig, Read-HarnessConfigExtensions, Test-HarnessConfigData, Get-HarnessConfigSpec, ConvertTo-HarnessJsonSchema, Get-HarnessBuiltinNegatives,
+    Get-HarnessTagPattern, Get-HarnessScenarioIdPattern, Get-HarnessConfigDefaults, Get-HarnessDryLayout, Stop-Usage, Find-RoutingCycle, ConvertTo-ChannelNumber, Get-HarnessParamNamePattern, Test-HarnessResidualReported, Test-HarnessScenarioReports, Get-HarnessPluginEnvNames

@@ -4,7 +4,7 @@ Unattended REAPER host tests for VST3 plugins on Windows: render null tests, byp
 reopen, instance churn. Every run uses a private, isolated REAPER configuration and never touches
 your own REAPER setup.
 
-> **Status:** v0.2.0, the second preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3 effects only;
+> **Status:** v0.2.1, the third preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3 effects only;
 > real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a change to
 > either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
 > line may still change between 0.x versions.
@@ -71,11 +71,21 @@ pwsh run.ps1 -List classes -Config my-plugin.json -CfgDir D:\reaper-harness\cfg 
 # run
 pwsh run.ps1 -Config my-plugin.json -CfgDir D:\reaper-harness\cfg -PluginDir D:\build\VST3 -ResultDir D:\reaper-harness\results
 
+# a short Markdown report of a result file, with the screenshots that changed against a baseline (never starts REAPER)
+pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\reaper-harness\baseline
+
 # the self-test of the harness itself (no REAPER needed)
 pwsh run.ps1 -SelfTest
 ```
 
+Use `-Tags` to select tagged scenarios or `-Rerun failed` to rerun failures and incomplete scenarios.
+See [picking scenarios](docs/USAGE.md#picking-scenarios).
+
 Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE, 3 SKIPPED, 64 refused or usage error.
+
+`report.ps1` turns one result file into a short report of what did not pass and which screenshots changed
+([acceptance report](docs/USAGE.md#acceptance-report)); it exits 0 all PASS, 1 FAIL, 2 INCOMPLETE, 3 SKIPPED,
+64 refused or usage error.
 
 ## Using it in your plugin project
 

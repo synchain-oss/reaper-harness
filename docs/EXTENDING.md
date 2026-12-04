@@ -16,8 +16,8 @@ Everything about extensions is checked before REAPER starts, and every problem i
 - a module that does not export `Register-HarnessExtension`, whose registration throws or returns something else
   than the contract below, or whose file name is the name of one of the harness's own modules;
 - a kind name that is built in (`render`, `device`, `savereopen`, `instances`, `transport`, and the internal `hang`,
-  `guard`) or
-  registered by another extension; an extension name used twice;
+  `guard`), registered by another extension, or the kind of rows the harness writes itself (`learn`, `internal`,
+  `params`, `classes`: a result file tells those rows apart by their kind); an extension name used twice;
 - a Lua step name that the driver already has or another file declares.
 
 Extensions run with your rights, inside the harness process (modules) and inside REAPER (Lua files). Only list
@@ -52,14 +52,14 @@ Export-ModuleMember -Function Register-HarnessExtension
 ### Validate
 
 Called once per scenario or negative case of the kind while the configuration is read. `$Item` is an ordered
-dictionary of the scenario's fields other than `id`, `kind`, `expect` and `expectDetail`, as parsed from JSON
+dictionary of the scenario's fields other than `id`, `kind`, `tags`, `expect` and `expectDetail`, as parsed from JSON
 (integers are `[long]`, numbers `[double]`, objects ordered dictionaries, arrays `object[]`). Return one string per
-problem; they are listed with the scenario's path. The harness checks `id` (and, for negative cases, `expect` and
-`expectDetail`) itself, and a string field `layout` against the layouts.
+problem; they are listed with the scenario's path. The harness checks `id` and `tags` itself, plus `expect` and
+`expectDetail` for negative cases. It checks a string field `layout` against the layouts.
 
 ### Run
 
-Called with the round context and the scenario. The scenario has `id`, `kind`, `raw` (the dictionary from the
+Called with the round context and the scenario. The scenario has `id`, `kind`, `tags`, `raw` (the dictionary from the
 configuration, all fields), `layout` when it has one, and `negative`, `expect`, `expectDetail` for negative cases.
 Return an outcome made with `& $Ctx.Api.Outcome <PASS|FAIL|INCOMPLETE> '<one line>' [<facts>]`. Anything else, or
 an exception, is recorded as INCOMPLETE. The detail and every string in the facts go into the result file with local
