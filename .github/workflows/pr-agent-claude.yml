@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 #
-# Second pr-agent for cross-checking: Claude Haiku 5.5 (effort high) on Claude API credit (organisation secret
+# Second pr-agent for cross-checking: Claude Haiku 5.5 (effort xhigh) on Claude API credit (organisation secret
 # CLAUDE_API_KEY_FOR_PR_REVIEW), pay per use. Runs on PRs to every base and again on every push to the PR; promotion
 # PRs (dev -> prod), drafts, forks and bot PRs are skipped by the called workflow. It only comments: not a required
 # check and not part of the merge criteria.
@@ -30,9 +30,10 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@070537914c9af4c2742b8fc5c7f63e06daef82ae # v1.3.3
+    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@5d411aa54da0f04eb7fd0ded19e804b79c1d7dde # v1.3.4
     with:
       provider: anthropic
+      reasoning_effort: xhigh
       base_branches: '["*"]'
       secondary_on_bases: '["dev"]'
       describe: false
