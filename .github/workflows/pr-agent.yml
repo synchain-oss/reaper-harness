@@ -30,7 +30,7 @@ jobs:
       contents: read
       issues: write
       pull-requests: write
-    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@070537914c9af4c2742b8fc5c7f63e06daef82ae # v1.3.3
+    uses: Synchain-oss/ci-workflows/.github/workflows/pr-agent.yml@5d411aa54da0f04eb7fd0ded19e804b79c1d7dde # v1.3.4
     with:
       provider: opencode-go
       describe: false
