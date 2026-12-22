@@ -66,7 +66,7 @@ function Test-ModuleRules {
     $modRoot = Get-HarnessRepoRoot
     $modSign = Get-HarnessSignoff
     $modHead = 'a' * 40
-    $mod = @{ Privacy = @{ Code = 0; Out = ''; Err = '' }; GraphQl = $null; Paged = $null; CheckRuns = $null; LatestOnly = $null; Runs = @{ total_count = 0; workflow_runs = @() }; ExtraReview = $null; Edit = { param($edits) } }
+    $mod = @{ Privacy = @{ Code = 0; Out = ''; Err = '' }; GraphQl = $null; MergeBase = 'feature/example'; Paged = $null; CheckRuns = $null; LatestOnly = $null; Runs = @{ total_count = 0; workflow_runs = @() }; ExtraReview = $null; Edit = { param($edits) } }
     $modRoutes = [ordered]@{
         '^gh api boom$'                   = { @{ Code = 2; Out = ''; Err = "boom`nsecond line" } }
         '^gh api longboom$'               = { @{ Code = 2; Out = ''; Err = 'e' * 9000 } }
@@ -76,6 +76,8 @@ function Test-ModuleRules {
         'collaborators/[^/]+/permission'   = { @{ Code = 0; Out = 'read'; Err = '' } }
         'actions/runs\?head_sha=' = { $mod.Runs }
         'commits/\S+/check-runs'           = { param($argv) if ($mod.LatestOnly -and ($argv -join ' ') -notmatch 'filter=all') { return $mod.LatestOnly }; $mod.CheckRuns }
+        '^gh api repos/o/r/pulls/7$'        = { @{ base = @{ ref = $mod.MergeBase } } }
+        '^gh api -X (?:POST|PATCH|PUT) repos/o/r/' = { @{ ok = $true } }
         'pulls/7/comments'                 = { Read-HarnessFixture 'review-comments.json' }
         'pulls/7/reviews'                  = { $list = Read-HarnessFixture 'reviews.json'; if ($mod.ExtraReview) { @($list) + @($mod.ExtraReview) } else { $list } }
         'issues/7/comments'                = { Read-HarnessFixture 'issue-comments.json' }
@@ -132,6 +134,47 @@ function Test-ModuleRules {
         Add-HarnessCase $modCases 'graphql: errors in the answer are an error' $true ((Get-ThrownMessage { Invoke-HarnessGraphQL -Query 'query { x }' }) -match '^GraphQL error: bad query$')
         $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
         Add-HarnessCase $modCases 'graphql: an answer without errors passes through' $false (-not (Invoke-HarnessGraphQL -Query 'query { x }').data.ok)
+        $mod.GraphQl = $null
+        # writes: a list of what is sent; everything else is refused in the one function that writes, and nothing is sent
+        foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/merges' }, @{ M = 'PATCH'; P = 'repos/o/r/git/refs/heads/dev' }, @{ M = 'POST'; P = 'repos/o/r/git/refs' },
+                @{ M = 'PUT'; P = 'repos/o/r/contents/README.md' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/update-branch' }, @{ M = 'POST'; P = 'repos/o/r/merge-upstream' },
+                @{ M = 'PUT'; P = 'repos/o/r/pulls/7' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge/x' }, @{ M = 'PATCH'; P = 'repos/o/r' })) {
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ sha = $modHead } }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is refused, nothing is sent" $true ($modRefusal -match '^Refused: .* is not one of the writes' -and $modLog.Count -eq $modBefore)
+        }
+        $mod.MergeBase = 'feature/example'
+        foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/pulls' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/issues/7/comments' }, @{ M = 'POST'; P = 'repos/o/r/pulls/7/comments/9/replies' })) {
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body $(if ($modWrite.P -match 'pulls$') { @{ body = 'x'; base = 'feature/example' } } else { @{ body = 'x' } }) }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is sent" $false ([bool]$modRefusal)
+        }
+        foreach ($modClosed in 'dev', 'prod', 'feat/other') {
+            $mod.MergeBase = $modClosed; $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method PUT -Path 'repos/o/r/pulls/7/merge' -Body @{ sha = $modHead } }
+            Add-HarnessCase $modCases "api write: a merge request for a PR into $modClosed is refused, nothing is sent" $true ($modRefusal -match '^Refused: a merge request only goes into feature/<name>' -and @($modLog | Select-Object -Skip $modBefore | Where-Object { $_ -match ' -X ' }).Count -eq 0)
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method POST -Path 'repos/o/r/pulls' -Body @{ title = 'x'; base = $modClosed } }
+            Add-HarnessCase $modCases "api write: opening a PR into $modClosed is refused, nothing is sent" $true ($modRefusal -match '^Refused: a PR is only opened into feature/<name>' -and $modLog.Count -eq $modBefore)
+        }
+        $modResolve = 'mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id } } }'
+        foreach ($modQuery in @(
+                @{ Name = 'a merge'; Text = 'mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }' },
+                @{ Name = 'a merge behind a thread mutation'; Text = $modResolve -replace ' \}$', ' mergePullRequest(input: { pullRequestId: $thread }) { clientMutationId } }' },
+                @{ Name = 'a thread mutation in another letter case'; Text = $modResolve -creplace 'resolveReviewThread', 'ResolveReviewThread' })) {
+            $modBefore = $modLog.Count
+            $modMutation = Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modQuery.Text }
+            Add-HarnessCase $modCases "graphql: $($modQuery.Name) is refused, nothing is sent" $true ($modMutation -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
+        }
+        foreach ($modKey in 'base', 'state') {
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method PATCH -Path 'repos/o/r/pulls/7' -Body @{ body = 'x'; $modKey = 'dev' } }
+            Add-HarnessCase $modCases "api write: changing the $modKey of a PR is refused, nothing is sent" $true ($modRefusal -match '^Refused: of a PR only the title and the body' -and $modLog.Count -eq $modBefore)
+        }
+        $modBefore = $modLog.Count
+        $modDirect = Get-ThrownMessage { Invoke-HarnessApiWrite -Method POST -Path 'graphql' -Body @{ query = 'mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }' } }
+        Add-HarnessCase $modCases 'graphql: a merge given straight to the write function is refused, nothing is sent' $true ($modDirect -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
+        $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
+        Add-HarnessCase $modCases 'graphql: resolving a review thread is sent' $false ($null -ne (Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modResolve }))
         $mod.GraphQl = $null
         # GraphQL pages: the second page is asked for with the cursor of the first, its nodes count; every page is asked for this PR
         $modAsked = [System.Collections.Generic.List[string]]::new()
@@ -205,6 +248,9 @@ function Test-ModuleRules {
         # a tool that falls over gives no answer to any of these cases: each one turns red under its own name instead of ending the self-test
         $modErr = { param($text, $merge = $false, $exactly = $false) try { (@(Get-MessageErrors $text -Merge:$merge -ExactlyOne:$exactly)) -join ' | ' } catch { "threw: $($_.Exception.Message)" } }
         Add-HarnessCase $modCases 'message: a clean message has no problem' $false ((& $modErr $modOk) -ne '')
+        $modRead = { param($text) try { (Get-HarnessMessageCheck -Message $text).text } catch { "threw: $($_.Exception.Message)" } }
+        Add-HarnessCase $modCases 'message: the text handed back is what the rules read, without invisible characters' $true (Test-HarnessSameText (& $modRead ($modOk -replace 'Body', "Bo$([char]0x200B)dy")) $modOk)
+        Add-HarnessCase $modCases 'message: a text with a control character is refused, not handed back' $true ((& $modRead ($modOk -replace 'Body', "Bo$([char]27)dy")) -match '^threw: .*control character U\+001B')
         Add-HarnessCase $modCases 'message: an AI attribution trailer' $true ((& $modErr "$modOk`n$modAi") -match 'AI attribution trailers are not allowed')
         Add-HarnessCase $modCases 'message: an AI session trailer' $true ((& $modErr "$modOk`n$modSession") -match 'AI attribution trailers are not allowed')
         Add-HarnessCase $modCases 'message: an AI trailer in other letter case' $true ((& $modErr "$modOk`n$($modAi.ToUpperInvariant())") -match 'AI attribution trailers are not allowed')

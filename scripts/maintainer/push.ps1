@@ -6,16 +6,16 @@
 #   - the gh credential resolves to the maintainer (GH_TOKEN of this process) and every push URL and fetch URL of origin
 #     names that maintainer and this repository (git's credential helper picks the credential by the user name in the URL);
 #   - the branch name passes the public-text gate; the working tree is clean (the commits are what is pushed);
-#   - every new commit (not on origin/feature/v1, not on the remote branch) has the maintainer as author and committer
+#   - every new commit (not on origin/dev, not on the feature line given with -Line, not on the remote branch) has the maintainer as author and committer
 #     and passes the message rules of scripts/check-commits.mjs (subject, sign-off, no AI attribution, privacy);
 #   - scripts/check-privacy.mjs --commits finds nothing in those commits;
 #   - scripts/check-secrets.mjs proves that the pinned gitleaks really scanned them and found nothing (HARNESS_GITLEAKS / git config harness.gitleaks).
 # The push itself goes through the pre-push hook as usual; there is no --no-verify.
-#   pwsh scripts/maintainer/push.ps1 [-Repo <worktree>]
+#   pwsh scripts/maintainer/push.ps1 -Line feature/<name> [-Repo <worktree>]
 #   pwsh scripts/maintainer/push.ps1 -SelfTest
 
 [CmdletBinding()]
-param([switch]$SelfTest, [string]$Repo)
+param([switch]$SelfTest, [string]$Repo, [string]$Line)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -42,7 +42,7 @@ function Assert-PushUrl {
     }
 }
 
-<# New commits: reachable from the head, not from origin/feature/v1 and not from the remote branch. #>
+<# New commits: reachable from the head, not from origin/dev (the line may have been updated from it), its feature line or the remote branch. #>
 function Get-NewCommits {
     param([Parameter(Mandatory)][string]$Worktree, [Parameter(Mandatory)][string[]]$RevArgs)
     $format = "--format=$($RecordSep)%H$($FieldSep)%an$($FieldSep)%ae$($FieldSep)%cn$($FieldSep)%ce$($FieldSep)%P$($FieldSep)%B"
@@ -68,7 +68,8 @@ function Get-CommitProblems {
 }
 
 function Invoke-Push {
-    param([Parameter(Mandatory)][string]$Worktree)
+    param([Parameter(Mandatory)][string]$Worktree, [AllowEmptyString()][string]$Line)
+    if (-not (Test-HarnessFeatureLine $Line)) { throw "-Line must be feature/<name> (the line this branch belongs to), got '$Line'" }
     Initialize-HarnessIdentity
     Assert-PushUrl $Worktree
     $branch = (Invoke-HarnessGit @('symbolic-ref', '--quiet', '--short', 'HEAD') -Repo $Worktree -AllowFail).Out.Trim()
@@ -78,10 +79,10 @@ function Invoke-Push {
     if ($dirty) { throw 'The working tree is not clean: commit or clean up before pushing' }
     $headSha = (Invoke-HarnessGit @('rev-parse', 'HEAD') -Repo $Worktree).Out.Trim()
     Invoke-HarnessGitLocked {
-        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') -Repo $Worktree | Out-Null
+        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev', "+refs/heads/${Line}:refs/remotes/origin/$Line") -Repo $Worktree | Out-Null
     } | Out-Null
     $remote = (Invoke-HarnessGit @('ls-remote', '--heads', 'origin', "refs/heads/$branch") -Repo $Worktree).Out.Trim()
-    $range = @($headSha, '--not', 'origin/feature/v1')
+    $range = @($headSha, '--not', 'origin/dev', "origin/$Line")
     if ($remote) {
         $old = ($remote -split '\s+')[0]
         if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $old, $headSha) -Repo $Worktree -AllowFail).Code -ne 0) {
@@ -91,7 +92,7 @@ function Invoke-Push {
         $range += $old
     }
     $commits = @(Get-NewCommits -Worktree $Worktree -RevArgs $range)
-    if (-not $commits.Count) { throw "No new commits relative to origin/feature/v1: nothing to push" }
+    if (-not $commits.Count) { throw "No new commits relative to origin/dev and origin/${Line}: nothing to push" }
     $bad = foreach ($c in $commits) {
         $p = @(Get-CommitProblems $c)
         if ($p.Count) { "$($c.Sha.Substring(0, 7)): $($p -join '; ')" }
@@ -156,12 +157,12 @@ function Invoke-SelfTest {
         $lockNames = [System.Collections.Generic.List[string]]::new()
         Set-HarnessLockImpl { param($name, $sb) $lockNames.Add($name); & $sb }
         # a refusal comes back as text: a run that was meant to pass then turns its own case red, by name
-        $run = { $log.Clear(); try { Invoke-Push -Worktree 'wt' } catch { "threw: $($_.Exception.Message)" } }
+        $run = { $log.Clear(); try { Invoke-Push -Worktree 'wt' -Line 'feature/example' } catch { "threw: $($_.Exception.Message)" } }
         $r = & $run
         $push = @($log | Where-Object { $_ -match ' push ' })
         Add-HarnessCase $cases 'new branch: pushes the checked commit to refs/heads/feat/<slug> after the secret scan of only the new commits' $false (-not (
                 $r -match '^Pushed' -and $push.Count -eq 1 -and $push[0] -match "push origin ${headSha}:refs/heads/feat/example$" -and
-                @($log | Where-Object { $_ -match "check-secrets\.mjs --repo \S*wt --commits $headSha --not origin/feature/v1$" }).Count -eq 1))
+                @($log | Where-Object { $_ -match "check-secrets\.mjs --repo \S*wt --commits $headSha --not origin/dev origin/feature/example$" }).Count -eq 1))
         Add-HarnessCase $cases 'the secret scan gets the absolute path of the worktree: it runs in another directory' $false (-not @($log | Where-Object { $_ -match 'check-secrets\.mjs --repo (\S+) --commits' -and [IO.Path]::IsPathFullyQualified($Matches[1]) }).Count)
         # the scans of CI go through the same script, so its verdict and its log options hold there too
         $ciLines = @(Get-Content -LiteralPath (Join-Path (Get-HarnessRepoRoot) '.github/workflows/ci.yml'))
@@ -175,10 +176,10 @@ function Invoke-SelfTest {
                 (& $first ' log --format=') -gt (& $first 'remote get-url --push') -and (& $first ' log --format=') -gt (& $first 'remote get-url --all') -and
                 (& $first 'check-privacy.mjs --commits') -gt (& $first ' log --format=') -and
                 (& $first 'check-secrets\.mjs --repo') -gt (& $first 'check-privacy.mjs --commits') -and (& $first ' push origin ') -gt (& $first 'check-secrets\.mjs --repo')))
-        Add-HarnessCase $cases 'origin/feature/v1 is fetched, under the git lock, before the new-commit range is taken' $false (-not (
-                (& $first 'fetch --no-tags origin \+refs/heads/feature/v1:refs/remotes/origin/feature/v1$') -ge 0 -and
+        Add-HarnessCase $cases 'origin/dev and the feature line are fetched, under the git lock, before the new-commit range is taken' $false (-not (
+                (& $first 'fetch --no-tags origin \+refs/heads/dev:refs/remotes/origin/dev \+refs/heads/feature/example:refs/remotes/origin/feature/example$') -ge 0 -and
                 (& $first 'fetch --no-tags') -lt (& $first ' log --format=') -and $lockNames -contains 'git'))
-        Add-HarnessCase $cases 'the new-commit range excludes origin/feature/v1' $false (@($log | Where-Object { $_ -match "check-privacy\.mjs --commits $headSha --not origin/feature/v1 --needles" }).Count -ne 1)
+        Add-HarnessCase $cases 'the new-commit range excludes origin/dev and the feature line' $false (@($log | Where-Object { $_ -match "check-privacy\.mjs --commits $headSha --not origin/dev origin/feature/example --needles" }).Count -ne 1)
 
         foreach ($id in @(
                 @{ Label = 'gh credential resolves to another account'; Key = 'Login'; Value = 'someone-else' },
@@ -192,7 +193,7 @@ function Invoke-SelfTest {
                 @{ Label = 'a second fetch URL pointing at another repository'; Key = 'FetchUrl'; Value = "$goodUrl`nhttps://DLsnows@github.com/someone/reaper-harness.git" },
                 @{ Label = 'no fetch URL at all'; Key = 'FetchUrl'; Value = '' })) {
             $saved = $state[$id.Key]; $state[$id.Key] = $id.Value; $log.Clear()
-            Add-HarnessCase $cases "wrong identity, no push: $($id.Label)" $true ((Test-Throws { Invoke-Push -Worktree 'wt' }) -and -not @($log | Where-Object { $_ -match ' push |check-secrets|check-privacy' }).Count)
+            Add-HarnessCase $cases "wrong identity, no push: $($id.Label)" $true ((Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' }) -and -not @($log | Where-Object { $_ -match ' push |check-secrets|check-privacy' }).Count)
             $state[$id.Key] = $saved
         }
         & $run | Out-Null
@@ -200,12 +201,12 @@ function Invoke-SelfTest {
 
         $state.Remote = "$('b' * 40)`trefs/heads/feat/example"
         & $run | Out-Null
-        Add-HarnessCase $cases 'already pushed: only the increment is checked and scanned' $false (@($log | Where-Object { $_ -match "check-secrets\.mjs --repo \S*wt --commits $headSha --not origin/feature/v1 $('b' * 40)$" }).Count -ne 1)
+        Add-HarnessCase $cases 'already pushed: only the increment is checked and scanned' $false (@($log | Where-Object { $_ -match "check-secrets\.mjs --repo \S*wt --commits $headSha --not origin/dev origin/feature/example $('b' * 40)$" }).Count -ne 1)
         $state.Ancestor = 1
-        Add-HarnessCase $cases 'remote is not an ancestor (would need force)' $true (Test-Throws { Invoke-Push -Worktree 'wt' })
+        Add-HarnessCase $cases 'remote is not an ancestor (would need force)' $true (Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' })
         $state.Ancestor = 0
         $state.Remote = "$headSha`trefs/heads/feat/example"
-        $log.Clear(); $msg = Invoke-Push -Worktree 'wt'
+        $log.Clear(); $msg = Invoke-Push -Worktree 'wt' -Line 'feature/example'
         Add-HarnessCase $cases 'remote already at HEAD: nothing to push, no push command' $false (-not ($msg -match 'up to date' -and -not @($log | Where-Object { $_ -match ' push ' }).Count))
         $state.Remote = ''
 
@@ -215,7 +216,7 @@ function Invoke-SelfTest {
                 @{ Label = 'gitleaks did not finish'; Code = 1; Err = 'gitleaks did not finish normally (it logged an error under exit code 0, the range was not scanned): ERR [git] fatal' },
                 @{ Label = 'the script itself failed'; Code = 64; Err = 'usage: check-secrets.mjs' })) {
             $state.Leaks = $scanCase.Code; $state.LeakErr = $scanCase.Err; $log.Clear()
-            $scanRefused = Get-ThrownMessage { Invoke-Push -Worktree 'wt' }
+            $scanRefused = Get-ThrownMessage { Invoke-Push -Worktree 'wt' -Line 'feature/example' }
             Add-HarnessCase $cases "secret scan refused ($($scanCase.Label)): no push, and the message says what it said" $true ([bool]$scanRefused -and $scanRefused.Contains($scanCase.Err) -and -not @($log | Where-Object { $_ -match ' push ' }).Count)
         }
         $state.Leaks = 0; $state.LeakErr = ''
@@ -224,18 +225,18 @@ function Invoke-SelfTest {
         foreach ($k in $routes.Keys) { $withoutLeaks[$k] = $routes[$k] }
         Set-HarnessFake (New-HarnessFake -Routes $withoutLeaks -Log $log)
         $log.Clear()
-        $unconfigured = Get-ThrownMessage { Invoke-Push -Worktree 'wt' }
+        $unconfigured = Get-ThrownMessage { Invoke-Push -Worktree 'wt' -Line 'feature/example' }
         Add-HarnessCase $cases 'gitleaks not configured: no push, and the reason is the missing setting' $true ([bool]$unconfigured -and $unconfigured -match 'gitleaks is not configured' -and -not @($log | Where-Object { $_ -match ' push ' }).Count)
         Set-HarnessFake (New-HarnessFake -Routes $routes -Log $log)
         $env:HARNESS_GITLEAKS = 'gitleaks-fake'
         $state.Privacy = 1; $log.Clear()
-        Add-HarnessCase $cases 'privacy finding in the new commits: no push' $true ((Test-Throws { Invoke-Push -Worktree 'wt' }) -and -not @($log | Where-Object { $_ -match ' push |check-secrets' }).Count)
+        Add-HarnessCase $cases 'privacy finding in the new commits: no push' $true ((Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' }) -and -not @($log | Where-Object { $_ -match ' push |check-secrets' }).Count)
         $state.Privacy = 0
 
         $commitCase = {
             param($label, $record, $expectBad)
             $state.Log = $record; $log.Clear()
-            $thrown = Test-Throws { Invoke-Push -Worktree 'wt' }
+            $thrown = Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' }
             Add-HarnessCase $cases "commit check: $label" $expectBad ($(if ($expectBad) { $thrown -and -not @($log | Where-Object { $_ -match ' push ' }).Count } else { $thrown }))
         }
         & $commitCase 'a clean commit passes' (& $makeCommit) $false
@@ -252,24 +253,31 @@ function Invoke-SelfTest {
         & $commitCase 'AI attribution trailer' (& $makeCommit -message "$goodMsg`nCo-Authored-By: A Name <a@example.com>") $true
         & $commitCase 'a trailer other than Signed-off-by' (& $makeCommit -message "feat(example): add it`n`nReviewed-by: Someone`nSigned-off-by: DLsnows <noreply@synchain.ca>") $true
         & $commitCase 'subject without type(scope)' (& $makeCommit -message "add the example module`n`nSigned-off-by: DLsnows <noreply@synchain.ca>") $true
-        & $commitCase 'merge commit needs no subject or sign-off' (& $makeCommit -parents "$('b' * 40) $('d' * 40)" -message "Merge branch 'feature/v1' into feat/example") $false
-        & $commitCase 'merge commit by someone else' (& $makeCommit -parents "$('b' * 40) $('d' * 40)" -author 'Someone|someone@example.com' -message "Merge branch 'feature/v1' into feat/example") $true
+        & $commitCase 'merge commit needs no subject or sign-off' (& $makeCommit -parents "$('b' * 40) $('d' * 40)" -message "Merge branch 'feature/example' into feat/example") $false
+        & $commitCase 'merge commit by someone else' (& $makeCommit -parents "$('b' * 40) $('d' * 40)" -author 'Someone|someone@example.com' -message "Merge branch 'feature/example' into feat/example") $true
         & $commitCase 'one bad commit among good ones' ((& $makeCommit) + (& $makeCommit -author 'Someone|someone@example.com')) $true
         $state.Log = ''
-        Add-HarnessCase $cases 'no new commits relative to origin/feature/v1: nothing to push' $true (Test-Throws { Invoke-Push -Worktree 'wt' })
+        Add-HarnessCase $cases 'no new commits relative to origin/dev and the feature line: nothing to push' $true (Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' })
         $state.Log = (& $makeCommit)
 
-        foreach ($b in 'feature/v1', 'dev', 'prod', 'main', 'fix/example', 'feat/Bad_Name', 'feat/Example') {
+        foreach ($notLine in @('', 'dev', 'prod', 'feat/example', 'Feature/Example', "feature/example$([char]0x200B)")) {
+            $log.Clear()
+            Add-HarnessCase $cases "not a feature line: '$notLine'" $true ((Get-ThrownMessage { Invoke-Push -Worktree 'wt' -Line $notLine }) -match '^-Line must be feature/<name>' -and $log.Count -eq 0)
+        }
+        $log.Clear()
+        Invoke-Push -Worktree 'wt' -Line 'feature/other-2' | Out-Null
+        Add-HarnessCase $cases 'a second feature line: the range is taken against that line' $false (@($log | Where-Object { $_ -match "check-secrets\.mjs --repo \S*wt --commits $headSha --not origin/dev origin/feature/other-2( $('b' * 40))?$" }).Count -ne 1)
+        foreach ($b in 'feature/example', 'dev', 'prod', 'main', 'fix/example', 'feat/Bad_Name', 'feat/Example') {
             $state.Branch = $b
-            Add-HarnessCase $cases "branch $b is refused" $true (Test-Throws { Invoke-Push -Worktree 'wt' })
+            Add-HarnessCase $cases "branch $b is refused" $true (Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' })
         }
         $state.Branch = 'feat/r' + 'h-03-x'; $log.Clear()
-        $cardBranch = Get-ThrownMessage { Invoke-Push -Worktree 'wt' }
+        $cardBranch = Get-ThrownMessage { Invoke-Push -Worktree 'wt' -Line 'feature/example' }
         Add-HarnessCase $cases 'a branch name that fails the public-text gate: no push' $true ($cardBranch -match '^branch name failed the public-text check' -and -not @($log | Where-Object { $_ -match ' push ' }).Count)
         $state.Branch = ''
-        Add-HarnessCase $cases 'detached HEAD' $true (Test-Throws { Invoke-Push -Worktree 'wt' })
+        Add-HarnessCase $cases 'detached HEAD' $true (Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' })
         $state.Branch = 'feat/example'; $state.Dirty = ' M x.txt'
-        Add-HarnessCase $cases 'working tree is not clean' $true (Test-Throws { Invoke-Push -Worktree 'wt' })
+        Add-HarnessCase $cases 'working tree is not clean' $true (Test-Throws { Invoke-Push -Worktree 'wt' -Line 'feature/example' })
         $state.Dirty = ''
         $selfText = Get-Content -Raw -LiteralPath $PSCommandPath
         Add-HarnessCase $cases 'source hygiene: push.ps1' $false (@(Get-HarnessSourceProblems -Text $selfText -Name 'push.ps1').Count -gt 0)
@@ -291,4 +299,4 @@ function Invoke-SelfTest {
 # only the last value is the exit code: a stray object from the self-test would turn exit into an array and report 0
 if ($SelfTest) { exit [int]@(Invoke-SelfTest)[-1] }
 $target = if ($Repo) { $Repo } else { (Get-Location).Path }
-Write-Output (Invoke-Push -Worktree $target)
+Write-Output (Invoke-Push -Worktree $target -Line $Line)

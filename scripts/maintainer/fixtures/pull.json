@@ -16,5 +16,5 @@
     "sha": "3f9c2e1d8b7a46550c1e9a2b7d4f60e8a1c35b72",
     "repo": { "full_name": "synchain-oss/reaper-harness" }
   },
-  "base": { "ref": "feature/v1", "sha": "9d1b7a5c3e2f40869b7a1c5d3e2f4086a9b7c1d5" }
+  "base": { "ref": "feature/example", "sha": "9d1b7a5c3e2f40869b7a1c5d3e2f4086a9b7c1d5" }
 }
