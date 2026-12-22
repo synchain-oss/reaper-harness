@@ -44,7 +44,7 @@ function New-WorkWorktree {
         $current = (Invoke-HarnessGit @('symbolic-ref', '--quiet', '--short', 'HEAD') -Repo $wt -AllowFail).Out.Trim()
         if (-not (Test-HarnessSameText $current $branch)) { throw "$wt already exists, but on branch '$current', not on $branch" }
         Set-RepoIdentity $wt
-        return "Worktree already exists: $wt ($branch)"
+        return "Worktree already exists: $wt ($branch); it was not checked whether it belongs to $Line"
     }
     Invoke-HarnessGitLocked {
         Invoke-HarnessGit @('fetch', '--no-tags', 'origin', "+refs/heads/${Line}:refs/remotes/origin/$Line") | Out-Null
@@ -107,7 +107,7 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases 'the identity is never set globally' $false (@($log | Where-Object { $_ -match 'config --global' }).Count -gt 0)
         $n = $log.Count
         $again = & $make
-        Add-HarnessCase $cases 'a worktree that already sits on the branch is not rebuilt' $false (-not ($again -match 'already exists' -and -not @($log | Select-Object -Skip $n | Where-Object { $_ -match 'worktree add' }).Count))
+        Add-HarnessCase $cases 'a worktree that already sits on the branch is not rebuilt' $false (-not ($again -match 'already exists' -and $again -match 'not checked whether it belongs to feature/example$' -and -not @($log | Select-Object -Skip $n | Where-Object { $_ -match 'worktree add' }).Count))
         Add-HarnessCase $cases 'the identity already correct is not rewritten' $false (@($log | Select-Object -Skip $n | Where-Object { $_ -match 'config --local' }).Count -gt 0)
         $state.Name = 'someone'
         $n = $log.Count

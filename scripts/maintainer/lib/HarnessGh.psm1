@@ -178,14 +178,19 @@ function Get-HarnessProp {
 }
 
 # every write a wrapper sends: a comment, a reply in a review thread, a new PR, its title and body, the merge request of pr-merge.ps1
-# (which only sends it for a PR into a feature line) and GraphQL (narrowed again below).
+# (which only sends it for a PR into a feature line) and GraphQL (what these may carry is narrowed in the function).
 # It is a list of what is sent, not of what is refused: contents, update-branch, merges, git/refs and whatever GitHub adds can all move a branch
 $script:SentWrites = '^(?:POST (?:graphql|repos/[^/?]+/[^/?]+/(?:pulls|issues/\d+/comments|pulls/\d+/comments/\d+/replies))|PATCH repos/[^/?]+/[^/?]+/pulls/\d+|PUT repos/[^/?]+/[^/?]+/pulls/\d+/merge)\z'
+
+# the only two mutations: any other (mergePullRequest, updateRef, ...) would go around the criteria of pr-merge.ps1
+$script:ThreadMutation = '^\s*mutation\([^{}]*\)\s*\{\s*(?:addPullRequestReviewThreadReply|resolveReviewThread)\(input: \{[^{}]*\}\)\s*\{[^()]*\}\s*\}\s*$'
 
 <# Write: the request body goes through a temporary JSON file and --input, never through the command line. #>
 function Invoke-HarnessApiWrite {
     param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body)
     if ("$Method $Path" -cnotmatch $script:SentWrites) { throw "Refused: $Method $Path is not one of the writes sent from here" }
+    if ($Method -ceq 'PATCH' -and @($Body.get_Keys() | Where-Object { -not (Test-HarnessTextIn $_ @('title', 'body')) }).Count) { throw 'Refused: of a PR only the title and the body are changed from here' }
+    if ($Path -ceq 'graphql' -and [string]$Body['query'] -match '\bmutation\b' -and [string]$Body['query'] -cnotmatch $script:ThreadMutation) { throw 'Refused: the only GraphQL mutations sent from here answer or resolve one review thread' }
     $file = [IO.Path]::GetTempFileName()
     try {
         [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $Body -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
@@ -197,12 +202,8 @@ function Invoke-HarnessApiWrite {
     }
 }
 
-# the only two mutations: any other (mergePullRequest, updateRef, ...) would go around the criteria of pr-merge.ps1
-$script:ThreadMutation = '^\s*mutation\([^{}]*\)\s*\{\s*(?:addPullRequestReviewThreadReply|resolveReviewThread)\(input: \{[^{}]*\}\)\s*\{[^()]*\}\s*\}\s*$'
-
 function Invoke-HarnessGraphQL {
     param([Parameter(Mandatory)][string]$Query, [hashtable]$Variables = @{})
-    if ($Query -match '\bmutation\b' -and $Query -cnotmatch $script:ThreadMutation) { throw 'Refused: the only GraphQL mutations sent from here answer or resolve one review thread' }
     $data = Invoke-HarnessApiWrite -Method POST -Path 'graphql' -Body @{ query = $Query; variables = $Variables }
     if ($data.PSObject.Properties.Name -contains 'errors' -and $data.errors) {
         throw "GraphQL error: $(@($data.errors | ForEach-Object { $_.message }) -join '; ')"

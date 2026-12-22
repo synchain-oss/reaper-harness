@@ -149,7 +149,8 @@ Pull requests that change the review and merge machinery itself (the paths in `s
 merged by the maintainer only. Only the maintainer merges `feature/<name>` into `dev` and `dev` into `prod`, creates
 tags and changes repository settings. A finished feature line may be deleted. To bring a
 line up to date, `dev` is merged into a `feat/<slug>` taken from that line; the maintainer merges that pull request with a
-merge commit instead of a squash.
+merge commit instead of a squash. `branch-gate` refuses it when the commits taken from `dev` include some by dependabot
+or an outside contributor: then open a new line from the latest `dev` and bring the old line into it through a `feat/<slug>`.
 
 ## 7. Not done yet
 

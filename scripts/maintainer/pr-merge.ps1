@@ -16,6 +16,9 @@
 #       sub-branch, remove exactly that worktree (not recursively, nothing derived from it) and the local branch; the last line says
 #       what was there and what was not, and names the ignored files that went with the worktree. A run again after one that stopped
 #       halfway finishes the rest: git may have unregistered the worktree and left a directory with no file in it, only empty directories
+#       A PR that brings a line up to date with dev is not for -Merge: a squash would drop the ancestry, so -Check reports it as
+#       not-ready and the maintainer merges it with a merge commit. -After reads that commit back too, so its message needs the same
+#       shape as a squash: a subject that ends with (#n) and one sign-off line; GitHub's default message is refused and nothing is cleaned up
 #   -SelfTest
 #       run offline on the recorded responses in fixtures/, with a counter-example for every criterion
 # The criteria are read from the checkout this script runs from, so that checkout must sit exactly on the freshly fetched
@@ -233,13 +236,17 @@ function Get-MergeFacts {
     }
     $files = Get-HarnessApi "repos/$slug/pulls/$Number/files?per_page=100" -Paginate
     Invoke-HarnessGitLocked {
-        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', "+refs/heads/${line}:refs/remotes/origin/$line", "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number") | Out-Null
+        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', "+refs/heads/${line}:refs/remotes/origin/$line", "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number", '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
     } | Out-Null
+    # commits of dev that the line does not have yet: the newest commit the PR shares with dev is not on the line
+    $prRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
+    $sharedWithDev = (Invoke-HarnessGit @('merge-base', 'origin/dev', $prRef)).Out.Trim()
+    $syncsDev = (Invoke-HarnessGit @('merge-base', '--is-ancestor', $sharedWithDev, "origin/$line") -AllowFail).Code -ne 0
     # the state of this checkout is read after the fetch: the criteria must be the freshly fetched feature line
     $roots = @(Get-HarnessRepoRoot) + @(Get-RegisteredWorktrees)
     $recordProblems = @(if ($RecordsPath) { Test-RecordsLocation -Path $RecordsPath -ExcludedRoots $roots })
     [pscustomobject]@{
-        Pr = $Number; Pull = $pull; Head = $sha; Files = @($files); Activity = $activity
+        Pr = $Number; Pull = $pull; SyncsDev = $syncsDev; Head = $sha; Files = @($files); Activity = $activity
         State = $state; Items = @(Get-HarnessCommentItems -Activity $activity -State $state); Threads = @($activity.Threads)
         Run = $run; Jobs = $jobs; Posted = $posted; Checks = Get-HarnessCheckRuns $sha; Required = Get-HarnessRequiredChecks
         Records = Read-Records -Number $Number -Path $RecordsPath -Usable ($recordProblems.Count -eq 0); RecordsProblems = $recordProblems
@@ -250,7 +257,7 @@ function Get-MergeFacts {
             Root = Get-HarnessRepoRoot
             HooksPath = (Invoke-HarnessGit @('config', '--get', 'core.hooksPath') -AllowFail).Out.Trim()
         }
-        PrRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
+        PrRef = $prRef
     }
 }
 
@@ -518,6 +525,7 @@ function Get-MergeVerdict {
     if ($pull.state -ne 'open' -or [bool](Get-HarnessProp $pull 'merged')) { $fail.Add('The PR is not open') }
     if ([bool]$pull.draft) { $fail.Add('The PR is a draft') }
     if (-not (Test-HarnessFeatureLine $pull.base.ref)) { $fail.Add("base must be feature/<name>: $($pull.base.ref)") }
+    if ($Facts.SyncsDev) { $fail.Add('The PR brings in commits of dev that its feature line does not have: a squash would drop that ancestry, the maintainer merges it with a merge commit') }
     if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { $fail.Add("head must be feat/<slug>: $($pull.head.ref)") }
     if ($pull.head.repo.full_name -ne (Get-HarnessRepo)) { $fail.Add('head is not a branch of this repository') }
     if ($Facts.PrRef -ne $sha) { $fail.Add('The PR head fetched locally differs from the API (a push just now?)') }
@@ -1016,7 +1024,7 @@ function Invoke-SelfTest {
         $log = [System.Collections.Generic.List[string]]::new()
         $pullState = @{ Nulls = 0 }
         $prFixture = $pull
-        $clone = @{ Head = $tipSha; Tip = $tipSha; Dirty = $false; HooksPath = 'scripts/hooks'; PrRef = $headSha }
+        $clone = @{ Head = $tipSha; Tip = $tipSha; Dirty = $false; HooksPath = 'scripts/hooks'; PrRef = $headSha; SyncCode = 0 }
         $identity = @{ Login = 'DLsnows' }
         $savedToken = $env:GH_TOKEN
         # what the routes answer can be changed per case: the commands decide, not an edited copy of the facts
@@ -1053,6 +1061,8 @@ function Invoke-SelfTest {
             "commits/$headSha/check-runs"      = { $answers.Checks }
             '^git .* fetch '                   = { '' }
             '^git .* rev-parse refs/remotes/origin/pr/7' = { $clone.PrRef }
+            '^git .* merge-base origin/dev [0-9a-f]{40}$' = { 'c' * 40 }
+            '^git .* merge-base --is-ancestor c{40} origin/feature/(?:example|other-2)$' = { @{ Code = $clone.SyncCode; Out = ''; Err = '' } }
             '^git .* rev-parse HEAD$'          = { $clone.Head }
             '^git .* rev-parse origin/feature/(?:example|other-2)$' = { $clone.Tip }
             '^git .* status --porcelain$'      = { $(if ($clone.Dirty) { ' M x' } else { '' }) }
@@ -1103,6 +1113,10 @@ function Invoke-SelfTest {
         $routeHead = & $factsVerdict
         $clone.Head = $tipSha
         Add-HarnessCase $cases 'facts: HEAD of the checkout is not the fetched feature line' $true (& $failedWith $routeHead 'not on the freshly fetched')
+        $clone.SyncCode = 1
+        $routeSync = & $factsVerdict
+        $clone.SyncCode = 0
+        Add-HarnessCase $cases 'facts: the PR brings in commits of dev that the line does not have' $true (& $failedWith $routeSync 'merges it with a merge commit')
         $clone.Tip = 'e' * 40
         $routeTip = & $factsVerdict
         $clone.Tip = $tipSha
@@ -2073,7 +2087,16 @@ function Invoke-SelfTest {
         $mergedPull.head.ref = 'feat/example'
         $onFeatureLine.Yes = $false
         Add-HarnessCase $cases '-After: the merge commit is not on origin/feature/example' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'is not on origin/feature/example') -and (& $removed) -eq 0)
+        $mergedPull.base.ref = 'feature/other-2'; $log.Clear()
+        Add-HarnessCase $cases '-After: a second feature line: that line is fetched and compared' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'is not on origin/feature/other-2$') -and
+            @($log | Where-Object { $_ -match 'fetch --no-tags origin \+refs/heads/feature/other-2:refs/remotes/origin/feature/other-2$' }).Count -eq 1)
         $onFeatureLine.Yes = $true
+        foreach ($closedBase in 'dev', 'prod') {
+            $mergedPull.base.ref = $closedBase
+            & $reset
+            Add-HarnessCase $cases "-After: merged into ${closedBase}: nothing is cleaned up" $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match "^base must be feature/<name>: $closedBase, nothing") -and (& $nothingDeleted))
+        }
+        $mergedPull.base.ref = 'feature/example'
         $squash.Raw = 'only-one-field'
         Add-HarnessCase $cases '-After: the commit cannot be read back (no field separators)' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'Could not read back the commit') -and (& $removed) -eq 0)
         $squash.Raw = $null

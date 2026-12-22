@@ -49,8 +49,8 @@
 
 # ===================================================== pr-merge.ps1: facts
 @@ pr-merge.ps1 | facts: PR head not fetched
-< , "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number") | Out-Null
-> ) | Out-Null
+< , "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number", '+refs
+> , '+refs
 @@ pr-merge.ps1 | facts: posted record never found
 < $PostedRecordPattern = 'harness-review-posted id=
 > $PostedRecordPattern = 'harness-review-posted-x id=
@@ -104,6 +104,12 @@
 @@ pr-merge.ps1 | any base accepted
 < if (-not (Test-HarnessFeatureLine $pull.base.ref)) {
 > if ($false) {
+@@ pr-merge.ps1 | a PR that brings in dev is squashed
+< if ($Facts.SyncsDev) {
+> if ($false) {
+@@ pr-merge.ps1 | facts: commits of dev not looked for
+< $syncsDev = (Invoke-HarnessGit @('merge-base', '--is-ancestor', $sharedWithDev, "origin/$line") -AllowFail).Code -ne 0
+> $syncsDev = $false
 @@ pr-merge.ps1 | head branch name not checked
 < if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') {
 > if ($false) {
@@ -1146,9 +1152,13 @@
 % run=shared
 < /merge)\z'
 > /merge)'
+@@ lib/HarnessGh.psm1 | the base of a PR is changed
+% run=shared
+< if ($Method -ceq 'PATCH' -and @($Body.get_Keys() | Where-Object { -not (Test-HarnessTextIn $_ @('title', 'body')) }).Count) { throw
+> if ($false) { throw
 @@ lib/HarnessGh.psm1 | a GraphQL mutation is sent
 % run=shared
-< if ($Query -match '\bmutation\b' -and $Query -cnotmatch $script:ThreadMutation) { throw
+< if ($Path -ceq 'graphql' -and [string]$Body['query'] -match '\bmutation\b' -and [string]$Body['query'] -cnotmatch $script:ThreadMutation) { throw
 > if ($false) { throw
 @@ pr-merge.ps1 | cleanup of an unmerged PR
 < if (-not $pull.merged) { throw
@@ -1505,8 +1515,8 @@
 < Tip = (Invoke-HarnessGit @('rev-parse', "origin/$line")).Out.Trim()
 > Tip = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
 @@ pr-merge.ps1 | facts: fetched PR ref not read
-< PrRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
-> PrRef = $sha
+< $prRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
+> $prRef = $sha
 @@ pr-merge.ps1 | facts: first posted record of the log used
 < $posted = [pscustomobject]@{ Id = $found[$found.Count - 1].Groups[1].Value; Sha256 = $found[$found.Count - 1].Groups[2].Value }
 > $posted = [pscustomobject]@{ Id = $found[0].Groups[1].Value; Sha256 = $found[0].Groups[2].Value }

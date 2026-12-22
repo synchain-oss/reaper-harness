@@ -154,6 +154,14 @@ function Test-ModuleRules {
             $modMutation = Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modQuery.Text }
             Add-HarnessCase $modCases "graphql: $($modQuery.Name) is refused, nothing is sent" $true ($modMutation -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
         }
+        foreach ($modKey in 'base', 'state') {
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method PATCH -Path 'repos/o/r/pulls/7' -Body @{ body = 'x'; $modKey = 'dev' } }
+            Add-HarnessCase $modCases "api write: changing the $modKey of a PR is refused, nothing is sent" $true ($modRefusal -match '^Refused: of a PR only the title and the body' -and $modLog.Count -eq $modBefore)
+        }
+        $modBefore = $modLog.Count
+        $modDirect = Get-ThrownMessage { Invoke-HarnessApiWrite -Method POST -Path 'graphql' -Body @{ query = 'mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }' } }
+        Add-HarnessCase $modCases 'graphql: a merge given straight to the write function is refused, nothing is sent' $true ($modDirect -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
         $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
         Add-HarnessCase $modCases 'graphql: resolving a review thread is sent' $false ($null -ne (Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modResolve }))
         $mod.GraphQl = $null
