@@ -167,3 +167,18 @@ These parts of the process are planned but do not exist yet:
 reaper-harness has a single maintainer and is maintained on a best-effort basis. Expect a first response within
 about a week (security issues: see [SECURITY.md](SECURITY.md)). Every comment on a pull request gets an answer,
 including those from review bots.
+
+## 9. Labels
+
+The vocabulary is [`.github/labels.json`](.github/labels.json); the
+[organization label standard](https://github.com/synchain-oss/ci-workflows/blob/main/labels/README.md) says when to use
+each label. Do not create labels outside the vocabulary.
+
+- External contributors do not need to set labels; the maintainer does it during triage.
+- The maintainer and AI agents opening an issue or a pull request set exactly one `type/` and one `prio/` label, and do
+  not add `status/needs-triage`. A review finding deferred to a later issue also gets `source/review`.
+- `area/safety` marks work that touches a safety invariant (see [docs/SAFETY.md](docs/SAFETY.md)); it does not mean the
+  change is approved. `type/security` is only for vulnerabilities and hardening; report vulnerabilities privately first
+  (see [SECURITY.md](SECURITY.md)).
+- AI agents only propose `prio/P0`, `flag/release-blocker` and `type/security`; the maintainer sets them.
+- A release waits while an open issue has `flag/release-blocker` or `prio/P0`.

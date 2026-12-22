@@ -96,3 +96,13 @@
 5. **结果文件与日志不泄露个人信息**：路径一律脱敏成相对私有目录、工作目录或结果目录的形式；插件只记包名与文件 sha256 前缀；REAPER 的插件扫描缓存永不进结果、日志与仓库。
 6. **PowerShell**：每个脚本与模块都有 `Set-StrictMode -Version Latest` 与 `$ErrorActionPreference = 'Stop'`；变量名不得只靠大小写区分；原生命令之后检查 `$LASTEXITCODE`；不用 `Invoke-Expression`，不把配置或文件内容拼进命令行；外部输入先校验再用。
 7. **配置与结果格式**：都带 `schema` 版本；改格式要么向后兼容、要么升版本并写迁移；配置的未知键、类型不对、引用不存在一律在启动 REAPER 之前以 64 拒绝。
+
+## §5 标签
+
+词表的唯一真源是 [.github/labels.json](.github/labels.json)，各标签的判据见[组织标签标准](https://github.com/synchain-oss/ci-workflows/blob/main/labels/README.md)。不要在 GitHub 上新建词表外的标签。
+
+- agent 开 issue 时必须打恰好一个 `type/` 和一个 `prio/`，不打 `status/needs-triage`（它只用于还没分拣的外来 issue）。评审里留到以后做的意见另加 `source/review`。
+- PR 同样恰好一个 `type/` 加一个 `prio/`，有关联 issue 时沿用它的。
+- 触及 §4 安全不变量的 issue 与 PR 加 `area/safety`。它只说明涉及的模块，不代表已获批准；`type/security` 只用于漏洞与安全加固，漏洞先走私有漏洞报告（见 [SECURITY.md](SECURITY.md)）。
+- `prio/P0`、`flag/release-blocker`、`type/security` 影响大，agent 只向维护者建议，不自己打。
+- 发版前先查未关闭的 `flag/release-blocker` 与 `prio/P0`，任一有结果就暂停。
