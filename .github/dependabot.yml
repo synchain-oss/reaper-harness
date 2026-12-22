@@ -4,7 +4,8 @@
 # .actionlint-version and the sha256 values in ci.yml) are single sources and are upgraded by hand.
 # The configuration is read from the default branch (dev) and the PRs go to dev as well: dev has no copy of this file
 # until the first feature line is merged into it, so it only takes effect from then on.
-# The labels must be registered in .github/labels.json, otherwise dependabot creates labels outside the single source.
+# The labels must be registered in .github/labels.json and exist on GitHub. They are named here because without a labels
+# key dependabot uses its default labels (dependencies, github_actions) and creates them when they are missing.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -17,5 +18,5 @@ updates:
       prefix: ci
       include: scope
     labels:
-      - dependencies
-      - github_actions
+      - type/deps
+      - prio/P3

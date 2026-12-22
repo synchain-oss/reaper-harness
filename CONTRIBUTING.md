@@ -187,5 +187,5 @@ each label. Do not create labels outside the vocabulary.
 - The maintainer scripts cannot open issues or set labels yet. Until they can, AI agents name the labels in their hand-off
   and the maintainer sets them.
 - The comment that goes with `status/in-progress` names the branch or pull request, never a machine or host name.
-- A release waits while an open issue has `flag/release-blocker` or `prio/P0`. Open `status/needs-decision` issues are read
-  first too: one may propose P0 or a release blocker.
+- A release waits while an open issue or pull request has `flag/release-blocker` or `prio/P0`. Open issues and pull
+  requests with `status/needs-decision` are read first too: one may propose P0 or a release blocker.
