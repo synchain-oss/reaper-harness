@@ -189,6 +189,12 @@ $script:ThreadMutation = '^\s*mutation\([^{}]*\)\s*\{\s*(?:addPullRequestReviewT
 function Invoke-HarnessApiWrite {
     param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body)
     if ("$Method $Path" -cnotmatch $script:SentWrites) { throw "Refused: $Method $Path is not one of the writes sent from here" }
+    # a new PR and a merge request go into a feature line only; for the merge the base is read from GitHub here, right before the request
+    if ($Path -cmatch '/pulls\z' -and -not (Test-HarnessFeatureLine ([string]$Body['base']))) { throw "Refused: a PR is only opened into feature/<name>, not into '$($Body['base'])'" }
+    if ($Path -cmatch '/pulls/\d+/merge\z') {
+        $mergeBase = [string](Get-HarnessApi ($Path -creplace '/merge\z', '')).base.ref
+        if (-not (Test-HarnessFeatureLine $mergeBase)) { throw "Refused: a merge request only goes into feature/<name>, this PR is based on '$mergeBase'" }
+    }
     if ($Method -ceq 'PATCH' -and @($Body.get_Keys() | Where-Object { -not (Test-HarnessTextIn $_ @('title', 'body')) }).Count) { throw 'Refused: of a PR only the title and the body are changed from here' }
     if ($Path -ceq 'graphql' -and [string]$Body['query'] -match '\bmutation\b' -and [string]$Body['query'] -cnotmatch $script:ThreadMutation) { throw 'Refused: the only GraphQL mutations sent from here answer or resolve one review thread' }
     $file = [IO.Path]::GetTempFileName()

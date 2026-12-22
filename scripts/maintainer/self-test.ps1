@@ -66,7 +66,7 @@ function Test-ModuleRules {
     $modRoot = Get-HarnessRepoRoot
     $modSign = Get-HarnessSignoff
     $modHead = 'a' * 40
-    $mod = @{ Privacy = @{ Code = 0; Out = ''; Err = '' }; GraphQl = $null; Paged = $null; CheckRuns = $null; LatestOnly = $null; Runs = @{ total_count = 0; workflow_runs = @() }; ExtraReview = $null; Edit = { param($edits) } }
+    $mod = @{ Privacy = @{ Code = 0; Out = ''; Err = '' }; GraphQl = $null; MergeBase = 'feature/example'; Paged = $null; CheckRuns = $null; LatestOnly = $null; Runs = @{ total_count = 0; workflow_runs = @() }; ExtraReview = $null; Edit = { param($edits) } }
     $modRoutes = [ordered]@{
         '^gh api boom$'                   = { @{ Code = 2; Out = ''; Err = "boom`nsecond line" } }
         '^gh api longboom$'               = { @{ Code = 2; Out = ''; Err = 'e' * 9000 } }
@@ -76,6 +76,8 @@ function Test-ModuleRules {
         'collaborators/[^/]+/permission'   = { @{ Code = 0; Out = 'read'; Err = '' } }
         'actions/runs\?head_sha=' = { $mod.Runs }
         'commits/\S+/check-runs'           = { param($argv) if ($mod.LatestOnly -and ($argv -join ' ') -notmatch 'filter=all') { return $mod.LatestOnly }; $mod.CheckRuns }
+        '^gh api repos/o/r/pulls/7$'        = { @{ base = @{ ref = $mod.MergeBase } } }
+        '^gh api -X (?:POST|PATCH|PUT) repos/o/r/' = { @{ ok = $true } }
         'pulls/7/comments'                 = { Read-HarnessFixture 'review-comments.json' }
         'pulls/7/reviews'                  = { $list = Read-HarnessFixture 'reviews.json'; if ($mod.ExtraReview) { @($list) + @($mod.ExtraReview) } else { $list } }
         'issues/7/comments'                = { Read-HarnessFixture 'issue-comments.json' }
@@ -141,9 +143,18 @@ function Test-ModuleRules {
             $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ sha = $modHead } }
             Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is refused, nothing is sent" $true ($modRefusal -match '^Refused: .* is not one of the writes' -and $modLog.Count -eq $modBefore)
         }
+        $mod.MergeBase = 'feature/example'
         foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/pulls' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/issues/7/comments' }, @{ M = 'POST'; P = 'repos/o/r/pulls/7/comments/9/replies' })) {
-            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ body = 'x' } }
-            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is not refused" $false ("$modRefusal" -match '^Refused')
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body $(if ($modWrite.P -match 'pulls$') { @{ body = 'x'; base = 'feature/example' } } else { @{ body = 'x' } }) }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is sent" $false ([bool]$modRefusal)
+        }
+        foreach ($modClosed in 'dev', 'prod', 'feat/other') {
+            $mod.MergeBase = $modClosed; $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method PUT -Path 'repos/o/r/pulls/7/merge' -Body @{ sha = $modHead } }
+            Add-HarnessCase $modCases "api write: a merge request for a PR into $modClosed is refused, nothing is sent" $true ($modRefusal -match '^Refused: a merge request only goes into feature/<name>' -and @($modLog | Select-Object -Skip $modBefore | Where-Object { $_ -match ' -X ' }).Count -eq 0)
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method POST -Path 'repos/o/r/pulls' -Body @{ title = 'x'; base = $modClosed } }
+            Add-HarnessCase $modCases "api write: opening a PR into $modClosed is refused, nothing is sent" $true ($modRefusal -match '^Refused: a PR is only opened into feature/<name>' -and $modLog.Count -eq $modBefore)
         }
         $modResolve = 'mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id } } }'
         foreach ($modQuery in @(

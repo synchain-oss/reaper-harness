@@ -108,8 +108,14 @@
 < if ($Facts.SyncsDev) {
 > if ($false) {
 @@ pr-merge.ps1 | facts: commits of dev not looked for
-< $syncsDev = (Invoke-HarnessGit @('merge-base', '--is-ancestor', $sharedWithDev, "origin/$line") -AllowFail).Code -ne 0
-> $syncsDev = $false
+< $syncsDev = @($sharedWithDev | Where-Object
+> $syncsDev = $false; $null = @($sharedWithDev | Where-Object
+@@ pr-merge.ps1 | facts: only the first commit shared with dev looked at
+< $syncsDev = @($sharedWithDev | Where-Object
+> $syncsDev = @($sharedWithDev[0] | Where-Object
+@@ pr-merge.ps1 | facts: dev not fetched
+< , '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
+> ) | Out-Null
 @@ pr-merge.ps1 | head branch name not checked
 < if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') {
 > if ($false) {
@@ -1152,6 +1158,14 @@
 % run=shared
 < /merge)\z'
 > /merge)'
+@@ lib/HarnessGh.psm1 | a merge request is sent whatever the base
+% run=shared
+< if (-not (Test-HarnessFeatureLine $mergeBase)) { throw
+> if ($false) { throw
+@@ lib/HarnessGh.psm1 | a PR is opened into any base
+% run=shared
+< -and -not (Test-HarnessFeatureLine ([string]$Body['base']))) { throw
+> -and $false) { throw
 @@ lib/HarnessGh.psm1 | the base of a PR is changed
 % run=shared
 < if ($Method -ceq 'PATCH' -and @($Body.get_Keys() | Where-Object { -not (Test-HarnessTextIn $_ @('title', 'body')) }).Count) { throw

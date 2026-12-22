@@ -238,10 +238,10 @@ function Get-MergeFacts {
     Invoke-HarnessGitLocked {
         Invoke-HarnessGit @('fetch', '--no-tags', 'origin', "+refs/heads/${line}:refs/remotes/origin/$line", "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number", '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
     } | Out-Null
-    # commits of dev that the line does not have yet: the newest commit the PR shares with dev is not on the line
+    # commits of dev that the line does not have yet: a newest commit the PR shares with dev (there can be several) is not on the line
     $prRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
-    $sharedWithDev = (Invoke-HarnessGit @('merge-base', 'origin/dev', $prRef)).Out.Trim()
-    $syncsDev = (Invoke-HarnessGit @('merge-base', '--is-ancestor', $sharedWithDev, "origin/$line") -AllowFail).Code -ne 0
+    $sharedWithDev = @((Invoke-HarnessGit @('merge-base', '--all', 'origin/dev', $prRef)).Out -split '\s+' | Where-Object { $_ })
+    $syncsDev = @($sharedWithDev | Where-Object { (Invoke-HarnessGit @('merge-base', '--is-ancestor', $_, "origin/$line") -AllowFail).Code -ne 0 }).Count -gt 0
     # the state of this checkout is read after the fetch: the criteria must be the freshly fetched feature line
     $roots = @(Get-HarnessRepoRoot) + @(Get-RegisteredWorktrees)
     $recordProblems = @(if ($RecordsPath) { Test-RecordsLocation -Path $RecordsPath -ExcludedRoots $roots })
@@ -1024,7 +1024,7 @@ function Invoke-SelfTest {
         $log = [System.Collections.Generic.List[string]]::new()
         $pullState = @{ Nulls = 0 }
         $prFixture = $pull
-        $clone = @{ Head = $tipSha; Tip = $tipSha; Dirty = $false; HooksPath = 'scripts/hooks'; PrRef = $headSha; SyncCode = 0 }
+        $clone = @{ Head = $tipSha; Tip = $tipSha; Dirty = $false; HooksPath = 'scripts/hooks'; PrRef = $headSha; SyncCode = 0; Shared = 'c' * 40 }
         $identity = @{ Login = 'DLsnows' }
         $savedToken = $env:GH_TOKEN
         # what the routes answer can be changed per case: the commands decide, not an edited copy of the facts
@@ -1061,7 +1061,8 @@ function Invoke-SelfTest {
             "commits/$headSha/check-runs"      = { $answers.Checks }
             '^git .* fetch '                   = { '' }
             '^git .* rev-parse refs/remotes/origin/pr/7' = { $clone.PrRef }
-            '^git .* merge-base origin/dev [0-9a-f]{40}$' = { 'c' * 40 }
+            '^git .* merge-base --all origin/dev [0-9a-f]{40}$' = { $clone.Shared }
+            '^git .* merge-base --is-ancestor d{40} ' = { @{ Code = 1; Out = ''; Err = '' } }
             '^git .* merge-base --is-ancestor c{40} origin/feature/(?:example|other-2)$' = { @{ Code = $clone.SyncCode; Out = ''; Err = '' } }
             '^git .* rev-parse HEAD$'          = { $clone.Head }
             '^git .* rev-parse origin/feature/(?:example|other-2)$' = { $clone.Tip }
@@ -1080,7 +1081,7 @@ function Invoke-SelfTest {
         $ready = Get-MergeVerdict $base
         Add-HarnessCase $cases 'a clean PR is ready' $false ($ready.Code -ne 'ready')
         if ($ready.Code -ne 'ready') { [Console]::Error.WriteLine((ConvertTo-HarnessJsonText $ready)) }
-        Add-HarnessCase $cases 'facts: feature/example and the PR head were fetched' $false (-not ($log | Where-Object { $_ -match 'fetch --no-tags origin \+refs/heads/feature/example:refs/remotes/origin/feature/example \+refs/pull/7/head:refs/remotes/origin/pr/7' }))
+        Add-HarnessCase $cases 'facts: feature/example, the PR head and dev were fetched' $false (-not ($log | Where-Object { $_ -match 'fetch --no-tags origin \+refs/heads/feature/example:refs/remotes/origin/feature/example \+refs/pull/7/head:refs/remotes/origin/pr/7 \+refs/heads/dev:refs/remotes/origin/dev$' }))
         Add-HarnessCase $cases 'no user record is used: ReliedOn is empty' $false (@($ready.ReliedOn).Count -gt 0)
         Add-HarnessCase $cases 'posted record matches: no "hash not verified" warning' $false (@($ready.Warnings | Where-Object { $_ -match 'Hash not verified' }).Count -gt 0)
         Add-HarnessCase $cases 'facts: the git fetch ran under the git lock' $false ($lockLog -notcontains 'git')
@@ -1117,6 +1118,10 @@ function Invoke-SelfTest {
         $routeSync = & $factsVerdict
         $clone.SyncCode = 0
         Add-HarnessCase $cases 'facts: the PR brings in commits of dev that the line does not have' $true (& $failedWith $routeSync 'merges it with a merge commit')
+        $clone.Shared = "$('c' * 40)`n$('d' * 40)"
+        $routeSync = & $factsVerdict
+        $clone.Shared = 'c' * 40
+        Add-HarnessCase $cases 'facts: of two newest commits shared with dev the second is not on the line' $true (& $failedWith $routeSync 'merges it with a merge commit')
         $clone.Tip = 'e' * 40
         $routeTip = & $factsVerdict
         $clone.Tip = $tipSha

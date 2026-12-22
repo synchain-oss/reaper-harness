@@ -150,7 +150,7 @@ merged by the maintainer only. Only the maintainer merges `feature/<name>` into 
 tags and changes repository settings. A finished feature line may be deleted. To bring a
 line up to date, `dev` is merged into a `feat/<slug>` taken from that line; the maintainer merges that pull request with a
 merge commit instead of a squash. `branch-gate` refuses it when the commits taken from `dev` include some by dependabot
-or an outside contributor: then open a new line from the latest `dev` and bring the old line into it through a `feat/<slug>`.
+or an outside contributor; the maintainer decides what to do then.
 
 ## 7. Not done yet
 
