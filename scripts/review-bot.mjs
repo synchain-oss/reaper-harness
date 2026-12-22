@@ -362,9 +362,10 @@ export function checkConfig({ prompt, args }) {
         const found = args.match(new RegExp(`--(?:${names.join("|")})(?![\\w-])`, "g")) || [];
         if (found.length > 1) errors.push(`claude_args must set --${names[0]} exactly once`);
     }
-    // The action reads every value behind a tool list, up to the next flag, and argValue only the first
+    // The action reads every value behind a tool list, up to the next flag, and argValue only the first. No single quote and no
+    // backslash: the action splits like a shell, so a quote opened on one line could swallow the lines after it
     for (const line of args.split("\n").filter((l) => l.trim())) {
-        if (!/^\s*--[\w-]+ (?:"[^"]*"|[^\s"]+)\s*$/.test(line)) errors.push(`claude_args takes one flag with one value per line: ${line.trim().slice(0, 80)}`);
+        if (!/^\s*--[\w-]+ (?:"[^"'\\]*"|[^\s"'\\]+)\s*$/.test(line)) errors.push(`claude_args takes one flag with one value per line: ${line.trim().slice(0, 80)}`);
     }
     // The action defaults to auto mode and the last value wins; auto lets a read outside the workspace pass without an allow rule
     if ((args.match(/--permission-mode/g) || []).length !== 1 || argValue(args, "permission-mode") !== "default") {
@@ -831,6 +832,10 @@ export function selfTest() {
         t(`a second value: ${extra}`, true, swap("args", mode, `${mode}\n${extra}`));
     }
     t("a # inside a value", true, swap("args", mode, `${mode}\n--max-turns 5#x`));
+    t("a flag inside a single-quoted value over several lines", true, swap("args", mode, `--append-system-prompt 'x\n${mode}\n--max-turns y'`));
+    t("a backslash in a bare value", true, swap("args", mode, `${mode}\n--max-turns 5\\\\`));
+    t("a backslash in a quoted value", true, swap("args", mode, `${mode}\n--max-turns "5\\\\"`));
+    t("a single quote in a quoted value", true, swap("args", mode, `${mode}\n--max-turns "5'"`));
     t("a second value behind --tools", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Glob,Grep" Write'));
     t("a value on a line of its own", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Glob,Grep"\n"Edit"'));
     t("permission checks skipped", true, swap("args", mode, `${mode}\n--dangerously-skip-permissions`));

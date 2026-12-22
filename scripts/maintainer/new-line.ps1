@@ -3,8 +3,8 @@
 #
 # Open a new feature line: create feature/<name> on GitHub at the newest dev, without a commit of its own. Without -Apply it only
 # says what it would do. The basis is the maintainer's standing rule that every feature gets a line of its own, several side by side
-# (CLAUDE.md, section 1): it covers creating a line and nothing else, so this script never moves an existing branch, and commits come
-# in through feat/<slug> and a pull request. Before anything is sent:
+# (CLAUDE.md, section 1): it covers creating a line and nothing else, so an existing name is refused, and commits come in through
+# feat/<slug> and a pull request. A name somebody creates between that question and the push is only noticed after it: an error. Before anything is sent:
 #   - the name is feature/<name> and passes the public-text gate (dev, prod and feat/ are never a line);
 #   - the gh credential resolves to the maintainer and every URL of origin names that maintainer and this repository;
 #   - dev is fetched and GitHub has no branch of that name.
