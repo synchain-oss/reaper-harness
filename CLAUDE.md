@@ -35,9 +35,11 @@
 
 ## §1 分支与 PR
 
-- 长期分支：`dev`（默认）与 `prod`；tag 只打在 `prod` 上。主支线 `feature/v1`，子支线一律 `feat/<slug>`，名字不带任何编号。
-- agent 只向 `feature/v1` 开 PR。**永不**向 `dev` 或 `prod` 开 PR、推送或合并，不打 tag，不改仓库设置。`dev`、`prod` 只由维护者本人合并，tag 只在其明确授权后打。
-- 一律从 `origin/feature/v1` 拉子支线；一个 PR 尽量不超过 800 行新写代码。
+- 长期分支：`dev`（默认）与 `prod`；tag 只打在 `prod` 上。
+- 每个功能从最新的 `dev` 新开一条**主支线** `feature/<name>`。几个功能可以同时各有一条，不设长期共用的 `feature/v1`。
+- 具体工作在**子支线** `feat/<slug>` 上做：从所属的 `feature/<name>` 拉出，做完提 PR 合回同一条 `feature/<name>`。分支名不带任何编号；一个 PR 尽量不超过 800 行新写代码。
+- 子支线的 PR：认真处理所有评论，满足 §2 的合并判据后可以合入主支线，agent 也可以合（基础设施例外，见下）。
+- `feature/<name>` → `dev`、`dev` → `prod` 只由维护者合并；打 tag、改仓库设置只由维护者做。agent **永不**推送或合并进 `dev`、`prod`。
 - commit 与 PR 标题：`type(scope): 中文描述`，type 取 feat / fix / docs / test / refactor / perf / ci / build / chore / style / revert / harden / release / merge。
 - 已推送的分支不 rebase、不 force-push；不用 `--no-verify`，不跳过 hooks。坏 commit 的补救是新分支 cherry-pick 改正、关旧 PR 开新 PR。
 - GitHub 写操作（推送、开 PR、评论、合并、dispatch）只经 `scripts/maintainer/` 的包装脚本，不切换本机的 gh 登录账号。
