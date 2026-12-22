@@ -18,7 +18,7 @@
 //     and their workflow has no paths filter: a skipped required job counts as passed
 //   - ci.yml: harness-gate needs every other job of the workflow and runs with if: always()
 //   - review workflows (the review bot's own structure): claude-review has exactly one claude-code-action
-//     step whose prompt and claude_args pass review-bot.mjs checkConfig, model claude-opus-5-5, no paths
+//     step whose prompt and claude_args pass review-bot.mjs checkConfig, model claude-opus-5-6, no paths
 //     filter, job-level if exactly "not draft, same repository, not dependabot"; deepseek-review only runs
 //     on workflow_dispatch behind vars.ENABLE_DEEPSEEK, its focus equals the 重点 section of the
 //     claude-review prompt and its extra_prompt ends with the untrusted-data statement; both pr-agent callers
@@ -42,7 +42,7 @@ const { ROOT, UsageError, caseResult, inCI, localSetting } = kit;
 
 /** Remote actions and reusable workflows this repository may use (owner/repo, or owner/repo/<dir>/ for one directory level). */
 export const ALLOWED_ACTIONS = ["actions/checkout", "actions/setup-node", "anthropics/claude-code-action", "Synchain-oss/ci-workflows/.github/workflows/"];
-export const MODEL = "claude-opus-5-5";
+export const MODEL = "claude-opus-5-6";
 const SAME_REPO = [
     "github.event.pull_request.draft == false",
     "github.event.pull_request.head.repo.full_name == github.repository",
@@ -591,7 +591,7 @@ export function selfTest() {
     const reindented = FOCUS.reduce((text, l, i) => text.replace(`        ${l}`, `          ${l}${i === 0 ? "  " : ""}`), DEEPSEEK);
     const reviewCases = [
         ["the review workflows are complete", false, review()],
-        ["claude-review with another model", true, rswap("claude", "--model claude-opus-5-5", "--model claude-haiku-5-5")],
+        ["claude-review with another model", true, rswap("claude", "--model claude-opus-5-6", "--model claude-haiku-5-5")],
         ["claude-review filtered by paths", true, rswap("claude", "    types:", '    paths: ["src/**"]\n    types:')],
         ["claude-review lets fork PRs through", true, rswap("claude", `      ${SAME_REPO[1]} &&\n`, "")],
         ["claude-review job renamed", true, rswap("claude", `    name: ${JOB}`, "    name: review")],
