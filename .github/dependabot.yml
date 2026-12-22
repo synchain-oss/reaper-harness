@@ -17,5 +17,5 @@ updates:
       prefix: ci
       include: scope
     labels:
-      - dependencies
-      - github_actions
+      - type/deps
+      - prio/P3
