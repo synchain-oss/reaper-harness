@@ -133,6 +133,30 @@ function Test-ModuleRules {
         $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
         Add-HarnessCase $modCases 'graphql: an answer without errors passes through' $false (-not (Invoke-HarnessGraphQL -Query 'query { x }').data.ok)
         $mod.GraphQl = $null
+        # writes: a list of what is sent; everything else is refused in the one function that writes, and nothing is sent
+        foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/merges' }, @{ M = 'PATCH'; P = 'repos/o/r/git/refs/heads/dev' }, @{ M = 'POST'; P = 'repos/o/r/git/refs' },
+                @{ M = 'PUT'; P = 'repos/o/r/contents/README.md' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/update-branch' }, @{ M = 'POST'; P = 'repos/o/r/merge-upstream' },
+                @{ M = 'PUT'; P = 'repos/o/r/pulls/7' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge/x' }, @{ M = 'PATCH'; P = 'repos/o/r' })) {
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ sha = $modHead } }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is refused, nothing is sent" $true ($modRefusal -match '^Refused: .* is not one of the writes' -and $modLog.Count -eq $modBefore)
+        }
+        foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/pulls' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/issues/7/comments' }, @{ M = 'POST'; P = 'repos/o/r/pulls/7/comments/9/replies' })) {
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ body = 'x' } }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is not refused" $false ("$modRefusal" -match '^Refused')
+        }
+        $modResolve = 'mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id } } }'
+        foreach ($modQuery in @(
+                @{ Name = 'a merge'; Text = 'mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }' },
+                @{ Name = 'a merge behind a thread mutation'; Text = $modResolve -replace ' \}$', ' mergePullRequest(input: { pullRequestId: $thread }) { clientMutationId } }' },
+                @{ Name = 'a thread mutation in another letter case'; Text = $modResolve -creplace 'resolveReviewThread', 'ResolveReviewThread' })) {
+            $modBefore = $modLog.Count
+            $modMutation = Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modQuery.Text }
+            Add-HarnessCase $modCases "graphql: $($modQuery.Name) is refused, nothing is sent" $true ($modMutation -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
+        }
+        $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
+        Add-HarnessCase $modCases 'graphql: resolving a review thread is sent' $false ($null -ne (Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modResolve }))
+        $mod.GraphQl = $null
         # GraphQL pages: the second page is asked for with the cursor of the first, its nodes count; every page is asked for this PR
         $modAsked = [System.Collections.Generic.List[string]]::new()
         $mod.Paged = {
