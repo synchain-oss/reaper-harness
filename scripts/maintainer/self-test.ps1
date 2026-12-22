@@ -17,7 +17,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib/HarnessGh.psm1') -Force
 
-$Scripts = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree')
+$Scripts = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree', 'new-line')
 
 function Invoke-Child {
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string[]]$Arguments)
@@ -482,6 +482,29 @@ function Test-ModuleRules {
         Add-HarnessCase $modCases 'check runs: another app alone: no result at all' $true ($null -eq (& $modGate @(& $modOtherApp "https://github.com/$(Get-HarnessRepo)/actions/runs/5000000002/job/5000000021")))
         Add-HarnessCase $modCases 'check runs: a check run without an app: no result at all' $true ($null -eq (& $modGate @([pscustomobject]@{ id = 909; name = 'harness-gate'; status = 'completed'; conclusion = 'success'; head_sha = $modHead; details_url = "https://github.com/$(Get-HarnessRepo)/actions/runs/5000000002/job/5000000021" })))
         Add-HarnessCase $modCases 'check runs: a check run of GitHub Actions that names no run: no result at all' $true ($null -eq (& $modGate @(& $modOtherApp 'https://example.invalid/report/909' 'github-actions')))
+        # a later run of the same workflow that has not finished: the result of the run before does not count, whatever it was
+        $modWorkflowRun = { param($id, $status, $path = '.github/workflows/ci.yml', $started = '2026-01-01T10:00:00Z') [pscustomobject]@{ id = $id; path = $path; status = $status; run_started_at = $started } }
+        $modWithRuns = { param($runs, $checks) $mod.Runs = [pscustomobject]@{ total_count = @($runs).Count; workflow_runs = @($runs) }; & $modGate $checks }
+        foreach ($modOld in 'failure', 'success') {
+            foreach ($modRunState in 'queued', 'in_progress') {
+                $modOpen = & $modWithRuns @((& $modWorkflowRun 10 'completed'), (& $modWorkflowRun 11 $modRunState)) @(& $modActionsRun 101 $modOld 10)
+                Add-HarnessCase $modCases "check runs: a $modOld of the run before while a later one is $($modRunState): not finished" $true ($modOpen.status -eq 'in_progress' -and $null -eq $modOpen.conclusion)
+            }
+            $modClosed = & $modWithRuns @((& $modWorkflowRun 10 'completed'), (& $modWorkflowRun 11 'completed')) @(& $modActionsRun 101 $modOld 10)
+            Add-HarnessCase $modCases "check runs: a $modOld while every run has finished: it counts" $false ($modClosed.conclusion -ne $modOld)
+        }
+        $modOwnOpen = & $modWithRuns @((& $modWorkflowRun 10 'completed'), (& $modWorkflowRun 11 'in_progress')) @((& $modActionsRun 101 'failure' 10), (& $modActionsRun 102 'success' 11))
+        Add-HarnessCase $modCases 'check runs: the later run is unfinished but has this check already: it counts' $false ($modOwnOpen.conclusion -ne 'success')
+        $modEarlierOpen = & $modWithRuns @((& $modWorkflowRun 10 'in_progress'), (& $modWorkflowRun 11 'completed')) @(& $modActionsRun 102 'success' 11)
+        Add-HarnessCase $modCases 'check runs: only an earlier run is unfinished: the later result counts' $false ($modEarlierOpen.conclusion -ne 'success')
+        $modOtherOpen = & $modWithRuns @((& $modWorkflowRun 10 'completed'), (& $modWorkflowRun 11 'in_progress' '.github/workflows/pr-agent.yml')) @(& $modActionsRun 101 'success' 10)
+        Add-HarnessCase $modCases 'check runs: a later unfinished run of another workflow: the result counts' $false ($modOtherOpen.conclusion -ne 'success')
+        $modStarted = { param($at) $c = & $modActionsRun 101 'failure' 10; $c | Add-Member -NotePropertyName started_at -NotePropertyValue $at; $c }
+        $modAgain = & $modWithRuns @(& $modWorkflowRun 10 'in_progress' '.github/workflows/ci.yml' '2026-01-01T12:00:00Z') @(& $modStarted '2026-01-01T11:00:00Z')
+        Add-HarnessCase $modCases 'check runs: the run was started again after the check: not finished' $true ($modAgain.status -eq 'in_progress' -and $null -eq $modAgain.conclusion)
+        $modSameAttempt = & $modWithRuns @(& $modWorkflowRun 10 'in_progress' '.github/workflows/ci.yml' '2026-01-01T10:00:00Z') @(& $modStarted '2026-01-01T11:00:00Z')
+        Add-HarnessCase $modCases 'check runs: other jobs of the same attempt are still running: the result counts' $false ($modSameAttempt.conclusion -ne 'failure')
+        $mod.Runs = $modPrRuns
         $modLog.Clear()
         & $modGate @(& $modActionsRun 101 'success' 5000000002) | Out-Null
         Add-HarnessCase $modCases 'check runs: the runs are asked for this head and the pull_request event, every page' $false (@($modLog | Where-Object { $_ -match "^gh api --paginate --slurp repos/\S+/actions/runs\?head_sha=$modHead&event=pull_request&per_page=100$" }).Count -ne 1)

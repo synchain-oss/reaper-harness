@@ -300,6 +300,7 @@ function Invoke-SelfTest {
         $posted = [System.Collections.Generic.List[object]]::new()
         $log = [System.Collections.Generic.List[string]]::new()
         $checks = Read-HarnessFixture 'check-runs.json'
+        $eventRuns = Read-HarnessFixture 'pr-runs.json'
         $threadMode = @{ Unresolved = $false }
         $routes = [ordered]@{
             '^gh auth token --user DLsnows$'     = { 'tok-selftest' }
@@ -334,7 +335,7 @@ function Invoke-SelfTest {
                 if ($threadMode.Unresolved) { $threadPage.data.repository.pullRequest.reviewThreads.nodes[0].isResolved = $false }
                 $threadPage
             }
-            'actions/runs\?head_sha='            = { Read-HarnessFixture 'pr-runs.json' }
+            'actions/runs\?head_sha='            = { $eventRuns }
             'check-runs'                         = { $checks }
         }
         Set-HarnessFake (New-HarnessFake -Routes $routes -Log $log)
@@ -383,6 +384,14 @@ function Invoke-SelfTest {
         $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
         $checks.check_runs = @($checks.check_runs | Where-Object name -ne 'harness-gate')
         Add-HarnessCase $cases '-Wait: a required check is missing' $true ((Get-WaitState 7 $sha).State -eq 'pending')
+        # harness-gate waits for other jobs: until a new CI run gets there, the newest check of that name is the one of the run before
+        $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
+        $eventRuns.workflow_runs = @($eventRuns.workflow_runs) + @([pscustomobject]@{ id = 5000000098; path = '.github/workflows/ci.yml'; event = 'pull_request'; status = 'in_progress'; conclusion = $null; head_sha = $sha })
+        foreach ($oldGate in 'failure', 'success') {
+            $checks.check_runs[0].conclusion = $oldGate
+            Add-HarnessCase $cases "-Wait: harness-gate is a $oldGate of the run before, the later run is still going" $true ((Get-WaitState 7 $sha).State -eq 'pending')
+        }
+        $eventRuns = Read-HarnessFixture 'pr-runs.json'
         # the pr-agent checks are not required: each is awaited only when it is on this head; any completed conclusion is accepted
         $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
         $checks.check_runs += [pscustomobject]@{ id = 9; name = 'pr-agent-claude / pr-agent'; status = 'in_progress'; conclusion = $null; head_sha = $sha; app = [pscustomobject]@{ slug = 'github-actions' }; details_url = 'https://github.com/synchain-oss/reaper-harness/actions/runs/5000000002/job/9' }

@@ -10,7 +10,7 @@
 #   < <text to find, exactly once in the file; several < lines are joined with newlines>
 #   > <replacement; several > lines are joined; a bare > is an empty line; no > line = delete>
 #   pwsh scripts/maintainer/lib/mutation-check.ps1 [-Only <text in the label or file>] [-Id 5,9] [-FromId 120]   (ids as listed by -List) [-Parallel 3] [-TimeoutSeconds 900] [-ResultFile <path>] [-List] [-Check]
-# A run= name is a script (push, pr-open, pr-comment, pr-merge, new-worktree), maint (maint.mjs --self-test), shared (the
+# A run= name is a script (push, pr-open, pr-comment, pr-merge, new-worktree, new-line), maint (maint.mjs --self-test), shared (the
 # shared-module and source-hygiene rules of self-test.ps1), pre-push (scripts/hooks/pre-push.mjs --self-test), check-secrets
 # (scripts/check-secrets.mjs --self-test), check-commits (scripts/check-commits.mjs --self-test) or privacy
 # (scripts/check-privacy.mjs --self-test). A file outside this directory is named relative to it (../hooks/pre-push.mjs,
@@ -203,7 +203,7 @@ $workRoot = Join-Path ([IO.Path]::GetTempPath()) "harness-mutation-$([guid]::New
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 try {
     # the unmutated copy first: a red baseline would make every "killed" meaningless
-    $baselineEntry = [pscustomobject]@{ Id = 0; File = 'self-test.ps1'; Label = 'baseline (no change)'; Run = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree', 'maint', 'shared', 'pre-push', 'check-secrets', 'check-commits', 'privacy'); Find = @(); Replace = @() }
+    $baselineEntry = [pscustomobject]@{ Id = 0; File = 'self-test.ps1'; Label = 'baseline (no change)'; Run = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree', 'new-line', 'maint', 'shared', 'pre-push', 'check-secrets', 'check-commits', 'privacy'); Find = @(); Replace = @() }
     $baseline = if ($Check) { [pscustomobject]@{ Status = 'SURVIVED'; Detail = '' } } else { & $worker $baselineEntry $maintainerDir $nodeCommand $workRoot $false $TimeoutSeconds }
     & $record $baseline
     # a script block cannot cross into the parallel runspaces as a variable; its text can
