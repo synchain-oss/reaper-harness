@@ -556,8 +556,11 @@
 < finally { $env:HARNESS_ALLOW_LONGLIVED_PUSH = $before }
 > finally { $null = 0 }
 @@ new-line.ps1 | push past the hook
-< @('push', 'origin', "
-> @('push', '--no-verify', 'origin', "
+< @('push', '--porcelain',
+> @('push', '--no-verify', '--porcelain',
+@@ new-line.ps1 | branch moved by the push accepted
+< if ($answer -cnotmatch
+> if ($false -and $answer -cnotmatch
 @@ new-line.ps1 | created line not read back
 < if ($now -cne $sha) { throw
 > if ($false) { throw

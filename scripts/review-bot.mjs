@@ -362,6 +362,10 @@ export function checkConfig({ prompt, args }) {
         const found = args.match(new RegExp(`--(?:${names.join("|")})(?![\\w-])`, "g")) || [];
         if (found.length > 1) errors.push(`claude_args must set --${names[0]} exactly once`);
     }
+    // The action reads every value behind a tool list, up to the next flag, and argValue only the first
+    for (const line of args.split("\n").filter((l) => l.trim())) {
+        if (!/^\s*--[\w-]+ (?:"[^"]*"|[^\s"]+)\s*$/.test(line)) errors.push(`claude_args takes one flag with one value per line: ${line.trim().slice(0, 80)}`);
+    }
     // The action defaults to auto mode and the last value wins; auto lets a read outside the workspace pass without an allow rule
     if ((args.match(/--permission-mode/g) || []).length !== 1 || argValue(args, "permission-mode") !== "default") {
         errors.push("claude_args must set --permission-mode default exactly once");
@@ -826,6 +830,9 @@ export function selfTest() {
     for (const extra of ["--model claude-haiku-5-5", '--tools "Read"', '--allowedTools "Read"', '--allowed-tools "Read"', '--disallowedTools "Bash"', '--disallowed-tools "Bash"']) {
         t(`a second value: ${extra}`, true, swap("args", mode, `${mode}\n${extra}`));
     }
+    t("a # inside a value", true, swap("args", mode, `${mode}\n--max-turns 5#x`));
+    t("a second value behind --tools", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Glob,Grep" Write'));
+    t("a value on a line of its own", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Glob,Grep"\n"Edit"'));
     t("permission checks skipped", true, swap("args", mode, `${mode}\n--dangerously-skip-permissions`));
     t("skipping permission checks allowed", true, swap("args", mode, `${mode}\n--allow-dangerously-skip-permissions`));
     t("disallowedTools without Bash", true, swap("args", `"${DENY}"`, `"${DENY.replace("Bash,", "")}"`));

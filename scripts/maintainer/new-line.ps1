@@ -9,8 +9,8 @@
 #   - the gh credential resolves to the maintainer and every URL of origin names that maintainer and this repository;
 #   - dev is fetched and GitHub has no branch of that name.
 # The pre-push hook refuses long-lived branches unless HARNESS_ALLOW_LONGLIVED_PUSH is 1. This script sets it for its one push and
-# puts the old value back; every other check of the hook stays on. Do not set it by hand for a new line. Afterwards the branch is read
-# back from GitHub.
+# puts the old value back, so nobody sets it by hand for a new line; every other check of the hook stays on. Afterwards the branch is
+# read back from GitHub.
 #   pwsh scripts/maintainer/new-line.ps1 -Line feature/<name> [-Apply]
 #   pwsh scripts/maintainer/new-line.ps1 -SelfTest
 
@@ -43,8 +43,10 @@ function New-FeatureLine {
     $before = $env:HARNESS_ALLOW_LONGLIVED_PUSH
     try {
         $env:HARNESS_ALLOW_LONGLIVED_PUSH = '1'
-        Invoke-HarnessGit @('push', 'origin', "${sha}:refs/heads/$Line") | Out-Null
+        $answer = (Invoke-HarnessGit @('push', '--porcelain', 'origin', "${sha}:refs/heads/$Line")).Out
     } finally { $env:HARNESS_ALLOW_LONGLIVED_PUSH = $before }
+    # somebody can create the same name between the question and the push: git marks a new branch with *, a moved one with a space
+    if ($answer -cnotmatch "(?m)^\*\t${sha}:refs/heads/$([regex]::Escape($Line))\t") { throw "$Line was not created by this push; somebody else may have created it just before. Look at it on GitHub" }
     $now = Get-RemoteTip $Line
     if ($now -cne $sha) { throw "$Line was pushed at $sha, but GitHub answers '$now'" }
     "Created $Line at origin/dev $sha"
@@ -60,7 +62,7 @@ function Invoke-SelfTest {
     $devSha = 'a' * 40
     $log = [System.Collections.Generic.List[string]]::new()
     $locked = [System.Collections.Generic.List[string]]::new()
-    $state = @{ Login = 'DLsnows'; Url = $goodUrl; Dev = $devSha; Tip = ''; AfterPush = $devSha; Ask = 0; Push = 0; Switch = @() }
+    $state = @{ Login = 'DLsnows'; Url = $goodUrl; Dev = $devSha; Tip = ''; AfterPush = $devSha; Ask = 0; Push = 0; Flag = '*'; Switch = @() }
     $routes = [ordered]@{
         '^gh auth token --user DLsnows$' = { 'tok-selftest' }
         '^gh api user --jq \.login$'     = { $state.Login }
@@ -71,7 +73,7 @@ function Invoke-SelfTest {
         ' push '                         = {
             $state.Switch = @("$env:HARNESS_ALLOW_LONGLIVED_PUSH")
             if (-not $state.Push) { $state.Tip = $state.AfterPush }
-            @{ Code = $state.Push; Out = ''; Err = 'pre-push refused' }
+            @{ Code = $state.Push; Out = "To $goodUrl`n$($state.Flag)`t${devSha}:refs/heads/feature/example`t[answer]`nDone"; Err = 'pre-push refused' }
         }
     }
     $pushes = { @($log | Where-Object { $_ -match ' push ' }) }
@@ -91,7 +93,7 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases 'without -Apply nothing is pushed, and the answer names the line and the commit' $false (-not ($dry -match "^Dry run: would create feature/example at origin/dev $devSha" -and @(& $pushes).Count -eq 0))
         $made = & $run -really
         $sent = @(& $pushes)
-        Add-HarnessCase $cases 'with -Apply exactly origin/dev is pushed to the new name, once' $false (-not ($made -ceq "Created feature/example at origin/dev $devSha" -and $sent.Count -eq 1 -and $sent[0] -cmatch " push origin ${devSha}:refs/heads/feature/example$"))
+        Add-HarnessCase $cases 'with -Apply exactly origin/dev is pushed to the new name, once' $false (-not ($made -ceq "Created feature/example at origin/dev $devSha" -and $sent.Count -eq 1 -and $sent[0] -cmatch " push --porcelain origin ${devSha}:refs/heads/feature/example$"))
         Add-HarnessCase $cases 'the push has no force and keeps the hook' $false (@($sent | Where-Object { $_ -match '--force|--no-verify| -f |\+[0-9a-f]' }).Count -gt 0)
         Add-HarnessCase $cases 'the switch is 1 during the push' $false (($state.Switch -join ',') -cne '1')
         Add-HarnessCase $cases 'the switch is gone after the push' $false ([bool]$env:HARNESS_ALLOW_LONGLIVED_PUSH)
@@ -124,7 +126,12 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases 'the hook refuses the push: an error' $true ((& $run -really) -match '^threw: git push')
         Add-HarnessCase $cases 'after a failed push the switch has its old value' $false ($env:HARNESS_ALLOW_LONGLIVED_PUSH -cne '0')
         $env:HARNESS_ALLOW_LONGLIVED_PUSH = $null
-        $state.Push = 0; $state.Tip = ''; $state.AfterPush = 'c' * 40
+        $state.Push = 0; $state.Tip = ''
+        foreach ($flag in ' ', '=', '+') {
+            $state.Flag = $flag; $state.Tip = ''
+            Add-HarnessCase $cases "the push did not create the branch (git answers '$flag'): an error" $true ((& $run -really) -match '^threw: feature/example was not created by this push')
+        }
+        $state.Flag = '*'; $state.Tip = ''; $state.AfterPush = 'c' * 40
         Add-HarnessCase $cases 'GitHub answers another commit after the push: an error' $true ((& $run -really) -match '^threw: feature/example was pushed at')
         $selfText = Get-Content -Raw -LiteralPath $PSCommandPath
         Add-HarnessCase $cases 'source hygiene: new-line.ps1' $false (@(Get-HarnessSourceProblems -Text $selfText -Name 'new-line.ps1').Count -gt 0)
