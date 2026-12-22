@@ -106,5 +106,5 @@
 - 触及 §4 安全不变量的 issue 与 PR 加 `area/safety`。它只说明涉及的模块，不代表已获批准；`type/security` 只用于漏洞与安全加固，漏洞先走私有漏洞报告（见 [SECURITY.md](SECURITY.md)）。
 - `prio/P0`、`flag/release-blocker`、`type/security` 影响大，agent 只向维护者建议，不自己打；维护者已在关联 issue 上打过的可以沿用。建议其中任何一个时，都加 `status/needs-decision` 并在正文写明；建议 P0 时先不打 `prio/`（这是上面「恰好一个」的唯一例外），建议 `type/security` 时先打最接近的其他 `type/`。
 - 包装脚本目前不能开 issue、也不能打标签：在脚本支持之前，agent 把该打的标签写在交接里，由维护者打。
-- 打 `status/in-progress` 时留的评论写明对应的分支或 PR，不写主机名或设备名（§0.2 优先于标签说明里的「哪台电脑」）。
+- 打 `status/in-progress` 时留的评论写明对应的分支或 PR，不写主机名或设备名（见 §0.2）。
 - 发版前先查未关闭的 issue 与 PR 里的 `flag/release-blocker` 与 `prio/P0`，任一有结果就暂停；未关闭的 `status/needs-decision` 也逐条看过，里面可能有还没定的 P0 或发版阻塞建议。
