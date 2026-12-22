@@ -249,7 +249,7 @@ export const patchesOf = (files) =>
 /**
  * Whether the compare from the previous head to this head can be reviewed as an increment: only when
  * status=ahead (the previous head is an ancestor) and no merge commit is in the range. A merge commit
- * (e.g. merging feature/v1 to resolve a conflict) brings in other PRs' changes, and after a rebase or
+ * (e.g. merging dev to resolve a conflict) brings in other PRs' changes, and after a rebase or
  * force-push the status is diverged: both fall back to a full review. More commits than the 250 compare
  * can list cannot be checked for merges: full review as well. Reaching the 300-file cap still reviews the
  * increment but marks it truncated. reason is Chinese because the reviewer quotes it in the summary.
