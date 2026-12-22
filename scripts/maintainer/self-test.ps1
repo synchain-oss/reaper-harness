@@ -205,6 +205,9 @@ function Test-ModuleRules {
         # a tool that falls over gives no answer to any of these cases: each one turns red under its own name instead of ending the self-test
         $modErr = { param($text, $merge = $false, $exactly = $false) try { (@(Get-MessageErrors $text -Merge:$merge -ExactlyOne:$exactly)) -join ' | ' } catch { "threw: $($_.Exception.Message)" } }
         Add-HarnessCase $modCases 'message: a clean message has no problem' $false ((& $modErr $modOk) -ne '')
+        $modRead = { param($text) try { (Get-HarnessMessageCheck -Message $text).text } catch { "threw: $($_.Exception.Message)" } }
+        Add-HarnessCase $modCases 'message: the text handed back is what the rules read, without invisible characters' $true (Test-HarnessSameText (& $modRead ($modOk -replace 'Body', "Bo$([char]0x200B)dy")) $modOk)
+        Add-HarnessCase $modCases 'message: a text with a control character is refused, not handed back' $true ((& $modRead ($modOk -replace 'Body', "Bo$([char]27)dy")) -match '^threw: .*control character U\+001B')
         Add-HarnessCase $modCases 'message: an AI attribution trailer' $true ((& $modErr "$modOk`n$modAi") -match 'AI attribution trailers are not allowed')
         Add-HarnessCase $modCases 'message: an AI session trailer' $true ((& $modErr "$modOk`n$modSession") -match 'AI attribution trailers are not allowed')
         Add-HarnessCase $modCases 'message: an AI trailer in other letter case' $true ((& $modErr "$modOk`n$($modAi.ToUpperInvariant())") -match 'AI attribution trailers are not allowed')

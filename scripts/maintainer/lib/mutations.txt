@@ -98,11 +98,11 @@
 @@ pr-merge.ps1 | draft accepted
 < if ([bool]$pull.draft) {
 > if ($false) {
-@@ pr-merge.ps1 | any feature/** base accepted
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
-> if ($pull.base.ref -notmatch '^feature/') {
+@@ pr-merge.ps1 | base compared without case
+< if (-not (Test-HarnessFeatureLine $pull.base.ref)) {
+> if ($pull.base.ref -notmatch '^feature/[a-z0-9]') {
 @@ pr-merge.ps1 | any base accepted
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
+< if (-not (Test-HarnessFeatureLine $pull.base.ref)) {
 > if ($false) {
 @@ pr-merge.ps1 | head branch name not checked
 < if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') {
@@ -281,8 +281,14 @@
 < if ($dirty) { throw
 > if ($false) { throw
 @@ push.ps1 | feature line not fetched before the range is taken
-< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') -Repo $Worktree | Out-Null
+< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev', "+refs/heads/${Line}:refs/remotes/origin/$Line") -Repo $Worktree | Out-Null
 > $null = 0
+@@ push.ps1 | commits of dev count as new
+< $range = @($headSha, '--not', 'origin/dev', "origin/$Line")
+> $range = @($headSha, '--not', "origin/$Line")
+@@ push.ps1 | the feature line is not checked
+< if (-not (Test-HarnessFeatureLine $Line)) { throw
+> if ($false) { throw
 @@ push.ps1 | fetch without the git lock
 < Invoke-HarnessGitLocked {
 > & {
@@ -338,11 +344,11 @@
 
 # ===================================================== pr-open.ps1
 @@ pr-open.ps1 | any base accepted
-< if (-not (Test-HarnessSameText $Base $BaseBranch)) { throw
+< if (-not (Test-HarnessFeatureLine $Base)) { throw
 > if ($false) { throw
 @@ pr-open.ps1 | base compared without case
-< if (-not (Test-HarnessSameText $Base $BaseBranch)) { throw
-> if ($Base -ne $BaseBranch) { throw
+< if (-not (Test-HarnessFeatureLine $Base)) { throw
+> if ($Base -notmatch '^feature/[a-z0-9]') { throw
 @@ pr-open.ps1 | head branch name not checked
 < if ($Branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw
 > if ($false) { throw
@@ -385,9 +391,9 @@
 @@ pr-open.ps1 | update checks a title that was not sent
 < $effective = if ($NewTitle) { $NewTitle } else { [string]$pull.title }
 > $effective = [string]$pull.title
-@@ pr-open.ps1 | update treats every PR as feature/v1 based
+@@ pr-open.ps1 | update treats every PR as based on a feature line
 < -Base $pull.base.ref
-> -Base 'feature/v1'
+> -Base 'feature/example'
 @@ pr-open.ps1 | update treats every PR as not a draft
 < -IsDraft ([bool]$pull.draft)
 > -IsDraft $false
@@ -509,10 +515,13 @@
 < '--no-track', '-b'
 > '-b'
 @@ new-worktree.ps1 | worktree based on HEAD, not on the feature line
-< $wt, 'origin/feature/v1') | Out-Null
+< $wt, "origin/$Line") | Out-Null
 > $wt, 'HEAD') | Out-Null
+@@ new-worktree.ps1 | the feature line is not checked
+< if (-not (Test-HarnessFeatureLine $Line)) { throw
+> if ($false) { throw
 @@ new-worktree.ps1 | feature line not fetched first
-< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') | Out-Null
+< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', "+refs/heads/${Line}:refs/remotes/origin/$Line") | Out-Null
 > $null = 0
 @@ new-worktree.ps1 | worktree created without the git lock
 < Invoke-HarnessGitLocked {
@@ -1125,7 +1134,7 @@
 < if ($branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "Not a sub-branch name
 > if ($false) { throw "Not a sub-branch name
 @@ pr-merge.ps1 | cleanup when the merge commit is not on the feature line
-< if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, 'origin/feature/v1') -AllowFail).Code -ne 0) { throw
+< if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, "origin/$line") -AllowFail).Code -ne 0) { throw
 > if ($false) { throw
 @@ pr-merge.ps1 | unreadable merge commit accepted
 < if ($f.Count -ne 4) { throw
@@ -1267,11 +1276,11 @@
 < if ($null -eq $changedFiles -or [int]$changedFiles -ne @($Facts.Files).Count) {
 > if ($null -ne $changedFiles -and [int]$changedFiles -ne @($Facts.Files).Count) {
 @@ pr-merge.ps1 | base not read again before the merge request
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
+< if (-not (Test-HarnessSameText $now.base.ref $verdict.Base) -or -not (Test-HarnessSameText $now.state 'open')) {
 > if (-not (Test-HarnessSameText $now.state 'open')) {
 @@ pr-merge.ps1 | state not read again before the merge request
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if (-not (Test-HarnessSameText $now.base.ref 'feature/v1')) {
+< if (-not (Test-HarnessSameText $now.base.ref $verdict.Base) -or -not (Test-HarnessSameText $now.state 'open')) {
+> if (-not (Test-HarnessSameText $now.base.ref $verdict.Base)) {
 @@ pr-merge.ps1 | CRLF of the summary kept
 < $text = ($Summary -replace "`r`n", "`n").Trim()
 > $text = $Summary.Trim()
@@ -1310,7 +1319,7 @@
 < } catch { $problems.Add("the message could not be checked: $($_.Exception.Message)") }
 > } catch { throw }
 @@ lib/maint.mjs | control characters reach the message rules
-% run=pr-merge
+% run=shared
 < const text = plainText(fs.readFileSync(file), "the commit message");
 > const text = fs.readFileSync(file, "utf8");
 # ===================================================== -After compares before it deletes
@@ -1430,15 +1439,15 @@
 < $threadRoot = (Get-HarnessProp $rc 'in_reply_to_id') ?? $Target
 > $threadRoot = $Target
 @@ pr-open.ps1 | entry: identity not established when opening
-< if (-not $Head -or -not $Title -or -not $BodyFile) { throw '-Head, -Title and -BodyFile are required' }
+< if (-not $Line -or -not $Head -or -not $Title -or -not $BodyFile) { throw '-Line, -Head, -Title and -BodyFile are required' }
 <     Initialize-HarnessIdentity
-> if (-not $Head -or -not $Title -or -not $BodyFile) { throw '-Head, -Title and -BodyFile are required' }
+> if (-not $Line -or -not $Head -or -not $Title -or -not $BodyFile) { throw '-Line, -Head, -Title and -BodyFile are required' }
 @@ pr-open.ps1 | entry: identity not established when updating
 < if ($Pr -le 0 -or -not $BodyFile) { throw '-Update needs -Pr and -BodyFile (-Title is optional)' }
 <         Initialize-HarnessIdentity
 > if ($Pr -le 0 -or -not $BodyFile) { throw '-Update needs -Pr and -BodyFile (-Title is optional)' }
 @@ pr-open.ps1 | entry: arguments of an open not checked
-< if (-not $Head -or -not $Title -or -not $BodyFile) { throw '-Head, -Title and -BodyFile are required' }
+< if (-not $Line -or -not $Head -or -not $Title -or -not $BodyFile) { throw '-Line, -Head, -Title and -BodyFile are required' }
 > $null = 0
 @@ pr-open.ps1 | entry: arguments of an update not checked
 < if ($Pr -le 0 -or -not $BodyFile) { throw '-Update needs -Pr and -BodyFile (-Title is optional)' }
@@ -1450,11 +1459,11 @@
 < -NewTitle $Title -Body (Read-HarnessBodyFile $BodyFile)
 > -NewTitle $Title -Body ([IO.File]::ReadAllText($BodyFile))
 @@ new-worktree.ps1 | entry: identity not established
-< if (-not $Card -or -not $Slug) { throw 'Both -Card <name> and -Slug <slug> are required' }
+< if (-not $Card -or -not $Slug -or -not $Line) { throw '-Card <name>, -Slug <slug> and -Line feature/<name> are required' }
 <     Initialize-HarnessIdentity
-> if (-not $Card -or -not $Slug) { throw 'Both -Card <name> and -Slug <slug> are required' }
+> if (-not $Card -or -not $Slug -or -not $Line) { throw '-Card <name>, -Slug <slug> and -Line feature/<name> are required' }
 @@ new-worktree.ps1 | entry: arguments not checked
-< if (-not $Card -or -not $Slug) { throw 'Both -Card <name> and -Slug <slug> are required' }
+< if (-not $Card -or -not $Slug -or -not $Line) { throw '-Card <name>, -Slug <slug> and -Line feature/<name> are required' }
 > $null = 0
 # ===================================================== the facts layer (the routes decide)
 @@ pr-merge.ps1 | facts: dirty checkout not read
@@ -1462,9 +1471,15 @@
 > Dirty = $false
 @@ pr-merge.ps1 | facts: HEAD of the checkout not read
 < Head = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
-> Head = (Invoke-HarnessGit @('rev-parse', 'origin/feature/v1')).Out.Trim()
+> Head = (Invoke-HarnessGit @('rev-parse', "origin/$line")).Out.Trim()
+@@ pr-merge.ps1 | facts: read for a PR that is not based on a feature line
+< if (-not (Test-HarnessFeatureLine $line)) { throw "base must be feature/<name>: $line (only
+> if ($false) { throw "base must be feature/<name>: $line (only
+@@ pr-merge.ps1 | cleanup after a merge into something else than a feature line
+< if (-not (Test-HarnessFeatureLine $line)) { throw "base must be feature/<name>: $line, nothing
+> if ($false) { throw "base must be feature/<name>: $line, nothing
 @@ pr-merge.ps1 | facts: feature line tip not read
-< Tip = (Invoke-HarnessGit @('rev-parse', 'origin/feature/v1')).Out.Trim()
+< Tip = (Invoke-HarnessGit @('rev-parse', "origin/$line")).Out.Trim()
 > Tip = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
 @@ pr-merge.ps1 | facts: fetched PR ref not read
 < PrRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
@@ -2042,9 +2057,9 @@
 > /[\xad\u034f\u0600-\u0605\u061c\u06dd\u070f\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb]/g
 
 # ===================================================== comparisons that see every character
-@@ pr-merge.ps1 | base compared under the rules of the culture
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
-> if ($pull.base.ref -cne 'feature/v1') {
+@@ pr-merge.ps1 | base only compared by its prefix
+< if (-not (Test-HarnessFeatureLine $pull.base.ref)) {
+> if ($pull.base.ref -cnotlike 'feature/*') {
 @@ pr-merge.ps1 | run path compared under the rules of the culture
 < if (-not (Test-HarnessSameText $run.path (Get-HarnessReviewWorkflow))) {
 > if ($run.path -cne (Get-HarnessReviewWorkflow)) {
@@ -2054,9 +2069,9 @@
 @@ push.ps1 | committer compared under the rules of the culture
 < if (-not (Test-HarnessSameText $Commit.Committer $want)) {
 > if ($Commit.Committer -cne $want) {
-@@ pr-open.ps1 | base compared under the rules of the culture
-< if (-not (Test-HarnessSameText $Base $BaseBranch)) { throw
-> if ($Base -cne $BaseBranch) { throw
+@@ pr-open.ps1 | base only compared by its prefix
+< if (-not (Test-HarnessFeatureLine $Base)) { throw
+> if ($Base -cnotlike 'feature/*') { throw
 @@ pr-merge.ps1 | level of a severe row compared under the rules of the culture
 < if (Test-HarnessTextIn $levelText @('红旗', '重要')) { return $levelText }
 > if ($levelText -cin '红旗', '重要') { return $levelText }
@@ -2079,11 +2094,11 @@
 < if (-not (Test-HarnessTextIn $CommitterEmail.ToLowerInvariant() $AllowedCommitters)) {
 > if ($AllowedCommitters -notcontains $CommitterEmail.ToLowerInvariant()) {
 @@ pr-merge.ps1 | base read again under the rules of the culture
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if ($now.base.ref -cne 'feature/v1' -or -not (Test-HarnessSameText $now.state 'open')) {
+< if (-not (Test-HarnessSameText $now.base.ref $verdict.Base) -or -not (Test-HarnessSameText $now.state 'open')) {
+> if ($now.base.ref -cne $verdict.Base -or -not (Test-HarnessSameText $now.state 'open')) {
 @@ pr-merge.ps1 | state read again under the rules of the culture
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or $now.state -cne 'open') {
+< if (-not (Test-HarnessSameText $now.base.ref $verdict.Base) -or -not (Test-HarnessSameText $now.state 'open')) {
+> if (-not (Test-HarnessSameText $now.base.ref $verdict.Base) -or $now.state -cne 'open') {
 @@ lib/HarnessGh.psm1 | same text: letter case ignored
 % run=shared
 < [string]::Equals($Left, $Right, [StringComparison]::Ordinal)
@@ -2478,7 +2493,7 @@
 > const read = readMessage(c.message);
 >         if (read.refused) return { errors: [], warns: [] };
 @@ lib/maint.mjs | message command hands back the text as it came
-% run=maint,pr-merge
+% run=maint,shared
 < personal: personalNeedles(rest) }), text });
 > personal: personalNeedles(rest) }), text: fs.readFileSync(file, "utf8") });
 @@ lib/maint.mjs | text command reads around an invisible character

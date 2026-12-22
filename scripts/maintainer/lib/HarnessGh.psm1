@@ -32,7 +32,7 @@ $script:InfraModule = $null
 $script:InfraAnswers = @{}
 # the memo of real answers is case-sensitive: two texts that differ only by letter case are two questions
 $script:RealAnswers = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-# checks that must be success on the head of a PR into feature/v1
+# checks that must be success on the head of a PR into a feature line
 $script:RequiredChecks = @('harness-gate', 'branch-gate')
 $script:BotCheck = 'claude-pr-review'
 $script:PrAgentCheck = 'pr-agent-claude / pr-agent'
@@ -64,6 +64,12 @@ function Get-HarnessRequiredChecks { @($script:RequiredChecks) }
 function Test-HarnessSameText {
     param([AllowNull()][AllowEmptyString()][string]$Left, [AllowNull()][AllowEmptyString()][string]$Right)
     [string]::Equals($Left, $Right, [StringComparison]::Ordinal)
+}
+
+<# A feature line: feature/<name>, the naming rule of checkBranch in check-commits.mjs. Several exist side by side; dev, prod and feat/ are never one. #>
+function Test-HarnessFeatureLine {
+    param([AllowNull()][AllowEmptyString()][string]$Name)
+    $Name -cmatch '^feature/[a-z0-9][a-z0-9.-]*\z'
 }
 
 function Test-HarnessTextIn {
@@ -438,7 +444,7 @@ function Clear-HarnessPermCache { $script:PermCache = @{} }
 <#
   The list and the matching rule live in scripts/lib/infra-paths.mjs only (called through maint.mjs infra). The review bot
   runs the PR's own review-bot.mjs, so a PR that weakens the review could judge itself clean; touching these paths
-  therefore never self-merges. The merge command runs from a clone sitting on origin/feature/v1, so it reads the list
+  therefore never self-merges. The merge command runs from a clone sitting on the PR's own feature line, so it reads the list
   from the target line, not from the PR. Set-HarnessInfraModule swaps the list module (self-test only).
 #>
 function Set-HarnessInfraModule { param([string]$Path) $script:InfraModule = $Path; $script:InfraAnswers = @{} }
