@@ -359,6 +359,8 @@ export function checkConfig({ prompt, args }) {
         errors.push("claude_args must set --permission-mode default exactly once");
     }
     if (/--(?:allow-)?dangerously-skip-permissions/.test(args)) errors.push("claude_args must not skip the permission checks");
+    // The checks above match text, and the action drops comments: a commented-out argument would satisfy them without taking effect
+    if (/(?:^|\s)#/.test(args)) errors.push("claude_args must not hold comments");
     if (/Bash\(/.test(args)) errors.push("claude_args must not hold a Bash(...) allow rule");
     return errors;
 }
@@ -810,6 +812,8 @@ export function selfTest() {
     t("--permission-mode auto", true, swap("args", mode, "--permission-mode auto"));
     t("--permission-mode twice, the last one wins", true, swap("args", mode, `${mode}\n--permission-mode auto`));
     t("--permission-mode twice, the second with =", true, swap("args", mode, `${mode}\n--permission-mode=auto`));
+    t("--permission-mode commented out", true, swap("args", mode, `# ${mode}`));
+    t("a comment behind an argument", true, swap("args", mode, `${mode} # x`));
     t("permission checks skipped", true, swap("args", mode, `${mode}\n--dangerously-skip-permissions`));
     t("skipping permission checks allowed", true, swap("args", mode, `${mode}\n--allow-dangerously-skip-permissions`));
     t("disallowedTools without Bash", true, swap("args", `"${DENY}"`, `"${DENY.replace("Bash,", "")}"`));
