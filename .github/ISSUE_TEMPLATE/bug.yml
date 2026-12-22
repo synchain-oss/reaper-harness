@@ -3,8 +3,8 @@
 name: 缺陷报告 · Bug report
 description: 结局不对、护栏误拦或漏拦、出错退出，或行为与说明不符 · Wrong verdict, guard misfire, crash, or behaviour that contradicts the docs
 labels:
-  - bug
-  - needs-triage
+  - type/bug
+  - status/needs-triage
 body:
   - type: markdown
     attributes:
