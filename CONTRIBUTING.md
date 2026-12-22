@@ -130,19 +130,23 @@ not change; a new format would get a new version number.
 
 ### 6.3 Merge criteria
 
-A pull request into `feature/**` is merged (squash) when all of these hold on its current head:
+Every pull request from this repository goes into `dev` from a `feat/<slug>` branch. The maintainer, and nobody else,
+merges it (a merge commit with the subject `<title> (#<number>)` and the maintainer's sign-off as its last line) when
+all of these hold on its current head:
 
 - the required checks `branch-gate` and `harness-gate` passed;
 - `claude-pr-review` succeeded, and the latest review summary's head mark names the current head and its footer
   reads `red=0 important=0` (a red flag or important finding is either fixed or explicitly waived by the maintainer);
 - every comment, review, review thread and bot finding has been answered.
 
-The rulesets of `feature/**`, `dev` and `prod` enforce `branch-gate` and `harness-gate` on GitHub (recorded in
-`.github/required-checks.json` and `.github/rulesets/`); the maintainer checks the other criteria on every merge.
+The rulesets of `dev` and `prod` enforce `branch-gate` and `harness-gate` on GitHub (recorded in
+`.github/required-checks.json` and `.github/rulesets/`; the record of `feature-lines` stays until that ruleset is
+removed together with the retired `feature/v1`); the maintainer checks the other criteria on every merge.
+`scripts/maintainer/pr-merge.ps1 -Check` reports whether they hold; no script of this repository merges.
 
 Pull requests that change the review and merge machinery itself (the paths in `scripts/lib/infra-paths.mjs`) are
-merged by the maintainer only. `dev` and `prod` are only merged by the maintainer; tags are only created by the
-maintainer.
+merged only after the maintainer approved their exact head. `prod` only takes `dev`, and only the maintainer merges
+into it; tags are only created by the maintainer.
 
 ## 7. Not done yet
 

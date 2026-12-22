@@ -35,12 +35,12 @@
 
 ## §1 分支与 PR
 
-- 长期分支：`dev`（默认）与 `prod`；tag 只打在 `prod` 上。主支线 `feature/v1`，子支线一律 `feat/<slug>`，名字不带任何编号。
-- agent 只向 `feature/v1` 开 PR。**永不**向 `dev` 或 `prod` 开 PR、推送或合并，不打 tag，不改仓库设置。`dev`、`prod` 只由维护者本人合并，tag 只在其明确授权后打。
-- 一律从 `origin/feature/v1` 拉子支线；一个 PR 尽量不超过 800 行新写代码。
+- 长期分支：`dev`（默认）与 `prod`；tag 只打在 `prod` 上。工作支线一律 `feat/<slug>`，名字不带任何编号。主支线 `feature/v1` 已停用，不再从它拉分支、不再向它开 PR。
+- agent 只推 `feat/<slug>`，只向 `dev` 开 PR。**永不**推送或合并进 `dev`（检查全绿、判据全过也不合），**永不**碰 `prod`（不开 PR、不推送、不合并），不打 tag，不改仓库设置。`dev`、`prod` 只由维护者本人合并，tag 只在其明确授权后打。
+- 一律从 `origin/dev` 拉工作支线；一个 PR 尽量不超过 800 行新写代码。
 - commit 与 PR 标题：`type(scope): 中文描述`，type 取 feat / fix / docs / test / refactor / perf / ci / build / chore / style / revert / harden / release / merge。
 - 已推送的分支不 rebase、不 force-push；不用 `--no-verify`，不跳过 hooks。坏 commit 的补救是新分支 cherry-pick 改正、关旧 PR 开新 PR。
-- GitHub 写操作（推送、开 PR、评论、合并、dispatch）只经 `scripts/maintainer/` 的包装脚本，不切换本机的 gh 登录账号。
+- GitHub 写操作（推送、开 PR、评论、dispatch）只经 `scripts/maintainer/` 的包装脚本，不切换本机的 gh 登录账号。包装脚本没有合并功能：`pr-merge.ps1 -Check` 只判断够不够格交给维护者，`-Merge` 一律拒绝，`-After` 在维护者合并之后清理支线。
 - 基础设施即合并判据本身（CI 与它调用的脚本、维护者脚本、hooks、检查脚本、评审 bot 与共用库、工具钉版、本文件等），逐条路径以 `scripts/lib/infra-paths.mjs` 为唯一真源。改到基础设施的 PR 由维护者批准后才合。
 - 外部贡献走 fork → `dev`，见 CONTRIBUTING。
 
@@ -78,7 +78,7 @@
   git config harness.actionlint <钉版 actionlint，版本等于 .actionlint-version>
   ```
 
-  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。
+  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推 `dev`、`prod` 要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
 - CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的 Windows 自测 job 接进 `harness-gate` 的 needs。
 
