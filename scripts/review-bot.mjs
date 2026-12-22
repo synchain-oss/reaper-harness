@@ -354,6 +354,13 @@ export function checkConfig({ prompt, args }) {
     else for (const t of list("allowedTools")) if (!ALLOWED.includes(t)) errors.push(`--allowedTools must not hold: ${t}`);
     const deny = list("disallowedTools");
     for (const t of MUST_DENY) if (!deny.includes(t)) errors.push(`--disallowedTools lacks ${t}`);
+    // The action defaults to auto mode and the last value wins; auto lets a read outside the workspace pass without an allow rule
+    if ((args.match(/--permission-mode/g) || []).length !== 1 || argValue(args, "permission-mode") !== "default") {
+        errors.push("claude_args must set --permission-mode default exactly once");
+    }
+    if (/--(?:allow-)?dangerously-skip-permissions/.test(args)) errors.push("claude_args must not skip the permission checks");
+    // The checks above match text, and the action drops comments: a commented-out argument would satisfy them without taking effect
+    if (/(?:^|\s)#/.test(args)) errors.push("claude_args must not hold comments");
     if (/Bash\(/.test(args)) errors.push("claude_args must not hold a Bash(...) allow rule");
     return errors;
 }
@@ -561,6 +568,7 @@ export const FIXTURE = [
     '            --tools "Read,Glob,Grep"',
     '            --allowedTools "mcp__github_inline_comment__create_inline_comment,Read(./**)"',
     `            --disallowedTools "${DENY}"`,
+    "            --permission-mode default",
     "      - name: Post",
     "        run: echo done",
 ].join("\n");
@@ -799,6 +807,15 @@ export function selfTest() {
     t("tools with Write", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Write"'));
     t("--tools missing", true, swap("args", '--tools "Read,Glob,Grep"\n', ""));
     t("--model missing", true, swap("args", "--model claude-opus-5-6\n", ""));
+    const mode = "--permission-mode default";
+    t("--permission-mode missing", true, swap("args", mode, ""));
+    t("--permission-mode auto", true, swap("args", mode, "--permission-mode auto"));
+    t("--permission-mode twice, the last one wins", true, swap("args", mode, `${mode}\n--permission-mode auto`));
+    t("--permission-mode twice, the second with =", true, swap("args", mode, `${mode}\n--permission-mode=auto`));
+    t("--permission-mode commented out", true, swap("args", mode, `# ${mode}`));
+    t("a comment behind an argument", true, swap("args", mode, `${mode} # x`));
+    t("permission checks skipped", true, swap("args", mode, `${mode}\n--dangerously-skip-permissions`));
+    t("skipping permission checks allowed", true, swap("args", mode, `${mode}\n--allow-dangerously-skip-permissions`));
     t("disallowedTools without Bash", true, swap("args", `"${DENY}"`, `"${DENY.replace("Bash,", "")}"`));
     t("disallowedTools without the /proc rule", true, swap("args", ",Read(//proc/**)", ""));
     // Every entry of the minimum deny list on its own. Written out here, not taken from MUST_DENY: an entry
