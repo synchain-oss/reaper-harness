@@ -1,15 +1,16 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: MIT
 #
-# Merge a sub-PR (only into feature/v1, squash). Three steps; any failure stops and prints the state, nothing is retried:
+# Before and after the maintainer merges a sub-PR into dev. This script never merges: merging into dev (and anything on prod) is
+# the maintainer's own act, so there is no merge request in it, and -Merge only says so. Any failure stops and prints the state:
 #   -Check -Pr <n> [-WaiverFile <f>]
 #       go through the "clean" criteria one by one and print one JSON line: Code = ready | needs-user | not-ready (exit code
-#       0 / 2 / 1) with Failures, Needs, Warnings and ReliedOn (every user record the verdict leans on, verbatim)
-#   -Merge -Pr <n> -SummaryFile <f> [-WaiverFile <f>]
-#       check again; only "ready" is merged: squash, sha pinned to the checked head, explicit subject "<PR title> (#n)" and
-#       body (summary paragraph, blank line, the one sign-off line); the merge commit is read back (title, body, author)
+#       0 / 2 / 1) with Failures, Needs, Warnings and ReliedOn (every user record the verdict leans on, verbatim). ready means
+#       "hand it to the maintainer", nothing more
+#   -Merge
+#       always refused, whatever the PR, its base, its verdict or the records say
 #   -After -Pr <n> -Worktree <path>
-#       read back the squash commit on origin/feature/v1 and compare before anything is deleted: the remote tip and the local
+#       read back the merge commit on origin/dev and compare before anything is deleted: the remote tip and the local
 #       tip (where they exist) must be the head of the PR that was merged, the worktree must have no changes and no untracked
 #       files, must not be locked and must not hold the current directory (git could not remove it), and the branch must not be
 #       checked out anywhere but at that path. Any mismatch or failed command throws and nothing is deleted. Then delete the remote
@@ -19,7 +20,7 @@
 #   -SelfTest
 #       run offline on the recorded responses in fixtures/, with a counter-example for every criterion
 # The criteria are read from the checkout this script runs from, so that checkout must sit exactly on the freshly fetched
-# origin/feature/v1 with a clean tree: the rules come from the target line, never from the PR under review. core.hooksPath
+# origin/dev with a clean tree: the rules come from the target line, never from the PR under review. core.hooksPath
 # must resolve to scripts/hooks of that checkout (relative or absolute spelling), otherwise the commit and push guards are off.
 # Run it from the main checkout: a shared core.hooksPath names the main checkout's hooks, so another worktree reports it.
 #
@@ -36,7 +37,7 @@
 # that names the file and the kind: which one was meant is the user's to say.
 # Trust model: a record binds a decision to one head and leaves a written trace; it is not authentication. "by" is a label,
 # anything that can write the file can write "user". So records are written only on the maintainer's explicit instruction,
-# and -Check / -Merge print every record they rely on. The file must live outside the repository and all of its worktrees
+# and -Check prints every record it relies on. The file must live outside the repository and all of its worktrees
 # (judged by the final path the system reports: junctions, symlinks and short names are resolved; device and UNC spellings,
 # reparse points on the path and files with more than one hard link are refused).
 # The bot summary is create-only: updated_at different from created_at is red; when the run log holds the review bot's
@@ -55,7 +56,7 @@
 [CmdletBinding()]
 param(
     [switch]$Check, [switch]$Merge, [switch]$After, [switch]$SelfTest,
-    [int]$Pr, [string]$SummaryFile, [string]$Worktree, [string]$WaiverFile
+    [int]$Pr, [string]$Worktree, [string]$WaiverFile
 )
 
 Set-StrictMode -Version Latest
@@ -230,9 +231,9 @@ function Get-MergeFacts {
     }
     $files = Get-HarnessApi "repos/$slug/pulls/$Number/files?per_page=100" -Paginate
     Invoke-HarnessGitLocked {
-        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1', "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number") | Out-Null
+        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev', "+refs/pull/${Number}/head:refs/remotes/origin/pr/$Number") | Out-Null
     } | Out-Null
-    # the state of this checkout is read after the fetch: the criteria must be the freshly fetched feature line
+    # the state of this checkout is read after the fetch: the criteria must be the freshly fetched dev
     $roots = @(Get-HarnessRepoRoot) + @(Get-RegisteredWorktrees)
     $recordProblems = @(if ($RecordsPath) { Test-RecordsLocation -Path $RecordsPath -ExcludedRoots $roots })
     [pscustomobject]@{
@@ -242,7 +243,7 @@ function Get-MergeFacts {
         Records = Read-Records -Number $Number -Path $RecordsPath -Usable ($recordProblems.Count -eq 0); RecordsProblems = $recordProblems
         Clone = [pscustomobject]@{
             Head = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
-            Tip = (Invoke-HarnessGit @('rev-parse', 'origin/feature/v1')).Out.Trim()
+            Tip = (Invoke-HarnessGit @('rev-parse', 'origin/dev')).Out.Trim()
             Dirty = [bool](Invoke-HarnessGit @('status', '--porcelain')).Out.Trim()
             Root = Get-HarnessRepoRoot
             HooksPath = (Invoke-HarnessGit @('config', '--get', 'core.hooksPath') -AllowFail).Out.Trim()
@@ -499,9 +500,9 @@ function Get-MergeVerdict {
     $sha = $Facts.Head
     $short = { param($raw) $text = [string]$raw; if ($text) { $text.Substring(0, [Math]::Min(7, $text.Length)) } else { '(none)' } }
 
-    # 0. this checkout sits exactly on the freshly fetched origin/feature/v1 with a clean tree (otherwise the criteria may be stale);
+    # 0. this checkout sits exactly on the freshly fetched origin/dev with a clean tree (otherwise the criteria may be stale);
     #    a records file at a bad location is a failure, and its content is not used
-    if ($Facts.Clone.Head -ne $Facts.Clone.Tip) { $fail.Add('The checkout this script runs from is not on the freshly fetched origin/feature/v1 (fast-forward it first): the criteria may be stale') }
+    if ($Facts.Clone.Head -ne $Facts.Clone.Tip) { $fail.Add('The checkout this script runs from is not on the freshly fetched origin/dev (fast-forward it first): the criteria may be stale') }
     if ($Facts.Clone.Dirty) { $fail.Add('The checkout this script runs from has uncommitted changes') }
     if (-not (Test-HooksPath -CheckoutRoot $Facts.Clone.Root -Value $Facts.Clone.HooksPath)) { $fail.Add("core.hooksPath is '$($Facts.Clone.HooksPath)', not scripts/hooks of this checkout: the commit and push guards are not active") }
     foreach ($problem in @($Facts.RecordsProblems)) { $fail.Add($problem) }
@@ -511,10 +512,10 @@ function Get-MergeVerdict {
         if ($sameHead.Count -gt 1) { $fail.Add("The records file $($recs.File) has $($sameHead.Count) records of kind $recordKind for head ${sha}: which one was meant is not guessed, keep one") }
     }
 
-    # 1. the PR itself: open, not a draft, base feature/v1, head a feat/ sub-branch of this repository, mergeable
+    # 1. the PR itself: open, not a draft, base dev, head a feat/ sub-branch of this repository, mergeable
     if ($pull.state -ne 'open' -or [bool](Get-HarnessProp $pull 'merged')) { $fail.Add('The PR is not open') }
     if ([bool]$pull.draft) { $fail.Add('The PR is a draft') }
-    if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) { $fail.Add("base must be feature/v1: $($pull.base.ref)") }
+    if (-not (Test-HarnessSameText $pull.base.ref 'dev')) { $fail.Add("base must be dev: $($pull.base.ref)") }
     if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { $fail.Add("head must be feat/<slug>: $($pull.head.ref)") }
     if ($pull.head.repo.full_name -ne (Get-HarnessRepo)) { $fail.Add('head is not a branch of this repository') }
     if ($Facts.PrRef -ne $sha) { $fail.Add('The PR head fetched locally differs from the API (a push just now?)') }
@@ -659,7 +660,7 @@ function Get-MergeVerdict {
         Code = $code; Pr = $Facts.Pr; Head = $sha
         Failures = $fail.ToArray(); Needs = $needs.ToArray(); Warnings = $warn.ToArray(); ReliedOn = $relied.ToArray()
         Infra = $infra; Deferred = $deferred
-        Command = "pwsh scripts/maintainer/pr-merge.ps1 -Merge -Pr $($Facts.Pr) -SummaryFile <summary file>"
+        Next = if ($code -eq 'ready') { "Hand #$($Facts.Pr) to the maintainer: only the maintainer merges into dev (a merge commit pinned to this head, subject '<PR title> (#$($Facts.Pr))', body ending with the sign-off line)" } else { 'Not for the maintainer to merge yet: see Failures and Needs' }
     }
 }
 
@@ -673,35 +674,16 @@ function Get-CheckExitCode {
     switch ($Outcome) { 'ready' { 0 } 'needs-user' { 2 } default { 1 } }
 }
 
-# ---- the squash commit ----------------------------------------------------------------------
+# ---- the merge commit -----------------------------------------------------------------------
 
-<# Squash message: subject "<PR title> (#n)", the summary paragraph, a blank line, the one sign-off line; all through the message rules of scripts/check-commits.mjs (which include the privacy rules). #>
-function New-MergeMessage {
-    param([Parameter(Mandatory)]$PrData, [Parameter(Mandatory)][string]$Summary)
-    # the read-back compares with LF line endings, and that is what GitHub stores
-    $text = ($Summary -replace "`r`n", "`n").Trim()
-    $title = "$($PrData.title) (#$($PrData.number))"
-    $full = "$title`n`n$text`n`n$(Get-HarnessSignoff)"
-    # the script adds the only sign-off, so a trailer of the summary shows up as a second one (or as an AI attribution)
-    $checked = Get-HarnessMessageCheck $full -ExactlyOne
-    $problems = @($checked.errors)
-    if ($problems.Count) { throw "The squash message failed the message rules (the summary paragraph carries no trailers, the script adds the sign-off): $($problems -join '; ')" }
-    # what goes out is what the rules read: the message without invisible characters, for good in the history of the line
-    $sentParts = $checked.text -split "`n`n", 2
-    $sentBody = $sentParts[1].Trim()
-    # read here and not above: a summary of nothing but invisible characters is empty as well
-    if (Test-HarnessSameText $sentBody (Get-HarnessSignoff)) { throw 'The summary paragraph is empty' }
-    @{ Title = $sentParts[0]; Body = $sentBody }
-}
-
-<# What a squash commit on the feature line must look like (same-repo tier): author, committer, one sign-off, subject ending in (#n), public text. #>
-function Get-SquashProblems {
+<# What the merge commit of a sub-PR on dev must look like (same-repo tier): author, committer, one sign-off, subject ending in (#n), public text. #>
+function Get-MergeCommitProblems {
     param(
         [Parameter(Mandatory)][string]$Number, [Parameter(Mandatory)][string]$AuthorName, [Parameter(Mandatory)][string]$AuthorEmail,
         [Parameter(Mandatory)][string]$CommitterEmail, [Parameter(Mandatory)][AllowEmptyString()][string]$Message
     )
     $problems = [System.Collections.Generic.List[string]]::new()
-    # GitHub writes the web-flow squash as the account's numbered noreply address; the allow list of scripts/check-commits.mjs is the only copy
+    # GitHub writes the web-flow merge as the account's numbered noreply address; the allow list of scripts/check-commits.mjs is the only copy
     if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) { $problems.Add("author is $AuthorName <$AuthorEmail>, not the maintainer") }
     if (-not (Test-HarnessTextIn $CommitterEmail.ToLowerInvariant() $AllowedCommitters)) { $problems.Add("committer email $CommitterEmail is not allowed") }
     if ((($Message -replace "`r`n", "`n") -split "`n")[0] -notmatch "\(#$Number\)$") { $problems.Add("the subject does not end with (#$Number)") }
@@ -712,39 +694,6 @@ function Get-SquashProblems {
         if (-not $scan.Ok) { $problems.Add("the message failed the public-text check: $($scan.Findings -join '; ')") }
     } catch { $problems.Add("the message could not be checked: $($_.Exception.Message)") }
     $problems.ToArray()
-}
-
-function Invoke-MergeUnlocked {
-    param([int]$Number, [string]$SummaryFile, [string]$RecordsPath)
-    if (-not $SummaryFile -or -not (Test-Path -LiteralPath $SummaryFile -PathType Leaf)) { throw '-Merge needs -SummaryFile (the summary paragraph of the squash commit)' }
-    $slug = Get-HarnessRepo
-    # the squash message is built and checked first (it runs Node); after the check only API reads and the merge request remain
-    $pull = Get-HarnessApi "repos/$slug/pulls/$Number"
-    $msg = New-MergeMessage -PrData $pull -Summary (Read-HarnessBodyFile -Path $SummaryFile -Parameter '-SummaryFile')
-    $verdict = Invoke-MergeCheck -Number $Number -RecordsPath $RecordsPath
-    if ($verdict.Code -ne 'ready') {
-        Write-Output (ConvertTo-HarnessJsonText $verdict)
-        throw "Cannot merge: code=$($verdict.Code)"
-    }
-    $now = Get-HarnessApi "repos/$slug/pulls/$Number"
-    if ($now.head.sha -ne $verdict.Head -or $pull.head.sha -ne $verdict.Head) { throw 'The PR head moved after the check; check again' }
-    if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) { throw "The PR changed after the check (base $($now.base.ref), state $($now.state)); check again" }
-    if (-not (Test-HarnessSameText $now.title $pull.title)) { throw 'The PR title changed after the squash message was built; check again' }
-    foreach ($x in @($verdict.ReliedOn)) { Write-Output "User record relied on ($($x.Kind), verbatim, from $($x.File)): $(ConvertTo-HarnessJsonText $x.Record)" }
-    # sha pins the checked head: a push in between makes GitHub refuse the merge (the approval records are valid for this head only too)
-    $request = @{ merge_method = 'squash'; sha = $verdict.Head; commit_title = $msg.Title; commit_message = $msg.Body }
-    $res = Invoke-HarnessApiWrite -Method PUT -Path "repos/$slug/pulls/$Number/merge" -Body $request
-    if (-not $res.merged) { throw "The merge did not succeed: $($res.message)" }
-    # read the merge commit back: title, body and author are what was asked for
-    $commit = Get-HarnessApi "repos/$slug/commits/$($res.sha)"
-    $expected = ("$($msg.Title)`n`n$($msg.Body)").TrimEnd()
-    $problems = [System.Collections.Generic.List[string]]::new()
-    $actual = (([string]$commit.commit.message) -replace "`r`n", "`n").TrimEnd()
-    if (-not (Test-HarnessSameText $actual $expected)) { $problems.Add('title or body of the merge commit differ from what was sent') }
-    foreach ($p in @(Get-SquashProblems -Number ([string]$Number) -AuthorName ([string]$commit.commit.author.name) -AuthorEmail ([string]$commit.commit.author.email) `
-                -CommitterEmail ([string]$commit.commit.committer.email) -Message $actual)) { $problems.Add($p) }
-    if ($problems.Count) { throw "#$Number was merged as $($res.sha), but the read-back found problems (nothing is retried): $($problems -join '; ')" }
-    "Merged #$Number -> $($res.sha)"
 }
 
 # ---- after the merge ------------------------------------------------------------------------
@@ -835,15 +784,15 @@ function Invoke-AfterUnlocked {
     $sha = [string]$pull.merge_commit_sha
     $branch = [string]$pull.head.ref
     if ($branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "Not a sub-branch name: $branch" }
-    Invoke-HarnessGitLocked { Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') | Out-Null } | Out-Null
-    if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, 'origin/feature/v1') -AllowFail).Code -ne 0) { throw "$sha is not on origin/feature/v1" }
+    Invoke-HarnessGitLocked { Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null } | Out-Null
+    if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, 'origin/dev') -AllowFail).Code -ne 0) { throw "$sha is not on origin/dev" }
     # read back: author and committer, exactly one maintainer sign-off, the subject carries (#n)
     $sep = [string][char]0x1f
     $raw = (Invoke-HarnessGit @('log', '-1', "--format=%an$sep%ae$sep%ce$sep%B", $sha)).Out
     $f = $raw -split $sep, 4
     if ($f.Count -ne 4) { throw "Could not read back the commit $sha" }
-    $problems = @(Get-SquashProblems -Number ([string]$Number) -AuthorName $f[0] -AuthorEmail $f[1] -CommitterEmail $f[2] -Message $f[3].TrimEnd())
-    if ($problems.Count) { throw "The squash commit failed the read-back: $($problems -join '; ')" }
+    $problems = @(Get-MergeCommitProblems -Number ([string]$Number) -AuthorName $f[0] -AuthorEmail $f[1] -CommitterEmail $f[2] -Message $f[3].TrimEnd())
+    if ($problems.Count) { throw "The merge commit failed the read-back: $($problems -join '; ')" }
     # the worktree must be on this very sub-branch, so a wrong path cannot remove another work area
     $registered = @(Get-RegisteredWorktrees)
     $present = Test-Path -LiteralPath $WorktreePath
@@ -903,12 +852,7 @@ function Invoke-AfterUnlocked {
     "#$Number merged as $($sha.Substring(0, 7)) '$($pull.title)'; read-back passed, remote sub-branch $(& $what $remoteTip 'deleted'), worktree $(if ($leftover) { 'was already unregistered, its empty directory removed' } else { & $what $present 'removed' }), local branch $(& $what $localTip 'removed')$(if ($ignoredPaths.Count) { "; ignored files removed with the worktree: $(@($ignoredPaths | Select-Object -First 20) -join ', ')$(if ($ignoredPaths.Count -gt 20) { ', ...' })" })"
 }
 
-<# -Merge and -After hold the merge lock for their whole run: one merge at a time on this machine. #>
-function Invoke-Merge {
-    param([int]$Number, [string]$SummaryFile, [string]$RecordsPath)
-    Invoke-HarnessMergeLocked { Invoke-MergeUnlocked -Number $Number -SummaryFile $SummaryFile -RecordsPath $RecordsPath }
-}
-
+<# -After holds the merge lock for its whole run: one clean-up at a time on this machine. #>
 function Invoke-After {
     param([int]$Number, [string]$WorktreePath)
     Invoke-HarnessMergeLocked { Invoke-AfterUnlocked -Number $Number -WorktreePath $WorktreePath }
@@ -921,19 +865,17 @@ $script:EntryCode = 0
 <# The arguments first, then the identity, and only then anything that reads or writes on GitHub. The exit code is left in $script:EntryCode. #>
 function Invoke-Entry {
     [CmdletBinding()]
-    param([switch]$Check, [switch]$Merge, [switch]$After, [int]$Pr, [string]$SummaryFile, [string]$Worktree, [string]$WaiverFile)
+    param([switch]$Check, [switch]$Merge, [switch]$After, [int]$Pr, [string]$Worktree, [string]$WaiverFile)
     $script:EntryCode = 0
-    if (@($Check, $Merge, $After | Where-Object { $_ }).Count -ne 1) { throw 'Usage: -Check | -Merge | -After, exactly one (or -SelfTest)' }
+    # before anything else, so that no argument, verdict or record changes the answer
+    if ($Merge) { throw 'Refused: merging into dev is the maintainer''s own act (and prod is never touched from here); run -Check and hand the PR over' }
+    if (@($Check, $After | Where-Object { $_ }).Count -ne 1) { throw 'Usage: -Check | -After, exactly one (or -SelfTest)' }
     if ($Pr -le 0) { throw '-Pr <n> is required' }
     Initialize-HarnessIdentity
     if ($Check) {
         $verdict = Invoke-MergeCheck -Number $Pr -RecordsPath $WaiverFile
         Write-Output (ConvertTo-HarnessJsonText $verdict)
         $script:EntryCode = Get-CheckExitCode $verdict.Code
-        return
-    }
-    if ($Merge) {
-        Invoke-Merge -Number $Pr -SummaryFile $SummaryFile -RecordsPath $WaiverFile
         return
     }
     Invoke-After -Number $Pr -WorktreePath $Worktree
@@ -1016,7 +958,7 @@ function Invoke-SelfTest {
         # what the routes answer can be changed per case: the commands decide, not an edited copy of the facts
         $answers = @{ Checks = Read-HarnessFixture 'check-runs.json'; Jobs = Read-HarnessFixture 'run-jobs.json'; PrNumber = 7 }
         $wrongJobLog = "other-job`tstep`t2026-11-01T10:02:10.0000000Z harness-review-posted id=1 sha256=$('0' * 64)"
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1`n`nworktree $($workDir -replace '\\', '/')/example`nHEAD $headSha`nbranch refs/heads/feat/example" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev`n`nworktree $($workDir -replace '\\', '/')/example`nHEAD $headSha`nbranch refs/heads/feat/example" }
         $lockLog = [System.Collections.Generic.List[string]]::new()
         $routes = [ordered]@{
             '^gh auth token --user DLsnows$'   = { 'tok-selftest' }
@@ -1048,7 +990,7 @@ function Invoke-SelfTest {
             '^git .* fetch '                   = { '' }
             '^git .* rev-parse refs/remotes/origin/pr/7' = { $clone.PrRef }
             '^git .* rev-parse HEAD$'          = { $clone.Head }
-            '^git .* rev-parse origin/feature/v1$' = { $clone.Tip }
+            '^git .* rev-parse origin/dev$' = { $clone.Tip }
             '^git .* status --porcelain$'      = { $(if ($clone.Dirty) { ' M x' } else { '' }) }
             '^git .* config --get core\.hooksPath$' = { $clone.HooksPath }
             '^git .* worktree list --porcelain$' = { & $worktreeText }
@@ -1064,7 +1006,7 @@ function Invoke-SelfTest {
         $ready = Get-MergeVerdict $base
         Add-HarnessCase $cases 'a clean PR is ready' $false ($ready.Code -ne 'ready')
         if ($ready.Code -ne 'ready') { [Console]::Error.WriteLine((ConvertTo-HarnessJsonText $ready)) }
-        Add-HarnessCase $cases 'facts: feature/v1 and the PR head were fetched' $false (-not ($log | Where-Object { $_ -match 'fetch --no-tags origin \+refs/heads/feature/v1:refs/remotes/origin/feature/v1 \+refs/pull/7/head:refs/remotes/origin/pr/7' }))
+        Add-HarnessCase $cases 'facts: dev and the PR head were fetched' $false (-not ($log | Where-Object { $_ -match 'fetch --no-tags origin \+refs/heads/dev:refs/remotes/origin/dev \+refs/pull/7/head:refs/remotes/origin/pr/7' }))
         Add-HarnessCase $cases 'no user record is used: ReliedOn is empty' $false (@($ready.ReliedOn).Count -gt 0)
         Add-HarnessCase $cases 'posted record matches: no "hash not verified" warning' $false (@($ready.Warnings | Where-Object { $_ -match 'Hash not verified' }).Count -gt 0)
         Add-HarnessCase $cases 'facts: the git fetch ran under the git lock' $false ($lockLog -notcontains 'git')
@@ -1096,11 +1038,11 @@ function Invoke-SelfTest {
         $clone.Head = 'd' * 40
         $routeHead = & $factsVerdict
         $clone.Head = $tipSha
-        Add-HarnessCase $cases 'facts: HEAD of the checkout is not the fetched feature line' $true (& $failedWith $routeHead 'not on the freshly fetched')
+        Add-HarnessCase $cases 'facts: HEAD of the checkout is not the fetched dev' $true (& $failedWith $routeHead 'not on the freshly fetched')
         $clone.Tip = 'e' * 40
         $routeTip = & $factsVerdict
         $clone.Tip = $tipSha
-        Add-HarnessCase $cases 'facts: the fetched feature line moved on' $true (& $failedWith $routeTip 'not on the freshly fetched')
+        Add-HarnessCase $cases 'facts: the fetched dev moved on' $true (& $failedWith $routeTip 'not on the freshly fetched')
         $clone.PrRef = 'b' * 40
         $routePrRef = & $factsVerdict
         $clone.PrRef = $headSha
@@ -1190,7 +1132,7 @@ function Invoke-SelfTest {
         $person = { param($id, $login, $text, $created, $updated) [pscustomobject]@{ id = [long]$id; user = $(if ($login) { [pscustomobject]@{ login = $login; type = 'User' } } else { $null }); author_association = 'NONE'; created_at = $created; updated_at = $updated; body = $text; html_url = "https://github.com/x/y/pull/7#issuecomment-$id" } }
         $reply = { param($id, $answered, $created, $text = 'Done.') & $person $id 'DLsnows' "<!-- harness-agent v1 role=review kind=reply round=3 head=3f9c2e1$(if ($answered) { " in-reply-to=$answered" }) -->`n$text" $created $created }
 
-        & $bad 'this checkout is not on the fetched origin/feature/v1' { param($f) $f.Clone.Head = 'd' * 40 } 'not-ready' (& $failure 'not on the freshly fetched')
+        & $bad 'this checkout is not on the fetched origin/dev' { param($f) $f.Clone.Head = 'd' * 40 } 'not-ready' (& $failure 'not on the freshly fetched')
         & $bad 'this checkout has uncommitted changes' { param($f) $f.Clone.Dirty = $true } 'not-ready' (& $failure 'uncommitted changes')
         & $bad 'core.hooksPath is not set' { param($f) $f.Clone.HooksPath = '' } 'not-ready' (& $failure "core\.hooksPath is '', not scripts/hooks of this checkout")
         & $bad 'core.hooksPath is the default hooks directory' { param($f) $f.Clone.HooksPath = '.git/hooks' } 'not-ready' (& $failure "core\.hooksPath is '\.git/hooks'")
@@ -1203,9 +1145,10 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases 'hooks path: a spelling through a parent directory that ends in scripts/hooks is the same directory' $false (-not (& $hooksOf 'scripts/../scripts/hooks'))
         Add-HarnessCase $cases 'hooks path: the checkout root alone is not the hooks directory' $true (-not (& $hooksOf '.'))
         if ($IsWindows) { Add-HarnessCase $cases 'hooks path: Windows compares the spelling without regard to case' $false (-not (& $hooksOf 'Scripts/Hooks')) }
-        & $bad 'base is dev' { param($f) $f.Pull.base.ref = 'dev' } 'not-ready' (& $failure 'base must be feature/v1')
-        & $bad 'base is a feature/** other than feature/v1' { param($f) $f.Pull.base.ref = 'feature/v2' } 'not-ready' (& $failure 'base must be feature/v1')
-        & $bad 'base is feature/v1 with a zero-width space behind it' { param($f) $f.Pull.base.ref = "feature/v1$zeroWidth" } 'not-ready' (& $failure 'base must be feature/v1')
+        & $bad 'base is prod' { param($f) $f.Pull.base.ref = 'prod' } 'not-ready' (& $failure 'base must be dev')
+        & $bad 'base is the retired feature line' { param($f) $f.Pull.base.ref = 'feature/v1' } 'not-ready' (& $failure 'base must be dev')
+        & $bad 'base only starts with dev' { param($f) $f.Pull.base.ref = 'dev-next' } 'not-ready' (& $failure 'base must be dev')
+        & $bad 'base is dev with a zero-width space behind it' { param($f) $f.Pull.base.ref = "dev$zeroWidth" } 'not-ready' (& $failure 'base must be dev')
         & $bad 'head is not a feat/ branch' { param($f) $f.Pull.head.ref = 'fix/x' } 'not-ready' (& $failure 'head must be feat/')
         & $bad 'head branch with uppercase letters' { param($f) $f.Pull.head.ref = 'feat/Example' } 'not-ready' (& $failure 'head must be feat/')
         & $bad 'draft' { param($f) $f.Pull.draft = $true } 'not-ready' (& $failure 'draft')
@@ -1655,181 +1598,28 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases 'deferred findings: a fix whose commit is missing leaves the refusal' $true (
             (& $deferredCount @((& $dispItem 1 ($wideHeader + (& $wideRow '【重要】' '不改' '设计如此'))), (& $dispItem 3 ($wideHeader + (& $wideRow '【重要】' '已修' '见上'))))) -eq 1)
 
-        # ---- the merge action --------------------------------------------------------------------
-        $msg = New-MergeMessage -PrData $pull -Summary 'Adds the example module.'
-        Add-HarnessCase $cases 'squash message: subject with (#7), the one sign-off last' $false (-not ($msg.Title -match '\(#7\)$' -and $msg.Body -match "`n`nSigned-off-by: [^\n]+$" -and ([regex]::Matches($msg.Body, 'Signed-off-by')).Count -eq 1))
-        Add-HarnessCase $cases 'squash message: the summary carries its own Signed-off-by' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary "x`n`n$(Get-HarnessSignoff)" }) -match 'exactly one Signed-off-by line')
-        Add-HarnessCase $cases 'squash message: the summary carries an AI attribution trailer' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ("x`n`nCo-Authored" + '-By: a <a@b.c>') }) -match 'AI attribution trailers are not allowed')
-        Add-HarnessCase $cases 'squash message: the summary carries an AI session trailer' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ("x`n`nCla" + 'ude-Session: https://example.invalid/s') }) -match 'AI attribution trailers are not allowed')
-        Add-HarnessCase $cases 'squash message: the summary is empty' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary '  ' }) -match 'The summary paragraph is empty')
-        Add-HarnessCase $cases 'squash message: a local path in the summary' $true (Test-Throws { New-MergeMessage -PrData $pull -Summary ('see C:' + '\Users\someone\x') })
-        $escape = [string][char]27
-        Add-HarnessCase $cases 'squash message: a local path split by an escape character is refused, the rules must not read around it' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ('see C:' + $escape + '\Users\someone\x') }) -match 'control character U\+001B')
-        $needleText = Get-HarnessFakeNeedle
-        Add-HarnessCase $cases 'squash message: a personal needle split by an escape character is refused' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ($needleText.Substring(0, 5) + $escape + $needleText.Substring(5)) }) -match 'control character U\+001B')
-        Add-HarnessCase $cases 'squash message: an escape character in the PR title is refused' $true ((Get-ThrownMessage { $titled = Copy-HarnessObject $pull; $titled.title = "feat(x): a$($escape)b"; New-MergeMessage -PrData $titled -Summary 'x' }) -match 'control character U\+001B')
-        # characters nobody sees: the rule that would catch the path reads the text without them
-        foreach ($hidden in @(@{ Name = 'zero-width space'; Code = 0x200B }, @{ Name = 'soft hyphen'; Code = 0x00AD }, @{ Name = 'direction override'; Code = 0x202E }, @{ Name = 'word joiner'; Code = 0x2060 }, @{ Name = 'combining grapheme joiner'; Code = 0x034F }, @{ Name = 'variation selector'; Code = 0xFE0F }, @{ Name = 'Hangul filler'; Code = 0x3164 }, @{ Name = 'Mongolian variation selector'; Code = 0x180B }, @{ Name = 'halfwidth Hangul filler'; Code = 0xFFA0 }, @{ Name = 'line separator'; Code = 0x2028 }, @{ Name = 'paragraph separator'; Code = 0x2029 })) {
-            Add-HarnessCase $cases "squash message: a local path split by a $($hidden.Name) is found" $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ('see C:' + '\Us' + [string][char]$hidden.Code + 'ers\someone\x') }) -match '\[win-user-path\]')
-        }
-        foreach ($control in @(@{ Name = 'C1 control character'; Text = [string][char]0x0085; Code = '0085' }, @{ Name = 'CR without LF'; Text = "`r"; Code = '000D' })) {
-            Add-HarnessCase $cases "squash message: a local path split by a $($control.Name) is refused" $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary ('see C:' + '\Us' + $control.Text + 'ers\someone\x') }) -match "control character U\+$($control.Code)")
-        }
-        # what goes out is what the rules read, the history of the line keeps it for good
-        Add-HarnessCase $cases 'squash message: an invisible character of the summary is not sent' $true (Test-HarnessSameText (New-MergeMessage -PrData $pull -Summary "Ad$($zeroWidth)ds it.").Body "Adds it.`n`n$(Get-HarnessSignoff)")
-        $hiddenTitled = Copy-HarnessObject $pull
-        $hiddenTitled.title = "feat(x): a$($zeroWidth)b"
-        Add-HarnessCase $cases 'squash message: an invisible character of the PR title is not sent' $true (Test-HarnessSameText (New-MergeMessage -PrData $hiddenTitled -Summary 'x').Title 'feat(x): ab (#7)')
-        Add-HarnessCase $cases 'squash message: a summary of nothing but invisible characters is empty' $true ((Get-ThrownMessage { New-MergeMessage -PrData $pull -Summary "$zeroWidth$zeroWidth" }) -match 'The summary paragraph is empty')
-        $crlfMessage = New-MergeMessage -PrData $pull -Summary "Line one.`r`nLine two.`r`n"
-        Add-HarnessCase $cases 'squash message: CRLF in the summary becomes LF' $false ($crlfMessage.Body -cnotmatch "^Line one\.`nLine two\.`n`nSigned-off-by: ")
-        $squashOk = "feat(example): add the example module (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)"
-        # the shape GitHub really writes for a squash: the numbered noreply address of the account, committer the web flow
-        $squashAuthor = '140901583+DLsnows@users.noreply.github.com'
-        $squashFor = { param($text, $authorMail = $squashAuthor, $authorLabel = 'DLsnows') try { (@(Get-SquashProblems -Number '7' -AuthorName $authorLabel -AuthorEmail $authorMail -CommitterEmail 'noreply@github.com' -Message $text)) -join ' | ' } catch { "threw: $($_.Exception.Message)" } }
-        Add-HarnessCase $cases 'squash commit: a clean message has no problem' $false ((& $squashFor $squashOk) -ne '')
-        Add-HarnessCase $cases 'squash commit: the local identity of the maintainer is on the list too' $false ((& $squashFor $squashOk 'noreply@synchain.ca') -ne '')
-        Add-HarnessCase $cases 'squash commit: the author email is compared without regard to case' $false ((& $squashFor $squashOk $squashAuthor.ToLowerInvariant()) -ne '')
-        Add-HarnessCase $cases 'squash commit: another author email' $true ((& $squashFor $squashOk 'someone@example.com') -match 'author is DLsnows <someone@example\.com>')
-        Add-HarnessCase $cases 'squash commit: the right email under another name' $true ((& $squashFor $squashOk $squashAuthor 'someone-else') -match 'author is someone-else')
-        Add-HarnessCase $cases 'squash commit: the author name with a zero-width space behind it' $true ((& $squashFor $squashOk $squashAuthor "DLsnows$zeroWidth") -match 'author is DLsnows')
-        Add-HarnessCase $cases 'squash commit: the author email with a zero-width space behind it' $true ((& $squashFor $squashOk "$squashAuthor$zeroWidth") -match 'author is DLsnows')
-        Add-HarnessCase $cases 'squash commit: the committer email with a zero-width space behind it' $true ((@(Get-SquashProblems -Number '7' -AuthorName 'DLsnows' -AuthorEmail $squashAuthor -CommitterEmail "noreply@github.com$zeroWidth" -Message $squashOk) -join ' | ') -match 'committer email')
-        Add-HarnessCase $cases 'squash commit: a control character in the merged message is one more problem, not a crash' $true ((& $squashFor "feat(example): add (#7)`n`nAd$([char]27)ds it.`n`n$(Get-HarnessSignoff)") -match 'control character U\+001B')
-        $toolDown = & { function Get-MessageErrors { throw 'the tool gave no answer' }; & $squashFor $squashOk }
-        Add-HarnessCase $cases 'squash commit: a tool that cannot answer is one more problem, not a crash' $true ($toolDown -match 'could not be checked: the tool gave no answer')
-        Add-HarnessCase $cases 'squash commit: a local path in the merged message is found by the public-text check' $true ((& $squashFor ("feat(example): add the example module (#7)`n`nsee C:" + '\Users\someone\x' + "`n`n$(Get-HarnessSignoff)")) -match 'failed the public-text check')
-        $badTitle = Copy-HarnessObject $pull
-        $badTitle.title = 'Add the example module'
-        Add-HarnessCase $cases 'squash message: a PR title that is not type(scope): text' $true (Test-Throws { New-MergeMessage -PrData $badTitle -Summary 'x' })
-        $summaryPath = Join-Path $tmp 'summary.txt'
-        Set-Content -LiteralPath $summaryPath -Value 'Adds the example module.' -Encoding utf8NoBOM
-        $put = [System.Collections.Generic.List[object]]::new()
-        $readback = @{ Mode = ''; Author = 'DLsnows'; AuthorEmail = '140901583+DLsnows@users.noreply.github.com'; CommitterEmail = 'noreply@github.com' }
-        $putMode = @{ Refuse = $false }
-        $routes.Insert(0, 'api -X PUT \S+/pulls/7/merge --input', {
-                param($argv)
-                $put.Add((Get-Content -Raw ($argv[-1]) | ConvertFrom-Json))
-                if ($putMode.Refuse) { return @{ merged = $false; message = 'Base branch was modified' } }
-                @{ merged = $true; sha = 'f' * 40 }
-            })
-        $routes.Insert(1, "repos/\S+/commits/f{40}$", {
-                $sent = $put[-1]
-                $text = "$(Get-HarnessProp $sent 'commit_title')`n`n$(Get-HarnessProp $sent 'commit_message')"
-                if ($readback.Mode -eq 'title') { $text = $text -replace '^[^\n]+', 'something else (#7)' }
-                if ($readback.Mode -eq 'body') { $text = $text -replace 'Adds the example module\.', 'Adds something else.' }
-                if ($readback.Mode -eq 'hidden') { $text = $text -replace 'Adds the example module\.', "Adds the example module.$zeroWidth" }
-                @{ sha = 'f' * 40; commit = @{ message = $text; author = @{ name = $readback.Author; email = $readback.AuthorEmail }; committer = @{ name = 'GitHub'; email = $readback.CommitterEmail } } }
-            })
+        # ---- the merge commit ------------------------------------------------------------------
+        $mergeOk = "feat(example): add the example module (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)"
+        # the shape GitHub really writes for a merge on the site: the numbered noreply address of the account, committer the web flow
+        $mergeAuthor = '140901583+DLsnows@users.noreply.github.com'
+        $mergeFor = { param($text, $authorMail = $mergeAuthor, $authorLabel = 'DLsnows') try { (@(Get-MergeCommitProblems -Number '7' -AuthorName $authorLabel -AuthorEmail $authorMail -CommitterEmail 'noreply@github.com' -Message $text)) -join ' | ' } catch { "threw: $($_.Exception.Message)" } }
+        Add-HarnessCase $cases 'merge commit: a clean message has no problem' $false ((& $mergeFor $mergeOk) -ne '')
+        Add-HarnessCase $cases 'merge commit: the local identity of the maintainer is on the list too' $false ((& $mergeFor $mergeOk 'noreply@synchain.ca') -ne '')
+        Add-HarnessCase $cases 'merge commit: the author email is compared without regard to case' $false ((& $mergeFor $mergeOk $mergeAuthor.ToLowerInvariant()) -ne '')
+        Add-HarnessCase $cases 'merge commit: another author email' $true ((& $mergeFor $mergeOk 'someone@example.com') -match 'author is DLsnows <someone@example\.com>')
+        Add-HarnessCase $cases 'merge commit: the right email under another name' $true ((& $mergeFor $mergeOk $mergeAuthor 'someone-else') -match 'author is someone-else')
+        Add-HarnessCase $cases 'merge commit: the author name with a zero-width space behind it' $true ((& $mergeFor $mergeOk $mergeAuthor "DLsnows$zeroWidth") -match 'author is DLsnows')
+        Add-HarnessCase $cases 'merge commit: the author email with a zero-width space behind it' $true ((& $mergeFor $mergeOk "$mergeAuthor$zeroWidth") -match 'author is DLsnows')
+        Add-HarnessCase $cases 'merge commit: the committer email with a zero-width space behind it' $true ((@(Get-MergeCommitProblems -Number '7' -AuthorName 'DLsnows' -AuthorEmail $mergeAuthor -CommitterEmail "noreply@github.com$zeroWidth" -Message $mergeOk) -join ' | ') -match 'committer email')
+        Add-HarnessCase $cases 'merge commit: a control character in the merged message is one more problem, not a crash' $true ((& $mergeFor "feat(example): add (#7)`n`nAd$([char]27)ds it.`n`n$(Get-HarnessSignoff)") -match 'control character U\+001B')
+        $toolDown = & { function Get-MessageErrors { throw 'the tool gave no answer' }; & $mergeFor $mergeOk }
+        Add-HarnessCase $cases 'merge commit: a tool that cannot answer is one more problem, not a crash' $true ($toolDown -match 'could not be checked: the tool gave no answer')
+        Add-HarnessCase $cases 'merge commit: a local path in the merged message is found by the public-text check' $true ((& $mergeFor ("feat(example): add the example module (#7)`n`nsee C:" + '\Users\someone\x' + "`n`n$(Get-HarnessSignoff)")) -match 'failed the public-text check')
         Set-HarnessFake (New-HarnessFake -Routes $routes -Log $log)
         $lockLog.Clear()
         Get-MergeVerdict (Get-MergeFacts -Number 7) | Out-Null
         Add-HarnessCase $cases '-Check takes the git lock, not the merge lock' $false ($lockLog -contains 'merge' -or -not ($lockLog -contains 'git'))
-        $lockLog.Clear()
-        $log.Clear()
-        $done = try { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile } catch { "threw: $($_.Exception.Message)" }
-        Add-HarnessCase $cases '-Merge holds the merge lock for its whole run (merge first, then git)' $false (-not ($lockLog.Count -ge 2 -and $lockLog[0] -eq 'merge' -and $lockLog -contains 'git'))
-        $sent = $put[-1]
-        Add-HarnessCase $cases '-Merge: squash, sha = the checked head, subject (#7), the body ends with the one sign-off' $false (-not (
-                (Get-HarnessProp $sent 'merge_method') -eq 'squash' -and (Get-HarnessProp $sent 'sha') -eq $headSha -and (Get-HarnessProp $sent 'commit_title') -match '\(#7\)$' -and
-                (Get-HarnessProp $sent 'commit_message') -match "^Adds the example module\.`n`nSigned-off-by: [^\n]+$" -and ([string]$done -match 'Merged #7')))
-        $putAt = @(0..($log.Count - 1) | Where-Object { $log[$_] -match 'X PUT \S+/pulls/7/merge' })
-        $readAt = @(0..($log.Count - 1) | Where-Object { $log[$_] -match 'api repos/\S+/commits/f{40}$' })
-        Add-HarnessCase $cases '-Merge: one merge request, and the merge commit is read back after it' $false (-not ($putAt.Count -eq 1 -and $readAt.Count -eq 1 -and $readAt[0] -gt $putAt[0]))
-        $crlfSummary = Join-Path $tmp 'crlf.txt'
-        [IO.File]::WriteAllText($crlfSummary, "Line one.`r`nLine two.`r`n", [Text.UTF8Encoding]::new($false))
-        Add-HarnessCase $cases '-Merge: a summary file with CRLF passes the read-back' $false ([bool](& $messageOf { Invoke-Merge -Number 7 -SummaryFile $crlfSummary -RecordsPath $recordsFile }))
-        $hiddenSummary = Join-Path $tmp 'hidden.txt'
-        [IO.File]::WriteAllText($hiddenSummary, "Adds the$zeroWidth example module.", [Text.UTF8Encoding]::new($false))
-        $hiddenSaid = & $messageOf { Invoke-Merge -Number 7 -SummaryFile $hiddenSummary -RecordsPath $recordsFile }
-        Add-HarnessCase $cases '-Merge: an invisible character of the summary is not sent, and the read-back passes' $true ($null -eq $hiddenSaid -and (Test-HarnessSameText (Get-HarnessProp $put[-1] 'commit_message') "Adds the example module.`n`n$(Get-HarnessSignoff)"))
-        # the summary file is read like every body file
-        $bomSummary = Join-Path $tmp 'bom.txt'
-        [IO.File]::WriteAllBytes($bomSummary, [byte[]](@(0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes('Adds the example module.')))
-        $bomSaid = & $messageOf { Invoke-Merge -Number 7 -SummaryFile $bomSummary -RecordsPath $recordsFile }
-        Add-HarnessCase $cases '-Merge: a byte order mark of the summary file is not sent' $true ($null -eq $bomSaid -and (Test-HarnessSameText (Get-HarnessProp $put[-1] 'commit_message') "Adds the example module.`n`n$(Get-HarnessSignoff)"))
-        Push-Location -LiteralPath $tmp
-        try { $relativeSaid = & $messageOf { Invoke-Merge -Number 7 -SummaryFile (Split-Path -Leaf $hiddenSummary) -RecordsPath $recordsFile } } finally { Pop-Location }
-        Add-HarnessCase $cases '-Merge: a relative summary file means the current PowerShell location' $false ($null -ne $relativeSaid)
-        $n = $put.Count
-        $latinSummary = Join-Path $tmp 'latin.txt'
-        [IO.File]::WriteAllBytes($latinSummary, [byte[]](0x41, 0xC3, 0x28))
-        Add-HarnessCase $cases '-Merge: a summary file that is not UTF-8 is refused before anything is sent' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $latinSummary -RecordsPath $recordsFile }) -match '-SummaryFile is not valid UTF-8') -and $put.Count -eq $n)
-        foreach ($mode in 'title', 'body', 'hidden') {
-            $readback.Mode = $mode
-            $found = & $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }
-            Add-HarnessCase $cases "-Merge: the read-back finds a different $mode" $true ([bool]$found -and $found -match 'differ from what was sent')
-        }
-        $readback.Mode = ''
-        $n = $put.Count
-        $putMode.Refuse = $true
-        $log.Clear()
-        $refusedMerge = & $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }
-        $putMode.Refuse = $false
-        Add-HarnessCase $cases '-Merge: GitHub refuses the merge: reported as not merged, no read-back' $true ($refusedMerge -match 'The merge did not succeed: Base branch was modified' -and $put.Count -eq $n + 1 -and -not @($log | Where-Object { $_ -match 'api repos/\S+/commits/' }).Count)
-        $readback.Author = 'someone-else'
-        Add-HarnessCase $cases '-Merge: the read-back finds another author' $true ((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'author is')
-        $readback.Author = 'DLsnows'; $readback.CommitterEmail = 'someone@example.com'
-        Add-HarnessCase $cases '-Merge: the read-back finds another committer' $true ((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'committer email')
-        $readback.CommitterEmail = 'noreply@github.com'
-        $n = $put.Count
-        Add-HarnessCase $cases '-Merge: no summary file' $true ((Test-Throws { Invoke-Merge -Number 7 -SummaryFile (Join-Path $tmp 'nope.txt') -RecordsPath $recordsFile }) -and $put.Count -eq $n)
-        $selfSigned = Join-Path $tmp 'signed.txt'
-        Set-Content -LiteralPath $selfSigned -Value "Adds it.`n`n$(Get-HarnessSignoff)" -Encoding utf8NoBOM
-        Add-HarnessCase $cases '-Merge: a summary that carries its own Signed-off-by is refused before anything is sent' $true ((Test-Throws { Invoke-Merge -Number 7 -SummaryFile $selfSigned -RecordsPath $recordsFile }) -and $put.Count -eq $n)
-        $escaped = Join-Path $tmp 'escaped.txt'
-        [IO.File]::WriteAllText($escaped, ('see C:' + $escape + '\Users\someone\x'), [Text.UTF8Encoding]::new($false))
-        Add-HarnessCase $cases '-Merge: a summary with a control character is refused before anything is sent' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $escaped -RecordsPath $recordsFile }) -match 'control character U\+001B') -and $put.Count -eq $n)
-        $titleRoutes = $routes
-        $moved = @{ Seen = 0 }
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.title = "$($p.title) (edited)" }; $p }
-        Set-HarnessFake (New-HarnessFake -Routes $titleRoutes -Log $log)
-        Add-HarnessCase $cases '-Merge: the PR title changed after the squash message was built' $true ((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'title changed' -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.base.ref = 'dev' }; $p }
-        Add-HarnessCase $cases '-Merge: the base of the PR changed right before the merge request' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'changed after the check \(base dev') -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.state = 'closed' }; $p }
-        Add-HarnessCase $cases '-Merge: the PR was closed right before the merge request' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'changed after the check \(base feature/v1, state closed') -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.base.ref = "feature/v1$zeroWidth" }; $p }
-        Add-HarnessCase $cases '-Merge: a zero-width space behind the base right before the merge request' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'changed after the check') -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.state = "open$zeroWidth" }; $p }
-        Add-HarnessCase $cases '-Merge: a zero-width space behind the state right before the merge request' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'changed after the check') -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge 3) { $p.title = "$($p.title)$zeroWidth" }; $p }
-        Add-HarnessCase $cases '-Merge: a zero-width space added to the title after the squash message was built' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'title changed') -and $put.Count -eq $n)
-        $moved.Seen = -100
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -ge -97) { $p.head.sha = 'a' * 40 }; $p }
-        Add-HarnessCase $cases '-Merge: the PR head moved after the check' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'head moved|Cannot merge') -and $put.Count -eq $n)
-        $moved.Seen = 0
-        $titleRoutes['pulls/7$'] = { $moved.Seen++; $p = Copy-HarnessObject $prFixture; if ($moved.Seen -eq 1) { $p.head.sha = 'a' * 40 }; $p }
-        Add-HarnessCase $cases '-Merge: the PR head was another one when the message was built, the check saw the head back' $true (((& $messageOf { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile }) -match 'head moved after the check') -and $put.Count -eq $n)
-        $routes['pulls/7$'] = {
-            if ($pullState.Nulls -gt 0) { $pullState.Nulls--; $p = Copy-HarnessObject $prFixture; $p.mergeable = $null; $p.mergeable_state = 'unknown'; return $p }
-            $prFixture
-        }
-        Set-HarnessFake (New-HarnessFake -Routes $routes -Log $log)
-        # an infrastructure PR is only merged with the user's approval of this very head
-        $savedPrFiles = $prFiles
-        $prFiles = @([pscustomobject]@{ filename = '.github/workflows/x.yml'; status = 'modified' })
         $savedChanged = $prFixture.changed_files
-        $prFixture.changed_files = 1
-        $n = $put.Count
-        Add-HarnessCase $cases '-Merge: an infrastructure PR without an approval record is not merged' $true ((Test-Throws { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile | Out-Null }) -and $put.Count -eq $n)
-        Set-Content -LiteralPath $recordsFile -Value (ConvertTo-Json -Depth 10 @{ approvals = @{ '7' = @(@{ head = 'a' * 40; by = 'user'; note = 'approved H' }) } })
-        Add-HarnessCase $cases '-Merge: approval for H, the PR is at H2: not merged' $true ((Test-Throws { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile | Out-Null }) -and $put.Count -eq $n)
-        Set-Content -LiteralPath $recordsFile -Value (ConvertTo-Json -Depth 10 @{ approvals = @{ '7' = @(@{ head = $headSha; by = 'user'; note = 'approved exactly this head' }) } })
-        $mout = @(Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile)
-        Add-HarnessCase $cases '-Merge: with an approval for the current head, merged with sha pinned to it' $false (-not ($put.Count -eq $n + 1 -and (Get-HarnessProp $put[-1] 'sha') -eq $headSha))
-        Add-HarnessCase $cases '-Merge: prints the approval record it relies on, verbatim' $false (-not (@($mout | Where-Object { $_ -match '^User record relied on \(approval' -and $_ -match 'approved exactly this head' -and $_ -match $headSha }).Count -eq 1))
-        $prFixture.mergeable_state = 'dirty'
-        Add-HarnessCase $cases '-Merge: not ready, an approval record does not help' $true ((Test-Throws { Invoke-Merge -Number 7 -SummaryFile $summaryPath -RecordsPath $recordsFile | Out-Null }) -and $put.Count -eq $n + 1)
-        $prFixture.mergeable_state = 'clean'
-        $prFixture.changed_files = $savedChanged
-        $prFiles = $savedPrFiles
-        Set-Content -LiteralPath $recordsFile -Value '{}'
 
         # a PR other than #7: the number comes from the arguments everywhere
         $otherPull = Copy-HarnessObject $pull
@@ -1840,22 +1630,21 @@ function Invoke-SelfTest {
         Set-HarnessFake (New-HarnessFake -Routes $otherRoutes -Log $log)
         $answers.PrNumber = 42
         $log.Clear()
-        $n = $put.Count
-        $otherDone = & $messageOf { $otherLine = Invoke-Merge -Number 42 -SummaryFile $summaryPath -RecordsPath $recordsFile; if ($otherLine -notmatch 'Merged #42') { throw "unexpected: $otherLine" } }
+        $otherVerdict = try { Get-MergeVerdict (Get-MergeFacts -Number 42 -RecordsPath $recordsFile) } catch { [pscustomobject]@{ Code = "threw: $($_.Exception.Message)"; Next = '' } }
         $answers.PrNumber = 7
         Set-HarnessFake (New-HarnessFake -Routes $routes -Log $log)
-        Add-HarnessCase $cases 'a PR other than #7: facts, check and merge all use its number' $false (-not (
-                -not $otherDone -and $put.Count -eq $n + 1 -and (Get-HarnessProp $put[-1] 'commit_title') -match '\(#42\)$' -and
+        Add-HarnessCase $cases 'a PR other than #7: facts and check use its number' $false (-not (
+                $otherVerdict.Code -eq 'ready' -and $otherVerdict.Next -match '#42 ' -and
                 @($log | Where-Object { $_ -match 'fetch .*\+refs/pull/42/head:refs/remotes/origin/pr/42' }).Count -ge 1 -and
                 @($log | Where-Object { $_ -match 'pulls/7|issues/7|pr/7' }).Count -eq 0))
+        Add-HarnessCase $cases 'a ready verdict hands the PR to the maintainer and names no command that merges' $false ($ready.Next -notmatch 'only the maintainer merges into dev' -or $ready.Next -match 'pwsh|gh ')
 
         # ---- the command line ------------------------------------------------------------------
         $entryRun = {
             param([hashtable]$entryArgs)
             $log.Clear()
-            $putBefore = $put.Count
             $said = & { try { @(Invoke-Entry @entryArgs) } catch { "threw: $($_.Exception.Message)" } }
-            [pscustomobject]@{ Said = @($said) -join "`n"; Code = $script:EntryCode; Sent = $put.Count - $putBefore; Gh = @($log | Where-Object { $_ -match '^gh ' }) }
+            [pscustomobject]@{ Said = @($said) -join "`n"; Code = $script:EntryCode; Sent = @($log | Where-Object { $_ -match "^gh api -X (?!POST graphql)" }).Count; Gh = @($log | Where-Object { $_ -match '^gh ' }) }
         }
         $identityFirst = { param($entryResult) $entryResult.Gh.Count -gt 2 -and $entryResult.Gh[0] -ceq 'gh auth token --user DLsnows' -and $entryResult.Gh[1] -ceq 'gh api user --jq .login' }
         $checkArgs = @{ Check = $true; Pr = 7; WaiverFile = $recordsFile }
@@ -1876,26 +1665,25 @@ function Invoke-SelfTest {
         $prFixture.changed_files = $savedChanged
         $prFiles = $savedPrFiles
         Add-HarnessCase $cases 'entry: -Check, needs the user: exit 2' $true ($checkNeeds.Code -eq 2 -and (ConvertFrom-Json -InputObject $checkNeeds.Said -Depth 100).Code -eq 'needs-user')
-        $mergeArgs = @{ Merge = $true; Pr = 7; SummaryFile = $summaryPath; WaiverFile = $recordsFile }
-        $merged = & $entryRun $mergeArgs
-        Add-HarnessCase $cases 'entry: -Merge: the identity check comes first, then the merge request, exit 0' $false (-not ((& $identityFirst $merged) -and $merged.Sent -eq 1 -and $merged.Code -eq 0 -and $merged.Said -match 'Merged #7'))
-        $identity.Login = 'someone-else'
-        $mergeWrong = & $entryRun $mergeArgs
-        $identity.Login = 'DLsnows'
-        Add-HarnessCase $cases 'entry: -Merge with another account: refused, nothing sent' $true ($mergeWrong.Said -match 'resolves to someone-else' -and $mergeWrong.Sent -eq 0 -and $mergeWrong.Gh.Count -eq 2)
-        $noSummary = & $entryRun @{ Merge = $true; Pr = 7 }
-        Add-HarnessCase $cases 'entry: -Merge hands -SummaryFile on' $true ($noSummary.Said -match '-Merge needs -SummaryFile' -and $noSummary.Sent -eq 0)
+        # merging is the maintainer's: a clean PR into dev, a PR into prod, an approval record for this head, nothing changes the answer
+        $mergeRefused = { param($entryResult) $entryResult.Said -match "^threw: Refused: merging into dev is the maintainer's own act" -and $entryResult.Sent -eq 0 -and $log.Count -eq 0 }
+        Add-HarnessCase $cases 'entry: -Merge on a clean PR into dev: refused before anything is asked' $true (& $mergeRefused (& $entryRun @{ Merge = $true; Pr = 7 }))
+        $prFixture.base.ref = 'prod'
+        Add-HarnessCase $cases 'entry: -Merge on a PR into prod: refused before anything is asked' $true (& $mergeRefused (& $entryRun @{ Merge = $true; Pr = 7 }))
+        $checkProd = & $entryRun $checkArgs
+        $prFixture.base.ref = 'dev'
+        Add-HarnessCase $cases 'entry: -Check on a PR into prod: not-ready' $true ($checkProd.Code -eq 1 -and $checkProd.Said -match 'base must be dev: prod')
         $waiverAnswer = Join-Path $elsewhere 'entry-waivers.json'
         Set-Content -LiteralPath $waiverAnswer -Value (ConvertTo-Json -Depth 10 @{ approvals = @{ '7' = @(@{ head = $headSha; by = 'user'; note = 'entry approval' }) } })
         $prFiles = @([pscustomobject]@{ filename = '.github/workflows/x.yml'; status = 'modified' })
         $prFixture.changed_files = 1
         $checkWaiverFile = & $entryRun @{ Check = $true; Pr = 7; WaiverFile = $waiverAnswer }
-        $mergeWaiverFile = & $entryRun @{ Merge = $true; Pr = 7; SummaryFile = $summaryPath; WaiverFile = $waiverAnswer }
+        $mergeWaiverFile = & $entryRun @{ Merge = $true; Pr = 7; WaiverFile = $waiverAnswer }
         $prFixture.changed_files = $savedChanged
         $prFiles = $savedPrFiles
         Add-HarnessCase $cases 'entry: -Check hands -WaiverFile on' $false ($checkWaiverFile.Code -ne 0)
-        Add-HarnessCase $cases 'entry: -Merge hands -WaiverFile on' $false ($mergeWaiverFile.Sent -ne 1)
-        foreach ($usage in @(@{ label = 'no mode'; args = @{ Pr = 7 } }, @{ label = 'two modes'; args = @{ Check = $true; Merge = $true; Pr = 7 } })) {
+        Add-HarnessCase $cases 'entry: -Merge with an approval record for this head: refused all the same' $true (& { $mergeWaiverFile.Said -match '^threw: Refused: merging into dev' -and $mergeWaiverFile.Sent -eq 0 })
+        foreach ($usage in @(@{ label = 'no mode'; args = @{ Pr = 7 } }, @{ label = 'two modes'; args = @{ Check = $true; After = $true; Pr = 7 } })) {
             $refused = & $entryRun $usage.args
             Add-HarnessCase $cases "entry: $($usage.label): refused before anything is asked" $true ($refused.Said -match 'exactly one' -and $log.Count -eq 0)
         }
@@ -1906,10 +1694,10 @@ function Invoke-SelfTest {
         $mergedPull = Copy-HarnessObject $pull
         $mergedPull.merged = $true; $mergedPull.state = 'closed'; $mergedPull.merge_commit_sha = 'f' * 40
         $sep = [string][char]0x1f
-        $squash = @{ Author = 'DLsnows'; AuthorEmail = '140901583+DLsnows@users.noreply.github.com'; CommitterEmail = 'noreply@github.com'
+        $mergeCommit = @{ Author = 'DLsnows'; AuthorEmail = '140901583+DLsnows@users.noreply.github.com'; CommitterEmail = 'noreply@github.com'
             Message = "feat(example): add the example module (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)"; Raw = $null }
         $wtBranch = @{ Name = 'feat/example' }
-        $onFeatureLine = @{ Yes = $true }
+        $onDev = @{ Yes = $true }
         $exampleTree = Join-Path $workDir 'example'
         New-Item -ItemType Directory -Force -Path $exampleTree | Out-Null
         Set-Content -LiteralPath (Join-Path $exampleTree '.git') -Value 'gitdir: x'
@@ -1921,8 +1709,8 @@ function Invoke-SelfTest {
             '^gh auth token --user DLsnows$' = { 'tok-selftest' }
             '^gh api user --jq \.login$'     = { $identity.Login }
             'pulls/7$'                       = { $mergedPull }
-            'merge-base --is-ancestor'       = { if ($onFeatureLine.Yes) { '' } else { @{ Code = 1; Out = ''; Err = '' } } }
-            ' log -1 --format='              = { if ($null -ne $squash.Raw) { $squash.Raw } else { "$($squash.Author)$sep$($squash.AuthorEmail)$sep$($squash.CommitterEmail)$sep$($squash.Message)" } }
+            'merge-base --is-ancestor'       = { if ($onDev.Yes) { '' } else { @{ Code = 1; Out = ''; Err = '' } } }
+            ' log -1 --format='              = { if ($null -ne $mergeCommit.Raw) { $mergeCommit.Raw } else { "$($mergeCommit.Author)$sep$($mergeCommit.AuthorEmail)$sep$($mergeCommit.CommitterEmail)$sep$($mergeCommit.Message)" } }
             ' symbolic-ref --quiet --short HEAD' = { $wtBranch.Name }
             'ls-remote --exit-code --heads origin refs/heads/feat/example$' = { $afterState.Remote }
             ' status --porcelain --untracked-files=normal --ignored$' = { $afterState.Status }
@@ -1994,7 +1782,7 @@ function Invoke-SelfTest {
         $savedWorktreeText = $worktreeText
         $elsewhereTree = Join-Path $workDir 'elsewhere-tree'
         New-Item -ItemType Directory -Force -Path $elsewhereTree | Out-Null
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1`n`nworktree $($elsewhereTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev`n`nworktree $($elsewhereTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
         & $reset
         $checkedOutElsewhere = & $messageOf { Invoke-After -Number 7 -WorktreePath (Join-Path $workDir 'typo-of-the-path') }
         Add-HarnessCase $cases '-After: the branch is checked out at another path than the one given: nothing is deleted' $true ($checkedOutElsewhere -match 'feat/example is checked out at .*elsewhere-tree, not at' -and (& $nothingDeleted))
@@ -2004,7 +1792,7 @@ function Invoke-SelfTest {
         $otherBranch = & $afterLine
         Add-HarnessCase $cases '-After: another branch that starts with the same name is checked out elsewhere: cleaned up' $false ($otherBranch -notmatch 'remote sub-branch deleted, worktree removed')
         $goneTree = Join-Path $workDir 'gone-tree'
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1`n`nworktree $($goneTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev`n`nworktree $($goneTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
         & $reset
         $registeredGone = & $messageOf { Invoke-After -Number 7 -WorktreePath $goneTree }
         Add-HarnessCase $cases '-After: the worktree is registered but its directory is gone: nothing is deleted, and the message says what clears it' $true ($registeredGone -match 'whose directory is gone \(git worktree prune clears that\)' -and (& $nothingDeleted))
@@ -2021,18 +1809,18 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases '-After: the worktree is on a branch that differs only by letter case: nothing is cleaned up' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match "on branch 'feat/Example', not on feat/example") -and (Test-Path -LiteralPath $exampleTree) -and (& $removed) -eq 0)
         $wtBranch.Name = 'feat/example'
         Add-HarnessCase $cases '-After: no -Worktree' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath '' }) -match 'needs -Worktree')
-        $squash.Message = "feat(example): add (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)`n$(Get-HarnessSignoff)"
-        Add-HarnessCase $cases '-After: the squash message has two sign-off lines' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'exactly one Signed-off-by')
-        $squash.Message = "feat(example): add`n`nAdds it.`n`n$(Get-HarnessSignoff)"
+        $mergeCommit.Message = "feat(example): add (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)`n$(Get-HarnessSignoff)"
+        Add-HarnessCase $cases '-After: the merge message has two sign-off lines' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'exactly one Signed-off-by')
+        $mergeCommit.Message = "feat(example): add`n`nAdds it.`n`n$(Get-HarnessSignoff)"
         Add-HarnessCase $cases '-After: the subject has no (#7)' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'does not end with')
-        $squash.Message = "feat(example): add (#7)`n`nAdds it.`n`nSigned-off-by: Someone <someone@example.com>"
+        $mergeCommit.Message = "feat(example): add (#7)`n`nAdds it.`n`nSigned-off-by: Someone <someone@example.com>"
         Add-HarnessCase $cases '-After: the sign-off is not the maintainer''s' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'every Signed-off-by line')
-        $squash.Message = "feat(example): add (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)"
-        $squash.Author = 'someone-else'
+        $mergeCommit.Message = "feat(example): add (#7)`n`nAdds it.`n`n$(Get-HarnessSignoff)"
+        $mergeCommit.Author = 'someone-else'
         Add-HarnessCase $cases '-After: the author is not the maintainer' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'author is')
-        $squash.Author = 'DLsnows'; $squash.CommitterEmail = 'someone@example.com'
+        $mergeCommit.Author = 'DLsnows'; $mergeCommit.CommitterEmail = 'someone@example.com'
         Add-HarnessCase $cases '-After: the committer is not allowed' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'committer email')
-        $squash.CommitterEmail = 'noreply@github.com'
+        $mergeCommit.CommitterEmail = 'noreply@github.com'
         Add-HarnessCase $cases '-After: no push, remove or branch delete ran in any of the refused runs' $false (@($log | Where-Object { $_ -match 'origin --delete| worktree remove | branch -D ' }).Count -gt 0)
         $mergedPull.merged = $false
         Add-HarnessCase $cases '-After: not merged yet' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'not merged yet')
@@ -2040,12 +1828,12 @@ function Invoke-SelfTest {
         $mergedPull.head.ref = 'dev'
         Add-HarnessCase $cases '-After: the head branch is not a sub-branch name' $true ((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'Not a sub-branch name')
         $mergedPull.head.ref = 'feat/example'
-        $onFeatureLine.Yes = $false
-        Add-HarnessCase $cases '-After: the merge commit is not on origin/feature/v1' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'is not on origin/feature/v1') -and (& $removed) -eq 0)
-        $onFeatureLine.Yes = $true
-        $squash.Raw = 'only-one-field'
+        $onDev.Yes = $false
+        Add-HarnessCase $cases '-After: the merge commit is not on origin/dev' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'is not on origin/dev') -and (& $removed) -eq 0)
+        $onDev.Yes = $true
+        $mergeCommit.Raw = 'only-one-field'
         Add-HarnessCase $cases '-After: the commit cannot be read back (no field separators)' $true (((& $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }) -match 'Could not read back the commit') -and (& $removed) -eq 0)
-        $squash.Raw = $null
+        $mergeCommit.Raw = $null
 
         # what git worktree remove cannot do has to be known before the remote branch goes
         foreach ($lockLine in 'locked', 'locked kept on purpose') {
@@ -2054,7 +1842,7 @@ function Invoke-SelfTest {
             $lockedRun = & $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }
             Add-HarnessCase $cases "-After: the worktree is locked ('$lockLine'): nothing is deleted" $true ($lockedRun -match 'it is locked' -and (& $nothingDeleted))
         }
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1`nlocked`n`nworktree $($workDir -replace '\\', '/')/example`nHEAD $headSha`nbranch refs/heads/feat/example" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev`nlocked`n`nworktree $($workDir -replace '\\', '/')/example`nHEAD $headSha`nbranch refs/heads/feat/example" }
         & $reset
         $otherLocked = & $afterLine
         Add-HarnessCase $cases '-After: another worktree is locked: cleaned up' $false ($otherLocked -notmatch 'remote sub-branch deleted, worktree removed')
@@ -2081,7 +1869,7 @@ function Invoke-SelfTest {
         try { $siblingRun = & $afterLine } finally { Pop-Location }
         Add-HarnessCase $cases '-After: the current location is a directory whose name starts the same: cleaned up' $false ($siblingRun -notmatch 'remote sub-branch deleted, worktree removed')
         # a run again after one that stopped halfway: git unregistered the worktree and left directories
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev" }
         $leftBelow = Join-Path $exampleTree 'empty/below'
         $halfDone = {
             if (Test-Path -LiteralPath $exampleTree) { Remove-Item -LiteralPath $exampleTree -Recurse -Force }
@@ -2141,11 +1929,11 @@ function Invoke-SelfTest {
         & $halfDone
         $registeredEmpty = & $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }
         Add-HarnessCase $cases '-After: a registered worktree with nothing in it is no leftover: nothing is deleted' $true ($registeredEmpty -match 'does not look like a worktree' -and (& $nothingDeleted))
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1`n`nworktree $($elsewhereTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev`n`nworktree $($elsewhereTree -replace '\\', '/')`nHEAD $headSha`nbranch refs/heads/feat/example" }
         & $halfDone
         $wrongEmpty = & $messageOf { Invoke-After -Number 7 -WorktreePath $exampleTree }
         Add-HarnessCase $cases '-After: an empty directory at a wrong path, the branch checked out elsewhere: nothing is deleted' $true ($wrongEmpty -match 'feat/example is checked out at .*elsewhere-tree, not at' -and (& $nothingDeleted))
-        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/v1" }
+        $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/dev" }
         Remove-Item -LiteralPath $exampleTree -Recurse -Force
         $log.Clear()
         $nothingThere = & $afterLine
@@ -2231,26 +2019,25 @@ function Invoke-SelfTest {
             $mainGitDir = Join-Path $e2eMain '.git'
             $branchRefName = 'refs/heads/feat/example'
             $intact = { (Test-Path -LiteralPath (Join-Path $e2eTree '.git')) -and (& $hasRef $e2eOrigin $branchRefName) -and (& $hasRef $mainGitDir $branchRefName) }
-            & $realGit @('init', '--quiet', '--bare', '--initial-branch=feature/v1', $e2eOrigin) | Out-Null
-            & $realGit @('init', '--quiet', '--initial-branch=feature/v1', $e2eMain) | Out-Null
+            & $realGit @('init', '--quiet', '--bare', '--initial-branch=dev', $e2eOrigin) | Out-Null
+            & $realGit @('init', '--quiet', '--initial-branch=dev', $e2eMain) | Out-Null
             & $realGit @('-C', $e2eMain, 'remote', 'add', 'origin', $e2eOrigin) | Out-Null
             Set-Content -LiteralPath (Join-Path $e2eMain 'a.txt') -Value 'base'
             & $realGit @('-C', $e2eMain, 'add', 'a.txt') | Out-Null
             & $realGit @('-C', $e2eMain, 'commit', '--quiet', '-m', 'chore(example): base') | Out-Null
-            & $realGit @('-C', $e2eMain, 'push', '--quiet', 'origin', 'feature/v1') | Out-Null
+            & $realGit @('-C', $e2eMain, 'push', '--quiet', 'origin', 'dev') | Out-Null
             & $realGit @('-C', $e2eMain, 'worktree', 'add', '--quiet', '-b', 'feat/example', $e2eTree) | Out-Null
             Set-Content -LiteralPath (Join-Path $e2eTree 'b.txt') -Value 'work'
             & $realGit @('-C', $e2eTree, 'add', 'b.txt') | Out-Null
             & $realGit @('-C', $e2eTree, 'commit', '--quiet', '-m', 'feat(example): work') | Out-Null
             & $realGit @('-C', $e2eTree, 'push', '--quiet', 'origin', 'feat/example') | Out-Null
             $treeTip = & $realGit @('-C', $e2eTree, 'rev-parse', 'HEAD')
-            # the squash on the feature line, the way a merge writes it
-            & $realGit @('-C', $e2eMain, 'merge', '--quiet', '--squash', 'feat/example') | Out-Null
-            & $realGit @('-C', $e2eMain, 'commit', '--quiet', '-m', 'feat(example): add the example module (#7)', '-m', 'Adds it.', '-m', (Get-HarnessSignoff)) | Out-Null
-            & $realGit @('-C', $e2eMain, 'push', '--quiet', 'origin', 'feature/v1') | Out-Null
-            $squashOnLine = & $realGit @('-C', $e2eMain, 'rev-parse', 'HEAD')
+            # the merge commit on dev, the way the maintainer's merge writes it
+            & $realGit @('-C', $e2eMain, 'merge', '--quiet', '--no-ff', 'feat/example', '-m', 'feat(example): add the example module (#7)', '-m', 'Adds it.', '-m', (Get-HarnessSignoff)) | Out-Null
+            & $realGit @('-C', $e2eMain, 'push', '--quiet', 'origin', 'dev') | Out-Null
+            $mergeOnLine = & $realGit @('-C', $e2eMain, 'rev-parse', 'HEAD')
             $e2e.Pull = Copy-HarnessObject $pull
-            $e2e.Pull.merged = $true; $e2e.Pull.state = 'closed'; $e2e.Pull.merge_commit_sha = $squashOnLine; $e2e.Pull.head.sha = $treeTip; $e2e.Pull.head.ref = 'feat/example'
+            $e2e.Pull.merged = $true; $e2e.Pull.state = 'closed'; $e2e.Pull.merge_commit_sha = $mergeOnLine; $e2e.Pull.head.sha = $treeTip; $e2e.Pull.head.ref = 'feat/example'
             $e2eRun = { & $messageOf { $e2e.Line = Invoke-After -Number 7 -WorktreePath $e2eTree } }
 
             # a commit in the worktree that was never pushed

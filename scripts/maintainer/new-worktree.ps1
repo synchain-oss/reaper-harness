@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: MIT
 #
-# Create the working tree for one unit of work: under the git lock fetch origin/feature/v1, then
-#   git worktree add --no-track -b feat/<slug> <root>/wt/<card> origin/feature/v1
+# Create the working tree for one unit of work: under the git lock fetch origin/dev, then
+#   git worktree add --no-track -b feat/<slug> <root>/wt/<card> origin/dev
 # and set the repository-local commit identity (maintainer name and no-reply email). The card name only appears in the local
 # path; the branch name carries none (it goes through the public-text check). A worktree that already sits on that branch is
 # reported, not rebuilt. <root> is the workspace root: HARNESS_ROOT or git config harness.root; no path is written in this file.
@@ -46,14 +46,14 @@ function New-WorkWorktree {
         return "Worktree already exists: $wt ($branch)"
     }
     Invoke-HarnessGitLocked {
-        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') | Out-Null
+        Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
         if ((Invoke-HarnessGit @('rev-parse', '--verify', '--quiet', "refs/heads/$branch") -AllowFail).Code -eq 0) {
             throw "Local branch $branch exists already (choose another slug, or clean up the old branch)"
         }
-        Invoke-HarnessGit @('worktree', 'add', '--no-track', '-b', $branch, $wt, 'origin/feature/v1') | Out-Null
+        Invoke-HarnessGit @('worktree', 'add', '--no-track', '-b', $branch, $wt, 'origin/dev') | Out-Null
     } | Out-Null
     Set-RepoIdentity $wt
-    "Created worktree: $wt ($branch, based on origin/feature/v1)"
+    "Created worktree: $wt ($branch, based on origin/dev)"
 }
 
 <# The command line: the arguments first, then the identity, and only then anything that changes the repository. #>
@@ -99,8 +99,8 @@ function Invoke-SelfTest {
         $made = & $make
         $add = @($log | Where-Object { $_ -match 'worktree add' })
         $wt = Join-Path (Join-Path $tmp 'wt') $unit
-        Add-HarnessCase $cases 'worktree add --no-track -b feat/<slug> <root>/wt/<card> origin/feature/v1 after a fetch under the git lock' $false (-not (
-                $locked.Count -eq 1 -and $add.Count -eq 1 -and $add[0].EndsWith("worktree add --no-track -b feat/example-unit $wt origin/feature/v1") -and
+        Add-HarnessCase $cases 'worktree add --no-track -b feat/<slug> <root>/wt/<card> origin/dev after a fetch under the git lock' $false (-not (
+                $locked.Count -eq 1 -and $add.Count -eq 1 -and $add[0].EndsWith("worktree add --no-track -b feat/example-unit $wt origin/dev") -and
                 @($log | Where-Object { $_ -match ' fetch ' }).Count -eq 1))
         Add-HarnessCase $cases 'the repository-local identity is set and read back' $false (-not ($state.Name -ceq 'DLsnows' -and $state.Email -ceq 'noreply@synchain.ca' -and $made -match 'Created worktree'))
         Add-HarnessCase $cases 'the identity is never set globally' $false (@($log | Where-Object { $_ -match 'config --global' }).Count -gt 0)

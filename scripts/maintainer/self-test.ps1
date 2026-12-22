@@ -97,9 +97,9 @@ function Test-ModuleRules {
         # ---- external commands, API reads, GraphQL -------------------------------------------
         $modFailed = Get-ThrownMessage { Invoke-HarnessExternal gh @('api', 'boom') }
         $modHidden = [string][char]0x200B
-        Add-HarnessCase $modCases 'same text: the same characters' $false (-not (Test-HarnessSameText 'feature/v1' 'feature/v1'))
-        Add-HarnessCase $modCases 'same text: a zero-width space makes it another text' $true (-not (Test-HarnessSameText "feature/v1$modHidden" 'feature/v1'))
-        Add-HarnessCase $modCases 'same text: another letter case makes it another text' $true (-not (Test-HarnessSameText 'Feature/v1' 'feature/v1'))
+        Add-HarnessCase $modCases 'same text: the same characters' $false (-not (Test-HarnessSameText 'dev' 'dev'))
+        Add-HarnessCase $modCases 'same text: a zero-width space makes it another text' $true (-not (Test-HarnessSameText "dev$modHidden" 'dev'))
+        Add-HarnessCase $modCases 'same text: another letter case makes it another text' $true (-not (Test-HarnessSameText 'Dev' 'dev'))
         Add-HarnessCase $modCases 'same text: a zero-width space keeps a text out of a list' $true (-not (Test-HarnessTextIn "重要$modHidden" @('红旗', '重要')))
         Add-HarnessCase $modCases 'same text: in the list' $false (-not (Test-HarnessTextIn '重要' @('红旗', '重要')))
         Add-HarnessCase $modCases 'external: a non-zero exit code is an error naming the command, the code and the whole stderr' $true ($modFailed -ceq "gh api boom failed (exit code 2): boom`nsecond line")
@@ -132,6 +132,24 @@ function Test-ModuleRules {
         Add-HarnessCase $modCases 'graphql: errors in the answer are an error' $true ((Get-ThrownMessage { Invoke-HarnessGraphQL -Query 'query { x }' }) -match '^GraphQL error: bad query$')
         $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
         Add-HarnessCase $modCases 'graphql: an answer without errors passes through' $false (-not (Invoke-HarnessGraphQL -Query 'query { x }').data.ok)
+        $mod.GraphQl = $null
+        # merging and moving refs: refused in the one function that writes, and nothing is sent
+        foreach ($modWrite in @(@{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/merges' }, @{ M = 'PATCH'; P = 'repos/o/r/git/refs/heads/dev' }, @{ M = 'POST'; P = 'repos/o/r/git/refs' })) {
+            $modBefore = $modLog.Count
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ sha = $modHead } }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is refused, nothing is sent" $true ($modRefusal -match '^Refused: .* only the maintainer does$' -and $modLog.Count -eq $modBefore)
+        }
+        $modResolve = 'mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id } } }'
+        foreach ($modQuery in @(
+                @{ Name = 'a merge'; Text = 'mutation($id: ID!) { mergePullRequest(input: { pullRequestId: $id }) { clientMutationId } }' },
+                @{ Name = 'a merge behind a thread mutation'; Text = $modResolve -replace ' \}$', ' mergePullRequest(input: { pullRequestId: $thread }) { clientMutationId } }' },
+                @{ Name = 'a thread mutation in another letter case'; Text = $modResolve -creplace 'resolveReviewThread', 'ResolveReviewThread' })) {
+            $modBefore = $modLog.Count
+            $modMutation = Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modQuery.Text }
+            Add-HarnessCase $modCases "graphql: $($modQuery.Name) is refused, nothing is sent" $true ($modMutation -match '^Refused: the only GraphQL mutations' -and $modLog.Count -eq $modBefore)
+        }
+        $mod.GraphQl = @{ data = @{ ok = $true }; errors = $null }
+        Add-HarnessCase $modCases 'graphql: resolving a review thread is sent' $false ($null -ne (Get-ThrownMessage { Invoke-HarnessGraphQL -Query $modResolve }))
         $mod.GraphQl = $null
         # GraphQL pages: the second page is asked for with the cursor of the first, its nodes count; every page is asked for this PR
         $modAsked = [System.Collections.Generic.List[string]]::new()
@@ -216,8 +234,8 @@ function Test-ModuleRules {
         Add-HarnessCase $modCases 'message: the type in upper case' $true ((& $modErr "Feat(example): add it`n`n$modSign") -match 'subject must be')
         Add-HarnessCase $modCases 'message: a subject without a scope' $true ((& $modErr "feat: add it`n`n$modSign") -match 'subject must be')
         Add-HarnessCase $modCases 'message: the default subject of git revert' $false ((& $modErr "Revert `"feat(example): add it`"`n`n$modSign") -ne '')
-        Add-HarnessCase $modCases 'message: a merge commit needs neither subject nor sign-off' $false ((& $modErr "Merge branch 'feature/v1' into feat/example" $true) -ne '')
-        Add-HarnessCase $modCases 'message: the same merge message is judged as a normal commit without the merge flag' $true ((& $modErr "Merge branch 'feature/v1' into feat/example") -match 'missing Signed-off-by')
+        Add-HarnessCase $modCases 'message: a merge commit needs neither subject nor sign-off' $false ((& $modErr "Merge branch 'dev' into feat/example" $true) -ne '')
+        Add-HarnessCase $modCases 'message: the same merge message is judged as a normal commit without the merge flag' $true ((& $modErr "Merge branch 'dev' into feat/example") -match 'missing Signed-off-by')
         Add-HarnessCase $modCases 'message: two sign-offs where exactly one is required' $true ((& $modErr "$modOk`n$modSign" $false $true) -match 'exactly one Signed-off-by line is allowed')
         Add-HarnessCase $modCases 'message: two sign-offs where several are allowed' $false ((& $modErr "$modOk`n$modSign") -ne '')
         Add-HarnessCase $modCases 'message: a personal needle of the needle file' $true ((& $modErr "feat(example): add it`n`n$(Get-HarnessFakeNeedle)`n`n$modSign") -match '\[personal\]')

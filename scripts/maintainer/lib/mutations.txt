@@ -59,7 +59,7 @@
 > for ($k = 0; $false; $k++) {
 
 # ===================================================== pr-merge.ps1: verdict, the checkout and the PR
-@@ pr-merge.ps1 | checkout not on the fetched feature line accepted
+@@ pr-merge.ps1 | checkout not on the fetched dev accepted
 < if ($Facts.Clone.Head -ne $Facts.Clone.Tip) {
 > if ($false) {
 @@ pr-merge.ps1 | dirty checkout accepted
@@ -98,11 +98,11 @@
 @@ pr-merge.ps1 | draft accepted
 < if ([bool]$pull.draft) {
 > if ($false) {
-@@ pr-merge.ps1 | any feature/** base accepted
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
-> if ($pull.base.ref -notmatch '^feature/') {
+@@ pr-merge.ps1 | a base that only starts with dev accepted
+< if (-not (Test-HarnessSameText $pull.base.ref 'dev')) {
+> if ($pull.base.ref -notmatch '^dev') {
 @@ pr-merge.ps1 | any base accepted
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
+< if (-not (Test-HarnessSameText $pull.base.ref 'dev')) {
 > if ($false) {
 @@ pr-merge.ps1 | head branch name not checked
 < if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') {
@@ -280,8 +280,8 @@
 @@ push.ps1 | dirty working tree pushed
 < if ($dirty) { throw
 > if ($false) { throw
-@@ push.ps1 | feature line not fetched before the range is taken
-< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') -Repo $Worktree | Out-Null
+@@ push.ps1 | dev not fetched before the range is taken
+< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev') -Repo $Worktree | Out-Null
 > $null = 0
 @@ push.ps1 | fetch without the git lock
 < Invoke-HarnessGitLocked {
@@ -334,7 +334,7 @@
 > Invoke-HarnessGit @('push', '--no-verify', 'origin', "${headSha}:refs/heads/$branch") -Repo $Worktree | Out-Null
 @@ push.ps1 | push to a ref other than the current branch
 < Invoke-HarnessGit @('push', 'origin', "${headSha}:refs/heads/$branch") -Repo $Worktree | Out-Null
-> Invoke-HarnessGit @('push', 'origin', "${headSha}:refs/heads/feature/v1") -Repo $Worktree | Out-Null
+> Invoke-HarnessGit @('push', 'origin', "${headSha}:refs/heads/dev") -Repo $Worktree | Out-Null
 
 # ===================================================== pr-open.ps1
 @@ pr-open.ps1 | any base accepted
@@ -385,9 +385,9 @@
 @@ pr-open.ps1 | update checks a title that was not sent
 < $effective = if ($NewTitle) { $NewTitle } else { [string]$pull.title }
 > $effective = [string]$pull.title
-@@ pr-open.ps1 | update treats every PR as feature/v1 based
+@@ pr-open.ps1 | update treats every PR as dev based
 < -Base $pull.base.ref
-> -Base 'feature/v1'
+> -Base 'dev'
 @@ pr-open.ps1 | update treats every PR as not a draft
 < -IsDraft ([bool]$pull.draft)
 > -IsDraft $false
@@ -508,11 +508,11 @@
 @@ new-worktree.ps1 | worktree branch tracks a remote
 < '--no-track', '-b'
 > '-b'
-@@ new-worktree.ps1 | worktree based on HEAD, not on the feature line
-< $wt, 'origin/feature/v1') | Out-Null
+@@ new-worktree.ps1 | worktree based on HEAD, not on dev
+< $wt, 'origin/dev') | Out-Null
 > $wt, 'HEAD') | Out-Null
-@@ new-worktree.ps1 | feature line not fetched first
-< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/feature/v1:refs/remotes/origin/feature/v1') | Out-Null
+@@ new-worktree.ps1 | dev not fetched first
+< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
 > $null = 0
 @@ new-worktree.ps1 | worktree created without the git lock
 < Invoke-HarnessGitLocked {
@@ -1055,66 +1055,47 @@
 @@ pr-merge.ps1 | worktrees not excluded for the records file
 < $roots = @(Get-HarnessRepoRoot) + @(Get-RegisteredWorktrees)
 > $roots = @(Get-HarnessRepoRoot)
-@@ pr-merge.ps1 | needs-user is merged
-< if ($verdict.Code -ne 'ready') {
-> if ($verdict.Code -eq 'not-ready') {
-@@ pr-merge.ps1 | head moved between message and check not noticed
-< if ($now.head.sha -ne $verdict.Head -or $pull.head.sha -ne $verdict.Head) { throw
-> if ($now.head.sha -ne $verdict.Head) { throw
-@@ pr-merge.ps1 | head moved after the check not noticed
-< if ($now.head.sha -ne $verdict.Head -or $pull.head.sha -ne $verdict.Head) { throw
-> if ($pull.head.sha -ne $verdict.Head) { throw
-@@ pr-merge.ps1 | title changed after the message was built
-< if (-not (Test-HarnessSameText $now.title $pull.title)) { throw
-> if ($false) { throw
-@@ pr-merge.ps1 | merge request without the head pin
-< sha = $verdict.Head; commit_title
-> commit_title
-@@ pr-merge.ps1 | merge method other than squash
-< merge_method = 'squash'
-> merge_method = 'merge'
-@@ pr-merge.ps1 | merge request without an explicit title
-< ; commit_title = $msg.Title
-> 
-@@ pr-merge.ps1 | refused merge reported as done
-< if (-not $res.merged) { throw
-> if ($false) { throw
-@@ pr-merge.ps1 | merge commit text not compared with what was sent
-< if (-not (Test-HarnessSameText $actual $expected)) { $problems.Add(
-> if ($false) { $problems.Add(
-@@ pr-merge.ps1 | read-back problems ignored after the merge
-< if ($problems.Count) { throw "#$Number was merged as
-> if ($false) { throw "#$Number was merged as
-@@ pr-merge.ps1 | squash author not checked
+@@ pr-merge.ps1 | merge commit: author not checked
 < if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > if ($false) {
-@@ pr-merge.ps1 | squash committer not checked
+@@ pr-merge.ps1 | merge commit: committer not checked
 < if (-not (Test-HarnessTextIn $CommitterEmail.ToLowerInvariant() $AllowedCommitters)) {
 > if ($false) {
-@@ pr-merge.ps1 | squash message rules not applied to the read-back
+@@ pr-merge.ps1 | merge commit: message rules not applied to the read-back
 < foreach ($e in @(Get-MessageErrors $Message -ExactlyOne)) { $problems.Add($e) }
 > 
-@@ pr-merge.ps1 | squash subject without the PR number accepted
+@@ pr-merge.ps1 | merge commit: subject without the PR number accepted
 < -notmatch "\(#$Number\)$") { $problems.Add(
 > -notmatch '.') { $problems.Add(
-@@ pr-merge.ps1 | squash message not scanned in the read-back
+@@ pr-merge.ps1 | merge commit: message not scanned in the read-back
 < if (-not $scan.Ok) { $problems.Add("the message failed
 > if ($false) { $problems.Add("the message failed
-@@ pr-merge.ps1 | empty summary accepted
-< if (Test-HarnessSameText $sentBody (Get-HarnessSignoff)) { throw 'The summary paragraph is empty' }
-> 
-@@ pr-merge.ps1 | squash subject without the PR number
-< $title = "$($PrData.title) (#$($PrData.number))"
-> $title = "$($PrData.title)"
-@@ pr-merge.ps1 | squash message rules not applied before sending
-< $problems = @($checked.errors)
-> $problems = @()
-@@ pr-merge.ps1 | relied-on records not printed
-< foreach ($x in @($verdict.ReliedOn)) { Write-Output
-> foreach ($x in @()) { Write-Output
-@@ pr-merge.ps1 | merge without the merge lock
-< Invoke-HarnessMergeLocked { Invoke-MergeUnlocked
-> & { Invoke-MergeUnlocked
+@@ pr-merge.ps1 | -Merge is not refused
+< if ($Merge) { throw
+> if ($false) { throw
+@@ pr-merge.ps1 | -Merge is refused only after the identity was asked
+< if ($Merge) { throw 'Refused: merging into dev is the maintainer''s own act (and prod is never touched from here); run -Check and hand the PR over' }
+> if ($Merge) { Initialize-HarnessIdentity; throw 'Refused: merging into dev is the maintainer''s own act (and prod is never touched from here); run -Check and hand the PR over' }
+@@ lib/HarnessGh.psm1 | a write that merges or moves a branch is sent
+% run=shared
+< if ($Path -match '/(?:pulls/[^/]+/merge|merges|git/refs)(?:$|[/?])') { throw
+> if ($false) { throw
+@@ lib/HarnessGh.psm1 | a write that merges a branch is sent
+% run=shared
+< (?:pulls/[^/]+/merge|merges|git/refs)
+> (?:pulls/[^/]+/merge|git/refs)
+@@ lib/HarnessGh.psm1 | a write that moves a ref is sent
+% run=shared
+< (?:pulls/[^/]+/merge|merges|git/refs)
+> (?:pulls/[^/]+/merge|merges)
+@@ lib/HarnessGh.psm1 | a GraphQL mutation is sent
+% run=shared
+< if ($Query -match '\bmutation\b' -and $Query -cnotmatch $script:ThreadMutation) { throw
+> if ($false) { throw
+@@ lib/HarnessGh.psm1 | a second field of a GraphQL mutation is sent
+% run=shared
+< \s*\{[^()]*\}\s*\}\s*$'
+> '
 @@ pr-merge.ps1 | after without the merge lock
 < Invoke-HarnessMergeLocked { Invoke-AfterUnlocked
 > & { Invoke-AfterUnlocked
@@ -1124,15 +1105,15 @@
 @@ pr-merge.ps1 | cleanup of a branch that is not a sub-branch
 < if ($branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "Not a sub-branch name
 > if ($false) { throw "Not a sub-branch name
-@@ pr-merge.ps1 | cleanup when the merge commit is not on the feature line
-< if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, 'origin/feature/v1') -AllowFail).Code -ne 0) { throw
+@@ pr-merge.ps1 | cleanup when the merge commit is not on dev
+< if ((Invoke-HarnessGit @('merge-base', '--is-ancestor', $sha, 'origin/dev') -AllowFail).Code -ne 0) { throw
 > if ($false) { throw
 @@ pr-merge.ps1 | unreadable merge commit accepted
 < if ($f.Count -ne 4) { throw
 > if ($false) { throw
 @@ pr-merge.ps1 | failed read-back does not stop the cleanup
-< if ($problems.Count) { throw "The squash commit failed the read-back
-> if ($false) { throw "The squash commit failed the read-back
+< if ($problems.Count) { throw "The merge commit failed the read-back
+> if ($false) { throw "The merge commit failed the read-back
 @@ pr-merge.ps1 | worktree on another branch removed
 < if (-not (Test-HarnessSameText $current $branch)) { throw "$WorktreePath is on branch
 > if ($false) { throw "$WorktreePath is on branch
@@ -1266,15 +1247,6 @@
 @@ pr-merge.ps1 | missing changed_files accepted
 < if ($null -eq $changedFiles -or [int]$changedFiles -ne @($Facts.Files).Count) {
 > if ($null -ne $changedFiles -and [int]$changedFiles -ne @($Facts.Files).Count) {
-@@ pr-merge.ps1 | base not read again before the merge request
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if (-not (Test-HarnessSameText $now.state 'open')) {
-@@ pr-merge.ps1 | state not read again before the merge request
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if (-not (Test-HarnessSameText $now.base.ref 'feature/v1')) {
-@@ pr-merge.ps1 | CRLF of the summary kept
-< $text = ($Summary -replace "`r`n", "`n").Trim()
-> $text = $Summary.Trim()
 @@ pr-merge.ps1 | waiver: red not compared with the footer
 < $waiver -and $bot.red -le [int](Get-HarnessProp $waiver 'red') -and
 > $waiver -and
@@ -1288,14 +1260,14 @@
 @@ pr-merge.ps1 | bot job conclusion not checked
 < if (-not $botJob -or $botJob.conclusion -ne 'success') {
 > if (-not $botJob) {
-# ===================================================== the squash read-back
-@@ pr-merge.ps1 | squash author name not checked
+# ===================================================== the merge commit read-back
+@@ pr-merge.ps1 | merge commit: author name not checked
 < if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > if (-not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
-@@ pr-merge.ps1 | squash author email not checked
+@@ pr-merge.ps1 | merge commit: author email not checked
 < if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer))) {
-@@ pr-merge.ps1 | squash author email compared with case
+@@ pr-merge.ps1 | merge commit: author email compared with case
 < -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > -not (Test-HarnessTextIn $AuthorEmail @(Get-HarnessSameAuthors))) {
 @@ ../check-commits.mjs | numbered noreply address of the maintainer not allowed
@@ -1371,7 +1343,7 @@
 >         $verdict = Invoke-MergeCheck -Number $Pr -RecordsPath $WaiverFile
 >         Initialize-HarnessIdentity
 @@ pr-merge.ps1 | entry: modes not counted
-< if (@($Check, $Merge, $After | Where-Object { $_ }).Count -ne 1) {
+< if (@($Check, $After | Where-Object { $_ }).Count -ne 1) {
 > if ($false) {
 @@ pr-merge.ps1 | entry: -Pr not required
 < if ($Pr -le 0) { throw '-Pr <n> is required' }
@@ -1382,12 +1354,6 @@
 @@ pr-merge.ps1 | entry: -Check does not hand the records file on
 < $verdict = Invoke-MergeCheck -Number $Pr -RecordsPath $WaiverFile
 > $verdict = Invoke-MergeCheck -Number $Pr
-@@ pr-merge.ps1 | entry: -Merge does not hand the records file on
-< Invoke-Merge -Number $Pr -SummaryFile $SummaryFile -RecordsPath $WaiverFile
-> Invoke-Merge -Number $Pr -SummaryFile $SummaryFile
-@@ pr-merge.ps1 | entry: -Merge does not hand the summary on
-< Invoke-Merge -Number $Pr -SummaryFile $SummaryFile -RecordsPath $WaiverFile
-> Invoke-Merge -Number $Pr -SummaryFile '' -RecordsPath $WaiverFile
 @@ pr-merge.ps1 | entry: -After does not hand the worktree on
 < Invoke-After -Number $Pr -WorktreePath $Worktree
 > Invoke-After -Number $Pr -WorktreePath ''
@@ -1462,9 +1428,9 @@
 > Dirty = $false
 @@ pr-merge.ps1 | facts: HEAD of the checkout not read
 < Head = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
-> Head = (Invoke-HarnessGit @('rev-parse', 'origin/feature/v1')).Out.Trim()
-@@ pr-merge.ps1 | facts: feature line tip not read
-< Tip = (Invoke-HarnessGit @('rev-parse', 'origin/feature/v1')).Out.Trim()
+> Head = (Invoke-HarnessGit @('rev-parse', 'origin/dev')).Out.Trim()
+@@ pr-merge.ps1 | facts: tip of dev not read
+< Tip = (Invoke-HarnessGit @('rev-parse', 'origin/dev')).Out.Trim()
 > Tip = (Invoke-HarnessGit @('rev-parse', 'HEAD')).Out.Trim()
 @@ pr-merge.ps1 | facts: fetched PR ref not read
 < PrRef = (Invoke-HarnessGit @('rev-parse', "refs/remotes/origin/pr/$Number")).Out.Trim()
@@ -2043,8 +2009,8 @@
 
 # ===================================================== comparisons that see every character
 @@ pr-merge.ps1 | base compared under the rules of the culture
-< if (-not (Test-HarnessSameText $pull.base.ref 'feature/v1')) {
-> if ($pull.base.ref -cne 'feature/v1') {
+< if (-not (Test-HarnessSameText $pull.base.ref 'dev')) {
+> if ($pull.base.ref -cne 'dev') {
 @@ pr-merge.ps1 | run path compared under the rules of the culture
 < if (-not (Test-HarnessSameText $run.path (Get-HarnessReviewWorkflow))) {
 > if ($run.path -cne (Get-HarnessReviewWorkflow)) {
@@ -2063,27 +2029,15 @@
 @@ pr-merge.ps1 | level of a light row compared under the rules of the culture
 < if (Test-HarnessTextIn $levelText @('建议', '总结', '信息')) { return 'none' }
 > if ($levelText -cin '建议', '总结', '信息') { return 'none' }
-@@ pr-merge.ps1 | title read again under the rules of the culture
-< if (-not (Test-HarnessSameText $now.title $pull.title)) { throw
-> if ([string]$now.title -cne [string]$pull.title) { throw
-@@ pr-merge.ps1 | merge commit text compared under the rules of the culture
-< if (-not (Test-HarnessSameText $actual $expected)) { $problems.Add(
-> if ($actual -cne $expected) { $problems.Add(
-@@ pr-merge.ps1 | squash author name compared under the rules of the culture
+@@ pr-merge.ps1 | merge commit: author name compared under the rules of the culture
 < if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > if ($AuthorName -cne (Get-HarnessMaintainer) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
-@@ pr-merge.ps1 | squash author email compared under the rules of the culture
+@@ pr-merge.ps1 | merge commit: author email compared under the rules of the culture
 < if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or -not (Test-HarnessTextIn $AuthorEmail.ToLowerInvariant() @(Get-HarnessSameAuthors))) {
 > if (-not (Test-HarnessSameText $AuthorName (Get-HarnessMaintainer)) -or @(Get-HarnessSameAuthors) -cnotcontains $AuthorEmail.ToLowerInvariant()) {
-@@ pr-merge.ps1 | squash committer compared under the rules of the culture
+@@ pr-merge.ps1 | merge commit: committer compared under the rules of the culture
 < if (-not (Test-HarnessTextIn $CommitterEmail.ToLowerInvariant() $AllowedCommitters)) {
 > if ($AllowedCommitters -notcontains $CommitterEmail.ToLowerInvariant()) {
-@@ pr-merge.ps1 | base read again under the rules of the culture
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if ($now.base.ref -cne 'feature/v1' -or -not (Test-HarnessSameText $now.state 'open')) {
-@@ pr-merge.ps1 | state read again under the rules of the culture
-< if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or -not (Test-HarnessSameText $now.state 'open')) {
-> if (-not (Test-HarnessSameText $now.base.ref 'feature/v1') -or $now.state -cne 'open') {
 @@ lib/HarnessGh.psm1 | same text: letter case ignored
 % run=shared
 < [string]::Equals($Left, $Right, [StringComparison]::Ordinal)
@@ -2457,6 +2411,32 @@
 % run=privacy
 < /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)/
 > /[\x00-\x08\x0b\x0c\x0e-\x1f\x80-\x9f]|\r(?!\n)/
+@@ ../check-commits.mjs | branch: feat/<slug> into dev refused
+% run=check-commits
+< ? /^(?:feat\/[a-z0-9][a-z0-9-]*|dependabot\/\S+)$/
+> ? /^dependabot\/\S+$/
+@@ ../check-commits.mjs | branch: any name into dev
+% run=check-commits
+< ? /^(?:feat\/[a-z0-9][a-z0-9-]*|dependabot\/\S+)$/
+> ? /./
+@@ ../check-commits.mjs | branch: any name into prod
+% run=check-commits
+< ? /^dev$/
+> ? /./
+@@ ../check-commits.mjs | branch: a retired feature line still a base
+% run=check-commits
+< !base
+<                 ? /^feat
+> !base || base.startsWith("feature/")
+>                 ? /^feat
+@@ ../hooks/pre-push.mjs | hook: long-lived branches pushed without the switch
+% run=pre-push
+< if (LONG_LIVED.test(name) && env.HARNESS_ALLOW_LONGLIVED_PUSH === "1") return [];
+> if (LONG_LIVED.test(name)) return [];
+@@ ../hooks/pre-push.mjs | hook: the retired feature line pushed with the switch
+% run=pre-push
+< const LONG_LIVED = /^(?:dev|prod)$/;
+> const LONG_LIVED = /^(?:dev|prod|feature\/[a-z0-9][a-z0-9.-]*)$/;
 @@ ../check-commits.mjs | commit message: the rules read the text as it came
 % run=check-commits
 < return { text: plainText(message, "the commit message").replace(/\r\n/g, "\n") };
@@ -2485,23 +2465,8 @@
 % run=maint,shared
 < aiTrailerLines(stripInvisible(fs.readFileSync(file, "utf8")))
 > aiTrailerLines(fs.readFileSync(file, "utf8"))
-@@ pr-merge.ps1 | squash message: the text as it came is sent
-< $sentParts = $checked.text -split "`n`n", 2
-> $sentParts = $full -split "`n`n", 2
-@@ pr-merge.ps1 | squash message: the title as it came is sent
-< @{ Title = $sentParts[0]; Body = $sentBody }
-> @{ Title = $title; Body = $sentBody }
-@@ pr-merge.ps1 | squash message: a summary of invisible characters is sent
-< if (Test-HarnessSameText $sentBody (Get-HarnessSignoff)) {
-> if (-not $text) {
 
 # ===================================================== the summary file, the commit range scan
-@@ pr-merge.ps1 | summary file: read without the rules of a body file
-< -Summary (Read-HarnessBodyFile -Path $SummaryFile -Parameter '-SummaryFile')
-> -Summary ([IO.File]::ReadAllText($SummaryFile, [Text.UTF8Encoding]::new($false)))
-@@ pr-merge.ps1 | summary file: named as a body file
-< -Summary (Read-HarnessBodyFile -Path $SummaryFile -Parameter '-SummaryFile')
-> -Summary (Read-HarnessBodyFile -Path $SummaryFile)
 @@ ../check-secrets.mjs | gitleaks does not read binary files as text
 % run=check-secrets
 < const LOG_OPTS = ["--no-ext-diff", "--no-textconv", "--text", "--diff-merges=first-parent"];

@@ -1,7 +1,7 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: MIT
 #
-# Open a PR (into feature/v1 only). Refused: a base other than feature/v1 (dev and prod always), a head that is not
+# Open a PR (into dev only). Refused: a base other than dev (prod always), a head that is not
 # feat/<slug>, a draft (a draft does not trigger the review bot). The title must be type(scope): description; the body
 # must carry every section of the PR template (a checkout without the template is an error) and end with the maintainer's
 # sign-off line. Title and body pass the PR-text rules of scripts/check-commits.mjs (format, sign-off, privacy); the body and
@@ -11,7 +11,7 @@
 #   pwsh scripts/maintainer/pr-open.ps1 -Update -Pr <n> -BodyFile <f> [-Title "<new title>"] [-Role impl] [-Round <r>]
 #   pwsh scripts/maintainer/pr-open.ps1 -SelfTest
 # -Update replaces the body (and the title when -Title is given) of an open PR: head must be a feat/ branch of this repo and
-# base feature/v1; body and title pass the same checks and the marker's head is the PR's current head. Use it when the body
+# base dev; body and title pass the same checks and the marker's head is the PR's current head. Use it when the body
 # went stale instead of correcting it in a comment.
 
 [CmdletBinding()]
@@ -24,7 +24,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib/HarnessGh.psm1') -Force
 
-$BaseBranch = 'feature/v1'
+$BaseBranch = 'dev'
 
 # the PR template of this checkout; only the self-test names another file
 $TemplateOverride = $null
@@ -41,7 +41,7 @@ function Get-TemplateHeadings {
 <# Every check before a PR is opened or edited; returns the body to send (marker added) or throws. #>
 function Test-OpenRequest {
     param([string]$Branch, [string]$Base, [string]$PrTitle, [string]$Body, [bool]$IsDraft, [string]$AgentRole, [int]$AgentRound, [string]$HeadSha)
-    if (-not (Test-HarnessSameText $Base $BaseBranch)) { throw "base must be $BaseBranch, got '$Base' (no PR into dev or prod from here)" }
+    if (-not (Test-HarnessSameText $Base $BaseBranch)) { throw "base must be $BaseBranch, got '$Base' (prod only takes dev, from the maintainer)" }
     if ($Branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "head must be feat/<slug>, got '$Branch'" }
     if ($IsDraft) { throw 'No draft PRs: a draft does not trigger the review bot' }
     Assert-PublicText $Branch 'branch name'
@@ -126,7 +126,7 @@ function Invoke-SelfTest {
         $open = @()
         $existing = [pscustomobject]@{ number = 12; state = 'open'; draft = $false; title = 'ci(example): add the example'
             head = [pscustomobject]@{ ref = 'feat/example'; sha = 'b' * 40; repo = [pscustomobject]@{ full_name = (Get-HarnessRepo) } }
-            base = [pscustomobject]@{ ref = 'feature/v1' }
+            base = [pscustomobject]@{ ref = 'dev' }
         }
         $routes = [ordered]@{
             'branches/feat%2Fexample'       ={ @{ commit = @{ sha = $sha } } }
@@ -139,46 +139,46 @@ function Invoke-SelfTest {
         Set-HarnessFake (New-HarnessFake -Routes $routes)
         $goodTitle = 'ci(example): add the example'
         $accepted = { param($h, $b, $t, $bodyIn, $d) -not (Test-Throws { Test-OpenRequest -Branch $h -Base $b -PrTitle $t -Body $bodyIn -IsDraft $d -AgentRole impl -AgentRound 0 -HeadSha $sha }) }
-        Add-HarnessCase $cases 'a valid request is accepted' $false (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle $good $false))
-        Add-HarnessCase $cases 'base=dev' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'a valid request is accepted' $false (-not (& $accepted 'feat/example' 'dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'base is the retired feature line' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle $good $false))
         Add-HarnessCase $cases 'base=prod' $true (-not (& $accepted 'feat/example' 'prod' $goodTitle $good $false))
         Add-HarnessCase $cases 'base is another feature line' $true (-not (& $accepted 'feat/example' 'feature/v2' $goodTitle $good $false))
-        Add-HarnessCase $cases 'base differs from feature/v1 only by case' $true (-not (& $accepted 'feat/example' 'Feature/V1' $goodTitle $good $false))
-        Add-HarnessCase $cases 'base is feature/v1 with a zero-width space behind it' $true (-not (& $accepted 'feat/example' "feature/v1$([char]0x200B)" $goodTitle $good $false))
-        Add-HarnessCase $cases 'head is not feat/' $true (-not (& $accepted 'fix/example' 'feature/v1' $goodTitle $good $false))
-        Add-HarnessCase $cases 'head with uppercase letters' $true (-not (& $accepted 'feat/Example' 'feature/v1' $goodTitle $good $false))
-        Add-HarnessCase $cases 'head contains a card number' $true (-not (& $accepted ('feat/r' + 'h-03-x') 'feature/v1' $goodTitle $good $false))
-        Add-HarnessCase $cases 'draft' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle $good $true))
-        Add-HarnessCase $cases 'body lacks a template section' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO\s*$', '') $false))
-        Add-HarnessCase $cases 'last body line is not the sign-off' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle "$good`nmore" $false))
-        Add-HarnessCase $cases 'sign-off of somebody else' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace 'DLsnows <noreply@synchain.ca>', 'Someone <s@example.com>') $false))
-        Add-HarnessCase $cases 'body has an AI attribution trailer' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO', "## DCO`nCo-Authored-By: a <a@b.c>") $false))
-        Add-HarnessCase $cases 'body has a generated-with line' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO', ("## DCO`nGenerated with [Cla" + 'ude Code](x)')) $false))
-        Add-HarnessCase $cases 'body has a local path' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO', ('## DCO' + "`n" + 'C:' + '\Users\someone')) $false))
-        Add-HarnessCase $cases 'body has a personal needle' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO', "## DCO`n$(Get-HarnessFakeNeedle)") $false))
-        Add-HarnessCase $cases 'body has a card number' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ($good -replace '(?m)^## DCO', ('## DCO' + "`nsee R" + 'H-04')) $false))
-        Add-HarnessCase $cases 'title format' $true (-not (& $accepted 'feat/example' 'feature/v1' 'add the example' $good $false))
-        Add-HarnessCase $cases 'title unknown type' $true (-not (& $accepted 'feat/example' 'feature/v1' 'wip(example): add it' $good $false))
-        Add-HarnessCase $cases 'title contains a card number' $true (-not (& $accepted 'feat/example' 'feature/v1' ('ci(example): finish R' + 'H-03') $good $false))
-        Add-HarnessCase $cases 'body written with its own marker' $true (-not (& $accepted 'feat/example' 'feature/v1' $goodTitle ("<!-- harness-agent v1 role=impl kind=note round=0 head=aaaaaaa -->`n" + $good) $false))
+        Add-HarnessCase $cases 'base differs from dev only by case' $true (-not (& $accepted 'feat/example' 'Dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'base is dev with a zero-width space behind it' $true (-not (& $accepted 'feat/example' "dev$([char]0x200B)" $goodTitle $good $false))
+        Add-HarnessCase $cases 'head is not feat/' $true (-not (& $accepted 'fix/example' 'dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'head with uppercase letters' $true (-not (& $accepted 'feat/Example' 'dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'head contains a card number' $true (-not (& $accepted ('feat/r' + 'h-03-x') 'dev' $goodTitle $good $false))
+        Add-HarnessCase $cases 'draft' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle $good $true))
+        Add-HarnessCase $cases 'body lacks a template section' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO\s*$', '') $false))
+        Add-HarnessCase $cases 'last body line is not the sign-off' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle "$good`nmore" $false))
+        Add-HarnessCase $cases 'sign-off of somebody else' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace 'DLsnows <noreply@synchain.ca>', 'Someone <s@example.com>') $false))
+        Add-HarnessCase $cases 'body has an AI attribution trailer' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO', "## DCO`nCo-Authored-By: a <a@b.c>") $false))
+        Add-HarnessCase $cases 'body has a generated-with line' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO', ("## DCO`nGenerated with [Cla" + 'ude Code](x)')) $false))
+        Add-HarnessCase $cases 'body has a local path' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO', ('## DCO' + "`n" + 'C:' + '\Users\someone')) $false))
+        Add-HarnessCase $cases 'body has a personal needle' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO', "## DCO`n$(Get-HarnessFakeNeedle)") $false))
+        Add-HarnessCase $cases 'body has a card number' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ($good -replace '(?m)^## DCO', ('## DCO' + "`nsee R" + 'H-04')) $false))
+        Add-HarnessCase $cases 'title format' $true (-not (& $accepted 'feat/example' 'dev' 'add the example' $good $false))
+        Add-HarnessCase $cases 'title unknown type' $true (-not (& $accepted 'feat/example' 'dev' 'wip(example): add it' $good $false))
+        Add-HarnessCase $cases 'title contains a card number' $true (-not (& $accepted 'feat/example' 'dev' ('ci(example): finish R' + 'H-03') $good $false))
+        Add-HarnessCase $cases 'body written with its own marker' $true (-not (& $accepted 'feat/example' 'dev' $goodTitle ("<!-- harness-agent v1 role=impl kind=note round=0 head=aaaaaaa -->`n" + $good) $false))
         Add-HarnessCase $cases 'privacy tool missing is an error, not a pass' $true (Test-Throws {
                 Set-HarnessFake (New-HarnessFake -Routes ([ordered]@{ 'check-privacy\.mjs --text' = { @{ Code = 1; Out = ''; Err = 'Cannot find module' } } }))
-                try { Test-OpenRequest -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha } finally { Set-HarnessFake (New-HarnessFake -Routes $routes) }
+                try { Test-OpenRequest -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha } finally { Set-HarnessFake (New-HarnessFake -Routes $routes) }
             })
 
-        $msg = Invoke-Open -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0
+        $msg = Invoke-Open -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0
         $p = $posted[-1]
         Add-HarnessCase $cases 'the PR sent: base, head, not draft, marker on the first line, sign-off on the last' $false (-not (
-                $msg -match '#9' -and $p.base -eq 'feature/v1' -and $p.head -eq 'feat/example' -and $p.draft -eq $false -and $p.maintainer_can_modify -eq $false -and
+                $msg -match '#9' -and $p.base -eq 'dev' -and $p.head -eq 'feat/example' -and $p.draft -eq $false -and $p.maintainer_can_modify -eq $false -and
                 $p.body -match '^<!-- harness-agent v1 role=impl kind=pr-body round=0 head=aaaaaaa -->' -and $p.body.TrimEnd().EndsWith($sign)))
         $open = @([pscustomobject]@{ number = 7; html_url = 'u' })
         $n = $posted.Count
-        $again = Invoke-Open -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0
+        $again = Invoke-Open -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0
         Add-HarnessCase $cases 'an open PR for the same head is not opened again' $false (-not ($again -match '#7' -and $posted.Count -eq $n))
-        $noBranch = Get-ThrownMessage { Invoke-Open -Branch 'feat/missing' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }
+        $noBranch = Get-ThrownMessage { Invoke-Open -Branch 'feat/missing' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }
         Add-HarnessCase $cases 'the remote has no such branch: refused for that reason, nothing sent' $true ([bool]$noBranch -and $noBranch -match 'has no branch feat/missing' -and $posted.Count -eq $n)
         $open = @()
-        Add-HarnessCase $cases 'a rejected request sends nothing' $true ((Test-Throws { Invoke-Open -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }) -and $posted.Count -eq $n)
+        Add-HarnessCase $cases 'a rejected request sends nothing' $true ((Test-Throws { Invoke-Open -Branch 'feat/example' -Base 'prod' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }) -and $posted.Count -eq $n)
 
         # -Update: same checks; the marker's head is the PR's head right now; the title stays when none is given
         $up = Invoke-Update -Number 12 -NewTitle '' -Body $good -AgentRole impl -AgentRound 2
@@ -196,9 +196,9 @@ function Invoke-SelfTest {
         Add-HarnessCase $cases '-Update: a new title is sent with the body' $false (-not ((& $upd $good 'ci(example): another title') -and (Get-HarnessProp $patched[-1] 'title') -eq 'ci(example): another title'))
         $existing.state = 'closed'
         Add-HarnessCase $cases '-Update: closed PR' $true (-not (& $upd $good))
-        $existing.state = 'open'; $existing.base.ref = 'dev'
-        Add-HarnessCase $cases '-Update: PR into dev' $true (-not (& $upd $good))
-        $existing.base.ref = 'feature/v1'
+        $existing.state = 'open'; $existing.base.ref = 'prod'
+        Add-HarnessCase $cases '-Update: PR into prod' $true (-not (& $upd $good))
+        $existing.base.ref = 'dev'
         $existing.draft = $true; $n = $patched.Count
         $draftReason = Get-ThrownMessage { Invoke-Update -Number 12 -NewTitle '' -Body $good -AgentRole impl -AgentRound 2 }
         Add-HarnessCase $cases '-Update: a draft PR is refused as a draft, nothing sent' $true ([bool]$draftReason -and $draftReason -match 'No draft' -and $patched.Count -eq $n)
@@ -257,14 +257,14 @@ function Invoke-SelfTest {
         # a checkout without the template (or with one that has no sections) cannot say what the body needs: refused, nothing sent
         $n = $posted.Count; $m = $patched.Count
         Remove-Item -LiteralPath $templateFile
-        $noTemplate = Get-ThrownMessage { Test-OpenRequest -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha }
+        $noTemplate = Get-ThrownMessage { Test-OpenRequest -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha }
         Add-HarnessCase $cases 'no template in the checkout: refused for that reason' $true ([bool]$noTemplate -and $noTemplate -match 'pull_request_template\.md is missing')
-        $noTemplateOpen = Get-ThrownMessage { Invoke-Open -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }
+        $noTemplateOpen = Get-ThrownMessage { Invoke-Open -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 }
         Add-HarnessCase $cases 'no template in the checkout: nothing is opened' $true ([bool]$noTemplateOpen -and $posted.Count -eq $n)
         $noTemplateUpdate = Get-ThrownMessage { Invoke-Update -Number 12 -NewTitle '' -Body $good -AgentRole impl -AgentRound 2 }
         Add-HarnessCase $cases 'no template in the checkout: -Update is refused for that reason, nothing sent' $true ([bool]$noTemplateUpdate -and $noTemplateUpdate -match 'pull_request_template\.md is missing' -and $patched.Count -eq $m)
         [IO.File]::WriteAllText($templateFile, "<!-- no headings -->`nsome text`n", [Text.UTF8Encoding]::new($false))
-        $noHeadings = Get-ThrownMessage { Test-OpenRequest -Branch 'feat/example' -Base 'feature/v1' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha }
+        $noHeadings = Get-ThrownMessage { Test-OpenRequest -Branch 'feat/example' -Base 'dev' -PrTitle $goodTitle -Body $good -IsDraft $false -AgentRole impl -AgentRound 0 -HeadSha $sha }
         Add-HarnessCase $cases 'a template without sections: refused for that reason' $true ([bool]$noHeadings -and $noHeadings -match 'no level-2 headings')
         # the template of this very checkout: the sections the body must have are read from it
         $script:TemplateOverride = $null

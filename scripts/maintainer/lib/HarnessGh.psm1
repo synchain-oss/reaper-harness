@@ -32,7 +32,7 @@ $script:InfraModule = $null
 $script:InfraAnswers = @{}
 # the memo of real answers is case-sensitive: two texts that differ only by letter case are two questions
 $script:RealAnswers = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-# checks that must be success on the head of a PR into feature/v1
+# checks that must be success on the head of a PR into dev
 $script:RequiredChecks = @('harness-gate', 'branch-gate')
 $script:BotCheck = 'claude-pr-review'
 $script:PrAgentCheck = 'pr-agent-claude / pr-agent'
@@ -59,7 +59,7 @@ function Get-HarnessRequiredChecks { @($script:RequiredChecks) }
 
 <#
   Two texts are the same only when every character is. -ceq, -cne, -cin and -ccontains follow the rules of the culture, and those ignore
-  zero-width and control characters: "feature/v1" with a zero-width space behind it reads as equal to "feature/v1".
+  zero-width and control characters: "dev" with a zero-width space behind it reads as equal to "dev".
 #>
 function Test-HarnessSameText {
     param([AllowNull()][AllowEmptyString()][string]$Left, [AllowNull()][AllowEmptyString()][string]$Right)
@@ -173,6 +173,8 @@ function Get-HarnessProp {
 <# Write: the request body goes through a temporary JSON file and --input, never through the command line. #>
 function Invoke-HarnessApiWrite {
     param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body)
+    # merging a PR, merging a branch and moving a ref are the maintainer's own acts: no wrapper sends one, whatever it was asked
+    if ($Path -match '/(?:pulls/[^/]+/merge|merges|git/refs)(?:$|[/?])') { throw "Refused: $Method $Path merges or moves a branch, which only the maintainer does" }
     $file = [IO.Path]::GetTempFileName()
     try {
         [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $Body -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
@@ -184,8 +186,12 @@ function Invoke-HarnessApiWrite {
     }
 }
 
+# the only two mutations: any other (mergePullRequest, updateRef, ...) could merge around the rule of Invoke-HarnessApiWrite
+$script:ThreadMutation = '^\s*mutation\([^{}]*\)\s*\{\s*(?:addPullRequestReviewThreadReply|resolveReviewThread)\(input: \{[^{}]*\}\)\s*\{[^()]*\}\s*\}\s*$'
+
 function Invoke-HarnessGraphQL {
     param([Parameter(Mandatory)][string]$Query, [hashtable]$Variables = @{})
+    if ($Query -match '\bmutation\b' -and $Query -cnotmatch $script:ThreadMutation) { throw 'Refused: the only GraphQL mutations sent from here answer or resolve one review thread' }
     $data = Invoke-HarnessApiWrite -Method POST -Path 'graphql' -Body @{ query = $Query; variables = $Variables }
     if ($data.PSObject.Properties.Name -contains 'errors' -and $data.errors) {
         throw "GraphQL error: $(@($data.errors | ForEach-Object { $_.message }) -join '; ')"
@@ -258,7 +264,7 @@ function Get-HarnessSameAuthors {
 }
 
 <#
-  The body file of a comment or a PR, or the summary of a squash: strict UTF-8, invalid bytes are an error instead of replacement characters that would then
+  The body file of a comment or a PR: strict UTF-8, invalid bytes are an error instead of replacement characters that would then
   be posted; a relative path means the current PowerShell location, not the process directory .NET would use. A byte order mark
   is not part of the text, a body of only blanks is refused.
 #>
@@ -309,7 +315,7 @@ function Get-HarnessNeedleArgs {
     $needleArgs
 }
 
-<# A commit or squash message under the same-repository rules of check-commits.mjs: .errors, and .text, the message the rules read (without invisible characters). #>
+<# A commit or merge message under the same-repository rules of check-commits.mjs: .errors, and .text, the message the rules read (without invisible characters). #>
 function Get-HarnessMessageCheck {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Message, [switch]$Merge, [switch]$ExactlyOne)
     $flags = @(Get-HarnessNeedleArgs)
@@ -438,7 +444,7 @@ function Clear-HarnessPermCache { $script:PermCache = @{} }
 <#
   The list and the matching rule live in scripts/lib/infra-paths.mjs only (called through maint.mjs infra). The review bot
   runs the PR's own review-bot.mjs, so a PR that weakens the review could judge itself clean; touching these paths
-  therefore never self-merges. The merge command runs from a clone sitting on origin/feature/v1, so it reads the list
+  therefore needs a recorded approval. The merge check runs from a clone sitting on origin/dev, so it reads the list
   from the target line, not from the PR. Set-HarnessInfraModule swaps the list module (self-test only).
 #>
 function Set-HarnessInfraModule { param([string]$Path) $script:InfraModule = $Path; $script:InfraAnswers = @{} }
@@ -752,7 +758,7 @@ function Get-HarnessCheckRuns {
 <#
   Local named mutexes held by the kernel: a killed holder releases them and the next waiter takes over (AbandonedMutex).
   There is no owner file and no "steal after a timeout": a lock that cannot be had is an error, never an unlocked run.
-    merge  one merge at a time on this machine (-Merge and -After hold it for their whole run)
+    merge  one clean-up after a merge at a time on this machine (pr-merge.ps1 -After holds it for its whole run)
     git    anything that changes the shared .git (fetch, worktree, branch), around single git operations only
   Order is merge, then git; nothing inside a git lock takes another lock. Local\ is shared by one login session only; run
   the maintainer scripts from the same desktop session.
