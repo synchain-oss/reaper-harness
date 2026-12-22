@@ -123,7 +123,7 @@ jobs:
             - 先看 `pr.json` 的 baseRefName：
               - `dev` 或 `prod`：**里程碑模式**。这是整条主支线的汇总，逐行已在子 PR 审过；只核安全（下面重点 1–4）、
                 配置与结果格式的兼容（重点 6）与发布就绪（版本号、CHANGELOG、许可、CI 门禁），不逐行挑风格。
-              - 其他 base（如 `feature/v1`）：常规模式，按下面的重点逐条审。
+              - 其他 base（即 `feature/<name>`）：常规模式，按下面的重点逐条审。
             - `previousHead` 为 null（第 1 轮，或之前的总结都不可用）：审整个 `pr.diff`。
             - 第 2 轮起：先读 `disposition.md`（没有就读 `previous-review.md`），弄清上一轮每条意见的处置（采纳 / 不改 / 挂账）；
               然后**只审 `incremental.diff` 里的新改动**，`pr.diff` 只作上下文。已处置的意见不再重复提，除非新改动让它重新成立，

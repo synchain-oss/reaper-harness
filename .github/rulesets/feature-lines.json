@@ -13,9 +13,6 @@
   "bypass_actors": [],
   "rules": [
     {
-      "type": "deletion"
-    },
-    {
       "type": "non_fast_forward"
     },
     {

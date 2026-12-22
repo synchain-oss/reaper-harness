@@ -32,10 +32,11 @@ $script:InfraModule = $null
 $script:InfraAnswers = @{}
 # the memo of real answers is case-sensitive: two texts that differ only by letter case are two questions
 $script:RealAnswers = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-# checks that must be success on the head of a PR into feature/v1
+# checks that must be success on the head of a PR into a feature line
 $script:RequiredChecks = @('harness-gate', 'branch-gate')
 $script:BotCheck = 'claude-pr-review'
-$script:PrAgentCheck = 'pr-agent-claude / pr-agent'
+# the first runs on every base, the second on dev only; neither is required, but one that is there must have finished
+$script:PrAgentChecks = @('pr-agent-claude / pr-agent', 'pr-agent / pr-agent')
 $script:ReviewWorkflow = '.github/workflows/claude-review.yml'
 
 # ConvertFrom-Json -DateKind (timestamps kept as strings) exists from PowerShell 7.5 on; older versions fail halfway
@@ -52,7 +53,7 @@ function Get-HarnessRepoRoot { $script:RepoRoot }
 function Set-HarnessRepoRoot { param([string]$Path) $script:RepoRoot = if ($Path) { [IO.Path]::GetFullPath($Path) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..')) } }
 function Get-HarnessReviewWorkflow { $script:ReviewWorkflow }
 function Get-HarnessBotCheck { $script:BotCheck }
-function Get-HarnessPrAgentCheck { $script:PrAgentCheck }
+function Get-HarnessPrAgentChecks { $script:PrAgentChecks }
 function Get-HarnessRequiredChecks { @($script:RequiredChecks) }
 
 # ---- exact comparison -----------------------------------------------------------------------
@@ -64,6 +65,12 @@ function Get-HarnessRequiredChecks { @($script:RequiredChecks) }
 function Test-HarnessSameText {
     param([AllowNull()][AllowEmptyString()][string]$Left, [AllowNull()][AllowEmptyString()][string]$Right)
     [string]::Equals($Left, $Right, [StringComparison]::Ordinal)
+}
+
+<# A feature line: feature/<name>, the naming rule of checkBranch in check-commits.mjs. Several exist side by side; dev, prod and feat/ are never one. #>
+function Test-HarnessFeatureLine {
+    param([AllowNull()][AllowEmptyString()][string]$Name)
+    $Name -cmatch '^feature/[a-z0-9][a-z0-9.-]*\z'
 }
 
 function Test-HarnessTextIn {
@@ -170,9 +177,26 @@ function Get-HarnessProp {
     return $null
 }
 
+# every write a wrapper sends: a comment, a reply in a review thread, a new PR, its title and body, the merge request of pr-merge.ps1
+# (which only sends it for a PR into a feature line) and GraphQL (what these may carry is narrowed in the function).
+# It is a list of what is sent, not of what is refused: contents, update-branch, merges, git/refs and whatever GitHub adds can all move a branch
+$script:SentWrites = '^(?:POST (?:graphql|repos/[^/?]+/[^/?]+/(?:pulls|issues/\d+/comments|pulls/\d+/comments/\d+/replies))|PATCH repos/[^/?]+/[^/?]+/pulls/\d+|PUT repos/[^/?]+/[^/?]+/pulls/\d+/merge)\z'
+
+# the only two mutations: any other (mergePullRequest, updateRef, ...) would go around the criteria of pr-merge.ps1
+$script:ThreadMutation = '^\s*mutation\([^{}]*\)\s*\{\s*(?:addPullRequestReviewThreadReply|resolveReviewThread)\(input: \{[^{}]*\}\)\s*\{[^()]*\}\s*\}\s*$'
+
 <# Write: the request body goes through a temporary JSON file and --input, never through the command line. #>
 function Invoke-HarnessApiWrite {
     param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body)
+    if ("$Method $Path" -cnotmatch $script:SentWrites) { throw "Refused: $Method $Path is not one of the writes sent from here" }
+    # a new PR and a merge request go into a feature line only; for the merge the base is read from GitHub here, right before the request
+    if ($Path -cmatch '/pulls\z' -and -not (Test-HarnessFeatureLine ([string]$Body['base']))) { throw "Refused: a PR is only opened into feature/<name>, not into '$($Body['base'])'" }
+    if ($Path -cmatch '/pulls/\d+/merge\z') {
+        $mergeBase = [string](Get-HarnessApi ($Path -creplace '/merge\z', '')).base.ref
+        if (-not (Test-HarnessFeatureLine $mergeBase)) { throw "Refused: a merge request only goes into feature/<name>, this PR is based on '$mergeBase'" }
+    }
+    if ($Method -ceq 'PATCH' -and @($Body.get_Keys() | Where-Object { -not (Test-HarnessTextIn $_ @('title', 'body')) }).Count) { throw 'Refused: of a PR only the title and the body are changed from here' }
+    if ($Path -ceq 'graphql' -and [string]$Body['query'] -match '\bmutation\b' -and [string]$Body['query'] -cnotmatch $script:ThreadMutation) { throw 'Refused: the only GraphQL mutations sent from here answer or resolve one review thread' }
     $file = [IO.Path]::GetTempFileName()
     try {
         [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $Body -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))
@@ -438,7 +462,7 @@ function Clear-HarnessPermCache { $script:PermCache = @{} }
 <#
   The list and the matching rule live in scripts/lib/infra-paths.mjs only (called through maint.mjs infra). The review bot
   runs the PR's own review-bot.mjs, so a PR that weakens the review could judge itself clean; touching these paths
-  therefore never self-merges. The merge command runs from a clone sitting on origin/feature/v1, so it reads the list
+  therefore never self-merges. The merge command runs from a clone sitting on the PR's own feature line, so it reads the list
   from the target line, not from the PR. Set-HarnessInfraModule swaps the list module (self-test only).
 #>
 function Set-HarnessInfraModule { param([string]$Path) $script:InfraModule = $Path; $script:InfraAnswers = @{} }

@@ -17,7 +17,7 @@ git clone https://github.com/synchain-oss/reaper-harness.git D:\tools\reaper-har
 git -C D:\tools\reaper-harness checkout --detach <40-hex commit>
 ```
 
-- Pin a full 40-character commit of `feature/v1` or `dev`. Record it in your repository (a one-line file next to
+- Pin a full 40-character commit of `dev`. Record it in your repository (a one-line file next to
   your configuration is enough) and have your test script compare it with `git -C <clone> rev-parse HEAD` before
   each run, so every result is tied to the harness version that produced it. Once releases are tagged, pinning the
   commit of a tag works the same way.
