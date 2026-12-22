@@ -181,11 +181,11 @@ each label. Do not create labels outside the vocabulary.
   change is approved. `type/security` is only for vulnerabilities and hardening; report vulnerabilities privately first
   (see [SECURITY.md](SECURITY.md)).
 - AI agents only propose `prio/P0`, `flag/release-blocker` and `type/security`; the maintainer sets them. One already set
-  on the linked issue may be copied. When proposing P0, leave out `prio/` and add `status/needs-decision`; when proposing
-  `type/security`, use the closest other `type/`; a proposed `flag/release-blocker` changes neither. Write every proposal in
-  the text.
+  on the linked issue may be copied. A proposal for any of the three adds `status/needs-decision` and is written in the
+  text. When proposing P0, leave out `prio/` (the only exception to "exactly one"); when proposing `type/security`, use the
+  closest other `type/`.
 - The maintainer scripts cannot open issues or set labels yet. Until they can, AI agents name the labels in their hand-off
   and the maintainer sets them.
 - The comment that goes with `status/in-progress` names the branch or pull request, never a machine or host name.
 - A release waits while an open issue has `flag/release-blocker` or `prio/P0`. Open `status/needs-decision` issues are read
-  first too: one may propose P0.
+  first too: one may propose P0 or a release blocker.
