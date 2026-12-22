@@ -142,11 +142,14 @@ A pull request into a `feature/<name>` is merged (squash), by an AI agent too, w
 - every comment, review, review thread and bot finding has been answered.
 
 The rulesets of `feature/**`, `dev` and `prod` enforce `branch-gate` and `harness-gate` on GitHub (recorded in
-`.github/required-checks.json` and `.github/rulesets/`); the maintainer checks the other criteria on every merge.
+`.github/required-checks.json` and `.github/rulesets/`); whoever merges checks the other criteria on every merge
+(`scripts/maintainer/pr-merge.ps1 -Check`).
 
 Pull requests that change the review and merge machinery itself (the paths in `scripts/lib/infra-paths.mjs`) are
 merged by the maintainer only. Only the maintainer merges `feature/<name>` into `dev` and `dev` into `prod`, creates
-tags and changes repository settings. A finished feature line may be deleted.
+tags and changes repository settings. A finished feature line may be deleted. To bring a
+line up to date, `dev` is merged into a `feat/<slug>` taken from that line; the maintainer merges that pull request with a
+merge commit instead of a squash.
 
 ## 7. Not done yet
 

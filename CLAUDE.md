@@ -38,8 +38,9 @@
 - 长期分支：`dev`（默认）与 `prod`；tag 只打在 `prod` 上。
 - 每个功能从最新的 `dev` 新开一条**主支线** `feature/<name>`。几个功能可以同时各有一条，不设长期共用的 `feature/v1`。
 - 具体工作在**子支线** `feat/<slug>` 上做：从所属的 `feature/<name>` 拉出，做完提 PR 合回同一条 `feature/<name>`。分支名不带任何编号；一个 PR 尽量不超过 800 行新写代码。
-- 子支线的 PR：认真处理所有评论，满足 §2 的合并判据后可以合入主支线，agent 也可以合（基础设施例外，见下）。
-- `feature/<name>` → `dev`、`dev` → `prod` 只由维护者合并；打 tag、改仓库设置只由维护者做。agent **永不**推送或合并进 `dev`、`prod`。
+- 子支线的 PR：认真处理所有评论，满足 §2 的合并判据后可以合入主支线（squash），agent 也可以合，用 `pr-merge.ps1 -Merge`（基础设施例外，见下）。
+- 主支线跟上 `dev`：从主支线拉一条 `feat/<slug>`，`git merge --signoff origin/dev`，提 PR 合回主支线；这种 PR 由维护者用 merge commit 合，不 squash。
+- `feature/<name>` → `dev`、`dev` → `prod` 只由维护者合并；打 tag、改仓库设置只由维护者做。agent **永不**推送或合并进 `dev`、`prod`。本仓不收 `feat/*` 直接到 `dev` 的 PR。
 - commit 与 PR 标题：`type(scope): 中文描述`，type 取 feat / fix / docs / test / refactor / perf / ci / build / chore / style / revert / harden / release / merge。
 - 已推送的分支不 rebase、不 force-push；不用 `--no-verify`，不跳过 hooks。坏 commit 的补救是新分支 cherry-pick 改正、关旧 PR 开新 PR。
 - GitHub 写操作（推送、开 PR、评论、合并、dispatch）只经 `scripts/maintainer/` 的包装脚本，不切换本机的 gh 登录账号。
@@ -80,7 +81,7 @@
   git config harness.actionlint <钉版 actionlint，版本等于 .actionlint-version>
   ```
 
-  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。
+  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支（新建主支线 `feature/<name>` 也算）要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
 - CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的 Windows 自测 job 接进 `harness-gate` 的 needs。
 
