@@ -180,5 +180,8 @@ each label. Do not create labels outside the vocabulary.
 - `area/safety` marks work that touches a safety invariant (see [docs/SAFETY.md](docs/SAFETY.md)); it does not mean the
   change is approved. `type/security` is only for vulnerabilities and hardening; report vulnerabilities privately first
   (see [SECURITY.md](SECURITY.md)).
-- AI agents only propose `prio/P0`, `flag/release-blocker` and `type/security`; the maintainer sets them.
+- AI agents only propose `prio/P0`, `flag/release-blocker` and `type/security`; the maintainer sets them. One already set
+  on the linked issue may be copied. When proposing P0, leave out `prio/` and add `status/needs-decision`; when proposing
+  `type/security`, use the closest other `type/`; say so in the text either way.
+- The comment that goes with `status/in-progress` names the branch or pull request, never a machine or host name.
 - A release waits while an open issue has `flag/release-blocker` or `prio/P0`.

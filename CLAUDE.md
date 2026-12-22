@@ -104,5 +104,7 @@
 - agent 开 issue 时必须打恰好一个 `type/` 和一个 `prio/`，不打 `status/needs-triage`（它只用于还没分拣的外来 issue）。评审里留到以后做的意见另加 `source/review`。
 - PR 同样恰好一个 `type/` 加一个 `prio/`，有关联 issue 时沿用它的。
 - 触及 §4 安全不变量的 issue 与 PR 加 `area/safety`。它只说明涉及的模块，不代表已获批准；`type/security` 只用于漏洞与安全加固，漏洞先走私有漏洞报告（见 [SECURITY.md](SECURITY.md)）。
-- `prio/P0`、`flag/release-blocker`、`type/security` 影响大，agent 只向维护者建议，不自己打。
+- `prio/P0`、`flag/release-blocker`、`type/security` 影响大，agent 只向维护者建议，不自己打；维护者已在关联 issue 上打过的可以沿用。建议 P0 时先不打 `prio/`，加 `status/needs-decision`；建议 `type/security` 时先打最接近的其他 `type/`；两种都在正文写明建议。
+- 包装脚本目前不能开 issue、也不能打标签：在脚本支持之前，agent 把该打的标签写在交接里，由维护者打。
+- 打 `status/in-progress` 时留的评论写明对应的分支或 PR，不写主机名或设备名（§0.2 优先于标签说明里的「哪台电脑」）。
 - 发版前先查未关闭的 `flag/release-blocker` 与 `prio/P0`，任一有结果就暂停。
