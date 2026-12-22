@@ -1282,7 +1282,7 @@
 < } catch { $problems.Add("the message could not be checked: $($_.Exception.Message)") }
 > } catch { throw }
 @@ lib/maint.mjs | control characters reach the message rules
-% run=pr-merge
+% run=shared
 < const text = plainText(fs.readFileSync(file), "the commit message");
 > const text = fs.readFileSync(file, "utf8");
 # ===================================================== -After compares before it deletes
@@ -2458,7 +2458,7 @@
 > const read = readMessage(c.message);
 >         if (read.refused) return { errors: [], warns: [] };
 @@ lib/maint.mjs | message command hands back the text as it came
-% run=maint,pr-merge
+% run=maint,shared
 < personal: personalNeedles(rest) }), text });
 > personal: personalNeedles(rest) }), text: fs.readFileSync(file, "utf8") });
 @@ lib/maint.mjs | text command reads around an invisible character
