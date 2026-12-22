@@ -2,15 +2,16 @@
 # SPDX-License-Identifier: MIT
 #
 # Open a new feature line: create feature/<name> on GitHub at the newest dev, without a commit of its own. Without -Apply it only
-# says what it would do. The basis is the maintainer's standing rule that every feature gets a line of its own, several side by side
-# (CLAUDE.md, section 1): it covers creating a line and nothing else, so an existing name is refused, and commits come in through
-# feat/<slug> and a pull request. A name somebody creates between that question and the push is only noticed after it: an error. Before anything is sent:
+# says what it would do. Run it with -Apply only after the maintainer has explicitly authorized this very line (CLAUDE.md, section
+# 3, on long-lived branches); the script cannot check that. It creates a line and nothing else: an existing name is refused, and
+# commits come in through feat/<slug> and a pull request. A name somebody creates between that question and the push is only noticed
+# after it: an error. Before anything is sent:
 #   - the name is feature/<name> and passes the public-text gate (dev, prod and feat/ are never a line);
 #   - the gh credential resolves to the maintainer and every URL of origin names that maintainer and this repository;
 #   - dev is fetched and GitHub has no branch of that name.
 # The pre-push hook refuses long-lived branches unless HARNESS_ALLOW_LONGLIVED_PUSH is 1. This script sets it for its one push and
-# puts the old value back, so nobody sets it by hand for a new line; every other check of the hook stays on. Afterwards the branch is
-# read back from GitHub.
+# puts the old value back; every other check of the hook stays on. Afterwards the branch is read back
+# from GitHub.
 #   pwsh scripts/maintainer/new-line.ps1 -Line feature/<name> [-Apply]
 #   pwsh scripts/maintainer/new-line.ps1 -SelfTest
 
@@ -39,7 +40,7 @@ function New-FeatureLine {
     if ($sha -cnotmatch '^[0-9a-f]{40}\z') { throw "origin/dev does not resolve to a commit: '$sha'" }
     $there = Get-RemoteTip $Line
     if ($there) { throw "$Line exists on GitHub already (at $there); nothing is changed" }
-    if (-not $Apply) { return "Dry run: would create $Line at origin/dev $sha. Run it again with -Apply to create it" }
+    if (-not $Apply) { return "Dry run: would create $Line at origin/dev $sha. Use -Apply only once the maintainer has authorized this line" }
     $before = $env:HARNESS_ALLOW_LONGLIVED_PUSH
     try {
         $env:HARNESS_ALLOW_LONGLIVED_PUSH = '1'
