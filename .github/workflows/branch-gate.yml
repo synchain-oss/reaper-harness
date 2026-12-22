@@ -3,9 +3,10 @@
 # Branch and PR hygiene (required check: branch-gate). The criteria all live in scripts/check-commits.mjs; this file
 # only takes data from the event and hands it to the script through env: PR titles, bodies and branch names are
 # untrusted text and are never interpolated into run.
-#   - branch names per base: feature/* takes this repository's feat/<slug>, dev takes feature/* and dependabot/*,
-#     prod takes dev only; no private numbers or personal needles in the name (a fork may only target dev and must
-#     not use a long-lived branch name)
+#   - branch names per base: dev takes this repository's feat/<slug> and dependabot/*, prod takes dev only; the
+#     retired feature lines are neither a base nor a source (the trigger keeps feature/** so that such a PR turns red
+#     instead of running no check); no private numbers or personal needles in the name (a fork may only target dev
+#     and must not use a long-lived branch name)
 #   - commits: DCO, Signed-off-by as the only trailer, AI attribution, subject format, author and committer email;
 #     the commit list is checked against the commit count the PR reports. dependabot's commits skip the subject,
 #     sign-off and identity rules only when dependabot opened the PR (the PR author's login goes in through env)

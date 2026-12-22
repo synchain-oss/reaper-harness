@@ -177,9 +177,9 @@ export function checkPrText({ title, body, fork = false, authors = [], personal 
 
 const LONG_LIVED = /^(?:dev|prod|staging|main|master|feature\/.*)$/;
 /**
- * Source branch rules per base: feature/** takes only this repository's feat/<slug>; dev takes feature/*
- * and dependabot/*; prod takes only dev. Fork PRs go to dev only, under any name that is not a
- * long-lived branch name. No base (the pre-push hook) means the feat/<slug> rule.
+ * Source branch rules per base: dev takes this repository's feat/<slug> and dependabot/*; prod takes only
+ * dev; feature lines are retired, neither a base nor a source. Fork PRs go to dev only, under any name that
+ * is not a long-lived branch name. No base (the pre-push hook) means the feat/<slug> rule.
  */
 export function checkBranch({ head, base, fork = false, personal = [] }) {
     const errors = [];
@@ -188,15 +188,15 @@ export function checkBranch({ head, base, fork = false, personal = [] }) {
         if (LONG_LIVED.test(head)) errors.push("a fork branch must not use a long-lived branch name");
     } else {
         const want =
-            !base || base.startsWith("feature/")
+            !base
                 ? /^feat\/[a-z0-9][a-z0-9-]*$/
                 : base === "dev"
-                  ? /^(?:feature\/[a-z0-9][a-z0-9.-]*|dependabot\/\S+)$/
+                  ? /^(?:feat\/[a-z0-9][a-z0-9-]*|dependabot\/\S+)$/
                   : base === "prod"
                     ? /^dev$/
                     : null;
-        if (!want) errors.push("the base can only be feature/*, dev or prod");
-        else if (!want.test(head)) errors.push(`the branch name does not follow the naming rule for base=${base || "feature/*"}`);
+        if (!want) errors.push("the base can only be dev or prod");
+        else if (!want.test(head)) errors.push(`the branch name does not follow the naming rule for base=${base || "(none)"}`);
     }
     for (const f of scan(head, {}, { personal })) errors.push(`the branch name contains [${f.rule.id}] ${redact(f)}`);
     return errors;
@@ -336,7 +336,7 @@ export function selfTest() {
     c("same: card number in the subject", true, commit(`ci(checks): finish ${j("R", "H-01")}\n\n${SIGNOFF}`));
     c("same: author not on the allow list", true, commit(msg(SIGNOFF), { author: OUTSIDER }));
     c("same: committer not on the allow list", true, commit(msg(SIGNOFF), { committer: OUTSIDER }));
-    const merge = "Merge remote-tracking branch 'origin/feature/v1' into feat/x";
+    const merge = "Merge remote-tracking branch 'origin/dev' into feat/x";
     c("same: git's default merge subject", false, commit(`${merge}\n\n${SIGNOFF}`));
     c("same: merge commit needs no sign-off", false, commit("Merge pull request #3 from synchain-oss/feat/x", { parents: 2 }));
     // dependabot: the exemption needs a pull request dependabot opened (or the push tier); AI attribution stays an error
@@ -368,20 +368,22 @@ export function selfTest() {
     t("commit-msg: exactly one sign-off", true, checkMessage(msg(SIGNOFF, SIGNOFF), { exactlyOne: true }).errors);
 
     const b = (label, bad, args) => t(label, bad, checkBranch({ personal: [FAKE_NEEDLE], ...args }));
-    b("branch: feat/<slug>", false, { head: "feat/check-scripts", base: "feature/v1" });
-    b("branch: not feat/", true, { head: "fix/check-scripts", base: "feature/v1" });
+    b("branch: feat/<slug> to dev", false, { head: "feat/check-scripts", base: "dev" });
+    b("branch: feat/<slug> with no base (the hook)", false, { head: "feat/check-scripts" });
+    b("branch: not feat/", true, { head: "fix/check-scripts", base: "dev" });
+    b("branch: feat/ with a slug outside the rule", true, { head: "feat/Check_Scripts", base: "dev" });
     b("branch: card number", true, { head: j("feat/r", "h-01-checks") });
     b("branch: personal needle", true, { head: `feat/${FAKE_NEEDLE}` });
     b("branch: dev to prod", false, { head: "dev", base: "prod" });
-    b("branch: feature line straight to prod", true, { head: "feature/v1", base: "prod" });
-    b("branch: feature line to dev", false, { head: "feature/v1", base: "dev" });
+    b("branch: feat/ straight to prod", true, { head: "feat/x", base: "prod" });
+    b("branch: the retired feature line to dev", true, { head: "feature/v1", base: "dev" });
     b("branch: dependabot to dev", false, { head: "dependabot/github_actions/x-1.2", base: "dev" });
-    b("branch: feat/ straight to dev", true, { head: "feat/x", base: "dev" });
+    b("branch: feat/ to the retired feature line", true, { head: "feat/x", base: "feature/v1" });
     b("branch: unknown base", true, { head: "feat/x", base: "main" });
     b("branch: fork with a long-lived name", true, { head: "dev", base: "dev", fork: true });
     b("branch: fork with an ordinary name", false, { head: "patch-1", base: "dev", fork: true });
     b("branch: fork to prod", true, { head: "patch-1", base: "prod", fork: true });
-    b("branch: fork to the feature line", true, { head: "patch-1", base: "feature/v1", fork: true });
+    b("branch: fork to the retired feature line", true, { head: "patch-1", base: "feature/v1", fork: true });
     b("branch: fork branch with a personal needle", true, { head: `patch-${FAKE_NEEDLE}`, base: "dev", fork: true });
 
     const body = (...l) => ["## 做了什么", "加入检查脚本。【重要】项已清零。", "", ...l].join("\n");

@@ -3,7 +3,7 @@
 // Criteria of the pre-push hook (the shell is pre-push next to this file). Pushed means public: refs/pull
 // and forks keep it for good and deleting the branch does not take it back, so every push is checked:
 //   1. Remote refs: only refs/heads/feat/<slug> (deletions included), the name free of private numbers and
-//      personal needles. Long-lived branches (dev, prod, feature/*) only with HARNESS_ALLOW_LONGLIVED_PUSH=1,
+//      personal needles. Long-lived branches (dev, prod) only with HARNESS_ALLOW_LONGLIVED_PUSH=1,
 //      tags (v*) only with HARNESS_ALLOW_TAG_PUSH=1; a tag may only point at commits the remote already
 //      has, and an annotated tag's tagger and message are checked too. Pushed branches only fast-forward.
 //   2. To GitHub the URL must carry DLsnows@ and gh's DLsnows credential must resolve to DLsnows.
@@ -27,7 +27,7 @@ import { HOOKS } from "./commit-msg.mjs";
 
 const { ROOT, caseResult, git, j, localSetting, tempRepo } = kit;
 const ZERO = /^0+$/;
-const LONG_LIVED = /^(?:dev|prod|feature\/[a-z0-9][a-z0-9.-]*)$/;
+const LONG_LIVED = /^(?:dev|prod)$/;
 
 /** Each stdin line is "local ref, local sha, remote ref, remote sha"; malformed lines must not be dropped silently. */
 export function parseUpdates(stdin) {
@@ -128,8 +128,10 @@ export function selfTest() {
     const longLived = { HARNESS_ALLOW_LONGLIVED_PUSH: "1" };
     t("ref: feat/<slug>", false, ref("refs/heads/feat/check-scripts"));
     t("ref: dev", true, ref("refs/heads/dev"));
-    t("ref: feature/v1", true, ref("refs/heads/feature/v1"));
-    t("ref: feature/v1 with the long-lived switch", false, ref("refs/heads/feature/v1", longLived));
+    t("ref: prod", true, ref("refs/heads/prod"));
+    t("ref: a name that only starts with dev, with the long-lived switch", true, ref("refs/heads/dev-next", longLived));
+    t("ref: feature/v1 (retired)", true, ref("refs/heads/feature/v1"));
+    t("ref: feature/v1 (retired) even with the long-lived switch", true, ref("refs/heads/feature/v1", longLived));
     t("ref: dev with the long-lived switch", false, ref("refs/heads/dev", longLived));
     t("ref: main even with the long-lived switch", true, ref("refs/heads/main", longLived));
     t("ref: the switch set to something else than 1", true, ref("refs/heads/dev", { HARNESS_ALLOW_LONGLIVED_PUSH: "true" }));
@@ -198,7 +200,8 @@ export function selfTest() {
         commit("docs/b.md", "clean\n", `docs(test): one more${signed}`);
         push("fast-forward push", false, "HEAD:refs/heads/feat/ok");
         push("a long-lived branch", true, "HEAD:refs/heads/dev");
-        push("a long-lived branch with the switch", false, "HEAD:refs/heads/feature/v1", [], { HARNESS_ALLOW_LONGLIVED_PUSH: "1" });
+        push("prod", true, "HEAD:refs/heads/prod");
+        push("a long-lived branch with the switch", false, "HEAD:refs/heads/dev", [], { HARNESS_ALLOW_LONGLIVED_PUSH: "1" });
         push("card number in the branch name", true, j("HEAD:refs/heads/feat/r", "h-01a"));
         push("personal needle in the branch name", true, `HEAD:refs/heads/feat/${FAKE_NEEDLE}`);
         const tip = repo.git(["rev-parse", "HEAD"]).trim();
@@ -244,6 +247,7 @@ export function selfTest() {
         repo.git(["tag", "v0.0.3"]);
         push("a tag on a commit the remote lacks", true, "refs/tags/v0.0.3", [], allow);
         repo.git(["reset", "-q", "--hard", "HEAD~1"]);
+        push("deleting a long-lived branch", true, ":refs/heads/dev");
         push("deleting a feat/ branch", false, ":refs/heads/feat/ok");
     } finally {
         repo.cleanup();
