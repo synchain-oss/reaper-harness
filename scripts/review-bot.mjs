@@ -295,6 +295,9 @@ const MUST_DENY = [
     "WebSearch",
     "Agent",
     "Task",
+    "DesignSync",
+    "EnterWorktree",
+    "ExitWorktree",
     "Read(./.git/**)",
     "Read(//proc/**)",
     "Read(//home/runner/work/_temp/**)",
@@ -354,13 +357,18 @@ export function checkConfig({ prompt, args }) {
     else for (const t of list("allowedTools")) if (!ALLOWED.includes(t)) errors.push(`--allowedTools must not hold: ${t}`);
     const deny = list("disallowedTools");
     for (const t of MUST_DENY) if (!deny.includes(t)) errors.push(`--disallowedTools lacks ${t}`);
+    // argValue reads the first value only, while the action joins the tool lists (under either spelling) and takes the last model
+    for (const names of [["model"], ["tools"], ["allowedTools", "allowed-tools"], ["disallowedTools", "disallowed-tools"]]) {
+        const found = args.match(new RegExp(`--(?:${names.join("|")})(?![\\w-])`, "g")) || [];
+        if (found.length > 1) errors.push(`claude_args must set --${names[0]} exactly once`);
+    }
     // The action defaults to auto mode and the last value wins; auto lets a read outside the workspace pass without an allow rule
     if ((args.match(/--permission-mode/g) || []).length !== 1 || argValue(args, "permission-mode") !== "default") {
         errors.push("claude_args must set --permission-mode default exactly once");
     }
     if (/--(?:allow-)?dangerously-skip-permissions/.test(args)) errors.push("claude_args must not skip the permission checks");
     // The checks above match text, and the action drops comments: a commented-out argument would satisfy them without taking effect
-    if (/(?:^|\s)#/.test(args)) errors.push("claude_args must not hold comments");
+    if (args.includes("#")) errors.push("claude_args must not hold comments");
     if (/Bash\(/.test(args)) errors.push("claude_args must not hold a Bash(...) allow rule");
     return errors;
 }
@@ -814,13 +822,17 @@ export function selfTest() {
     t("--permission-mode twice, the second with =", true, swap("args", mode, `${mode}\n--permission-mode=auto`));
     t("--permission-mode commented out", true, swap("args", mode, `# ${mode}`));
     t("a comment behind an argument", true, swap("args", mode, `${mode} # x`));
+    t("a comment right behind a quote", true, swap("args", '--tools "Read,Glob,Grep"', '--tools "Read,Glob,Grep"#x'));
+    for (const extra of ["--model claude-haiku-5-5", '--tools "Read"', '--allowedTools "Read"', '--allowed-tools "Read"', '--disallowedTools "Bash"', '--disallowed-tools "Bash"']) {
+        t(`a second value: ${extra}`, true, swap("args", mode, `${mode}\n${extra}`));
+    }
     t("permission checks skipped", true, swap("args", mode, `${mode}\n--dangerously-skip-permissions`));
     t("skipping permission checks allowed", true, swap("args", mode, `${mode}\n--allow-dangerously-skip-permissions`));
     t("disallowedTools without Bash", true, swap("args", `"${DENY}"`, `"${DENY.replace("Bash,", "")}"`));
     t("disallowedTools without the /proc rule", true, swap("args", ",Read(//proc/**)", ""));
     // Every entry of the minimum deny list on its own. Written out here, not taken from MUST_DENY: an entry
     // dropped from MUST_DENY must turn this red too
-    const minimum = ["Bash", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task"];
+    const minimum = ["Bash", "Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task", "DesignSync", "EnterWorktree", "ExitWorktree"];
     minimum.push("Read(./.git/**)", "Read(//proc/**)", "Read(//home/runner/work/_temp/**)");
     for (const d of minimum) t(`deny list without ${d}`, true, swap("args", `"${DENY}"`, `"${DENY.split(",").filter((x) => x !== d).join(",")}"`));
     t("a Bash(...) allow rule", true, swap("args", "Read(//proc/**)", "Read(//proc/**),Bash(git:*)"));
