@@ -1028,7 +1028,7 @@ function Invoke-SelfTest {
         $identity = @{ Login = 'DLsnows' }
         $savedToken = $env:GH_TOKEN
         # what the routes answer can be changed per case: the commands decide, not an edited copy of the facts
-        $answers = @{ Checks = Read-HarnessFixture 'check-runs.json'; Jobs = Read-HarnessFixture 'run-jobs.json'; PrNumber = 7 }
+        $answers = @{ Checks = Read-HarnessFixture 'check-runs.json'; Runs = Read-HarnessFixture 'pr-runs.json'; Jobs = Read-HarnessFixture 'run-jobs.json'; PrNumber = 7 }
         $wrongJobLog = "other-job`tstep`t2026-11-01T10:02:10.0000000Z harness-review-posted id=1 sha256=$('0' * 64)"
         $worktreeText = { "worktree $($fakeClone -replace '\\', '/')`nHEAD $tipSha`nbranch refs/heads/feature/example`n`nworktree $($workDir -replace '\\', '/')/example`nHEAD $headSha`nbranch refs/heads/feat/example" }
         $lockLog = [System.Collections.Generic.List[string]]::new()
@@ -1052,7 +1052,7 @@ function Invoke-SelfTest {
                 if ($request.query -notmatch 'reviews\(') { return Read-HarnessFixture 'threads.json' }
                 Read-HarnessFixture 'review-edits.json'
             }
-            "actions/runs\?head_sha=$headSha&event=pull_request" = { Read-HarnessFixture 'pr-runs.json' }
+            "actions/runs\?head_sha=$headSha&event=pull_request" = { $answers.Runs }
             'actions/runs/5000000001/jobs'     = { $answers.Jobs }
             'actions/runs/5000000001$'         = { Read-HarnessFixture 'run.json' }
             '^gh run view 5000000001 --repo \S+ --log --job 5000000011$' = { $runLog.Text }
@@ -1150,6 +1150,11 @@ function Invoke-SelfTest {
             Add-HarnessCase $cases "facts: a failed required check is not covered by another app's check of the same name ($foreignLink)" $true (& $failedWith $routeForeign 'harness-gate is not success')
         }
         $answers.Checks = $savedChecks
+        # every check is a success, but a later CI run on this head has not finished: the old success does not carry the merge
+        $answers.Runs.workflow_runs = @($answers.Runs.workflow_runs) + @([pscustomobject]@{ id = 5000000098; path = '.github/workflows/ci.yml'; event = 'pull_request'; status = 'in_progress'; conclusion = $null; head_sha = $headSha })
+        $routeLaterRun = & $factsVerdict
+        $answers.Runs = Read-HarnessFixture 'pr-runs.json'
+        Add-HarnessCase $cases 'facts: a success of the run before while a later run of the same workflow is unfinished is not success' $true (& $failedWith $routeLaterRun 'harness-gate is not success')
         $goodRecord = $runLog.Text
         $staleRecord = "claude-pr-review`tPost the review summary`t2026-11-01T10:01:10.0000000Z harness-review-posted id=1 sha256=$('0' * 64)"
         $runLog.Text = "$staleRecord`n$goodRecord"

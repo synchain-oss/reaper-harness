@@ -310,6 +310,22 @@ function Initialize-HarnessIdentity {
     if ($actual -ne $script:Maintainer) { throw "The gh credential resolves to $actual, not $($script:Maintainer)" }
 }
 
+<#
+  git remote get-url has already expanded pushurl and insteadOf: these are the addresses git really uses. A remote can hold several
+  push URLs and git pushes to all of them, so --all, every one must be right; the fetch URL too, since new commits are measured against it.
+#>
+function Assert-HarnessPushUrl {
+    param([Parameter(Mandatory)][string]$Worktree)
+    $want = "^https://$([regex]::Escape((Get-HarnessMaintainer)))@github\.com/$([regex]::Escape((Get-HarnessRepo)))(?:\.git)?$"
+    $sets = [ordered]@{ push = @('remote', 'get-url', '--push', '--all', 'origin'); fetch = @('remote', 'get-url', '--all', 'origin') }
+    foreach ($direction in $sets.get_Keys()) {
+        $urls = @(((Invoke-HarnessGit $sets[$direction] -Repo $Worktree).Out -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (-not $urls.Count -or @($urls | Where-Object { $_ -notmatch $want }).Count) {
+            throw "every $direction URL of origin must be https://$(Get-HarnessMaintainer)@github.com/$(Get-HarnessRepo) (.git optional); nothing is pushed"
+        }
+    }
+}
+
 # ---- text rules -----------------------------------------------------------------------------
 
 # None of the rules below is written out here: commit messages, PR texts and AI attribution trailers are judged by
@@ -748,17 +764,29 @@ function Test-HarnessResponded {
     return $explicit
 }
 
+<# Whether a run was started again after this check of it had started: the check then belongs to an earlier attempt. #>
+function Test-StartedAgain {
+    param([Parameter(Mandatory)]$WorkflowRun, [Parameter(Mandatory)]$CheckRun)
+    $runStart = [string](Get-HarnessProp $WorkflowRun 'run_started_at')
+    $checkStart = [string](Get-HarnessProp $CheckRun 'started_at')
+    [bool]($runStart -and $checkStart) -and (ConvertTo-HarnessUtc $checkStart) -lt (ConvertTo-HarnessUtc $runStart)
+}
+
 <#
   Latest result of each check on a head: name -> { status; conclusion; details_url }. Only runs of the pull_request event on
   this head count: a later manual dispatch of the same workflow on the same commit has a larger id and must not cover a failed
   PR run. Every check this repository requires comes from GitHub Actions, so only that app takes part: another app can name a
   check the same and even point details_url at a real run. A check run of GitHub Actions names its run in details_url.
+  A result only counts while no later run of its workflow on this head is unfinished. A job that waits for others gets its check
+  run late: until then the newest check of that name is the one of the run before (a cancelled one, say, or a success that a new
+  run is about to replace). Such a check is returned as in_progress without a conclusion. Later is a larger run id, or the same run
+  started again after the check.
 #>
 function Get-HarnessCheckRuns {
     param([Parameter(Mandatory)][string]$Sha)
-    $prRuns = [System.Collections.Generic.HashSet[string]]::new()
+    $prRuns = @{}
     $runPages = Get-HarnessApi "repos/$($script:RepoSlug)/actions/runs?head_sha=$Sha&event=pull_request&per_page=100" -Paginate
-    foreach ($run in @($runPages | ForEach-Object { $_.workflow_runs } | ForEach-Object { $_ })) { [void]$prRuns.Add([string]$run.id) }
+    foreach ($run in @($runPages | ForEach-Object { $_.workflow_runs } | ForEach-Object { $_ })) { $prRuns[[string]$run.id] = $run }
     # filter=all: by default GitHub lists only the newest run of each check name, and a later dispatch on this head would push the PR run out of the answer
     $pages = Get-HarnessApi "repos/$($script:RepoSlug)/commits/$Sha/check-runs?per_page=100&filter=all" -Paginate
     $latest = @{}
@@ -767,6 +795,19 @@ function Get-HarnessCheckRuns {
         $actionsRun = [regex]::Match([string](Get-HarnessProp $c 'details_url'), '/actions/runs/(\d+)')
         if (-not $actionsRun.Success -or -not $prRuns.Contains($actionsRun.Groups[1].Value)) { continue }
         if (-not $latest.ContainsKey($c.name) -or [long]$c.id -gt [long]$latest[$c.name].id) { $latest[$c.name] = $c }
+    }
+    $open = @($prRuns.Values | Where-Object { [string](Get-HarnessProp $_ 'status') -cne 'completed' })
+    foreach ($checkName in @($latest.get_Keys())) {
+        $check = $latest[$checkName]
+        $own = $prRuns[[regex]::Match([string]$check.details_url, '/actions/runs/(\d+)').Groups[1].Value]
+        $later = @($open | Where-Object {
+                (Test-HarnessSameText (Get-HarnessProp $_ 'path') (Get-HarnessProp $own 'path')) -and
+                ([long]$_.id -gt [long]$own.id -or ([long]$_.id -eq [long]$own.id -and (Test-StartedAgain $_ $check))) })
+        if ($later.Count) {
+            $latest[$checkName] = $check | Select-Object -Property *
+            $latest[$checkName].status = 'in_progress'
+            $latest[$checkName].conclusion = $null
+        }
     }
     return $latest
 }

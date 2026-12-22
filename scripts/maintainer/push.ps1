@@ -26,22 +26,6 @@ $RecordSep = [string][char]0x1e
 $Maintainer = 'DLsnows'
 $MaintainerEmail = 'noreply@synchain.ca'
 
-<#
-  git remote get-url has already expanded pushurl and insteadOf: these are the addresses git really uses. A remote can hold several
-  push URLs and git pushes to all of them, so --all, every one must be right; the fetch URL too, since new commits are measured against it.
-#>
-function Assert-PushUrl {
-    param([Parameter(Mandatory)][string]$Worktree)
-    $want = "^https://$([regex]::Escape((Get-HarnessMaintainer)))@github\.com/$([regex]::Escape((Get-HarnessRepo)))(?:\.git)?$"
-    $sets = [ordered]@{ push = @('remote', 'get-url', '--push', '--all', 'origin'); fetch = @('remote', 'get-url', '--all', 'origin') }
-    foreach ($direction in $sets.get_Keys()) {
-        $urls = @(((Invoke-HarnessGit $sets[$direction] -Repo $Worktree).Out -split "`r?`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        if (-not $urls.Count -or @($urls | Where-Object { $_ -notmatch $want }).Count) {
-            throw "every $direction URL of origin must be https://$(Get-HarnessMaintainer)@github.com/$(Get-HarnessRepo) (.git optional); nothing is pushed"
-        }
-    }
-}
-
 <# New commits: reachable from the head, not from origin/dev (the line may have been updated from it), its feature line or the remote branch. #>
 function Get-NewCommits {
     param([Parameter(Mandatory)][string]$Worktree, [Parameter(Mandatory)][string[]]$RevArgs)
@@ -71,7 +55,7 @@ function Invoke-Push {
     param([Parameter(Mandatory)][string]$Worktree, [AllowEmptyString()][string]$Line)
     if (-not (Test-HarnessFeatureLine $Line)) { throw "-Line must be feature/<name> (the line this branch belongs to), got '$Line'" }
     Initialize-HarnessIdentity
-    Assert-PushUrl $Worktree
+    Assert-HarnessPushUrl $Worktree
     $branch = (Invoke-HarnessGit @('symbolic-ref', '--quiet', '--short', 'HEAD') -Repo $Worktree -AllowFail).Out.Trim()
     if ($branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "Only feat/<slug> sub-branches are pushed; the current branch is '$branch'" }
     Assert-PublicText $branch 'branch name'
