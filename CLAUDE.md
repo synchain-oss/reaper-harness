@@ -81,7 +81,7 @@
   git config harness.actionlint <钉版 actionlint，版本等于 .actionlint-version>
   ```
 
-  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；直接推送已有的长期分支、推 tag 都不在例外内。
+  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；不经该脚本直接推送长期分支（手设开关新建主支线也算）、推 tag 都不在例外内。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
 - CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的 Windows 自测 job 接进 `harness-gate` 的 needs。
 
