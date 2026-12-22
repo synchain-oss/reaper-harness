@@ -35,7 +35,8 @@ $script:RealAnswers = [System.Collections.Generic.Dictionary[string, object]]::n
 # checks that must be success on the head of a PR into dev
 $script:RequiredChecks = @('harness-gate', 'branch-gate')
 $script:BotCheck = 'claude-pr-review'
-$script:PrAgentCheck = 'pr-agent-claude / pr-agent'
+# both run on a PR into dev; neither is required
+$script:PrAgentChecks = @('pr-agent-claude / pr-agent', 'pr-agent / pr-agent')
 $script:ReviewWorkflow = '.github/workflows/claude-review.yml'
 
 # ConvertFrom-Json -DateKind (timestamps kept as strings) exists from PowerShell 7.5 on; older versions fail halfway
@@ -52,7 +53,7 @@ function Get-HarnessRepoRoot { $script:RepoRoot }
 function Set-HarnessRepoRoot { param([string]$Path) $script:RepoRoot = if ($Path) { [IO.Path]::GetFullPath($Path) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..')) } }
 function Get-HarnessReviewWorkflow { $script:ReviewWorkflow }
 function Get-HarnessBotCheck { $script:BotCheck }
-function Get-HarnessPrAgentCheck { $script:PrAgentCheck }
+function Get-HarnessPrAgentChecks { $script:PrAgentChecks }
 function Get-HarnessRequiredChecks { @($script:RequiredChecks) }
 
 # ---- exact comparison -----------------------------------------------------------------------
@@ -170,11 +171,15 @@ function Get-HarnessProp {
     return $null
 }
 
+# every write a wrapper sends: a comment, a reply in a review thread, a new PR, its title and body, and GraphQL (narrowed again below).
+# It is a list of what is sent, not of what is refused: contents, update-branch, merges, git/refs and whatever GitHub adds can all move a branch
+$script:SentWrites = '^(?:POST (?:graphql|repos/[^/?]+/[^/?]+/(?:pulls|issues/\d+/comments|pulls/\d+/comments/\d+/replies))|PATCH repos/[^/?]+/[^/?]+/pulls/\d+)\z'
+
 <# Write: the request body goes through a temporary JSON file and --input, never through the command line. #>
 function Invoke-HarnessApiWrite {
     param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body)
-    # merging a PR, merging a branch and moving a ref are the maintainer's own acts: no wrapper sends one, whatever it was asked
-    if ($Path -match '/(?:pulls/[^/]+/merge|merges|git/refs)(?:$|[/?])') { throw "Refused: $Method $Path merges or moves a branch, which only the maintainer does" }
+    # merging a PR and moving a branch are the maintainer's own acts: no wrapper sends one, whatever it was asked
+    if ("$Method $Path" -cnotmatch $script:SentWrites) { throw "Refused: $Method $Path is not one of the writes sent from here; merging and moving a branch is what only the maintainer does" }
     $file = [IO.Path]::GetTempFileName()
     try {
         [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $Body -Depth 20 -Compress), [Text.UTF8Encoding]::new($false))

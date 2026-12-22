@@ -134,10 +134,16 @@ function Test-ModuleRules {
         Add-HarnessCase $modCases 'graphql: an answer without errors passes through' $false (-not (Invoke-HarnessGraphQL -Query 'query { x }').data.ok)
         $mod.GraphQl = $null
         # merging and moving refs: refused in the one function that writes, and nothing is sent
-        foreach ($modWrite in @(@{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/merges' }, @{ M = 'PATCH'; P = 'repos/o/r/git/refs/heads/dev' }, @{ M = 'POST'; P = 'repos/o/r/git/refs' })) {
+        foreach ($modWrite in @(@{ M = 'PUT'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'POST'; P = 'repos/o/r/merges' }, @{ M = 'PATCH'; P = 'repos/o/r/git/refs/heads/dev' }, @{ M = 'POST'; P = 'repos/o/r/git/refs' },
+                @{ M = 'PUT'; P = 'repos/o/r/contents/README.md' }, @{ M = 'PUT'; P = 'repos/o/r/pulls/7/update-branch' }, @{ M = 'POST'; P = 'repos/o/r/merge-upstream' },
+                @{ M = 'PUT'; P = 'repos/o/r/pulls/7' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7/merge' }, @{ M = 'PATCH'; P = 'repos/o/r' })) {
             $modBefore = $modLog.Count
             $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ sha = $modHead } }
             Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is refused, nothing is sent" $true ($modRefusal -match '^Refused: .* only the maintainer does$' -and $modLog.Count -eq $modBefore)
+        }
+        foreach ($modWrite in @(@{ M = 'POST'; P = 'repos/o/r/pulls' }, @{ M = 'PATCH'; P = 'repos/o/r/pulls/7' }, @{ M = 'POST'; P = 'repos/o/r/issues/7/comments' }, @{ M = 'POST'; P = 'repos/o/r/pulls/7/comments/9/replies' })) {
+            $modRefusal = Get-ThrownMessage { Invoke-HarnessApiWrite -Method $modWrite.M -Path $modWrite.P -Body @{ body = 'x' } }
+            Add-HarnessCase $modCases "api write: $($modWrite.M) $($modWrite.P) is not refused" $false ("$modRefusal" -match '^Refused')
         }
         $modResolve = 'mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id } } }'
         foreach ($modQuery in @(

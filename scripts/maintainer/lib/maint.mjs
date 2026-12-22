@@ -155,7 +155,7 @@ export async function infraHits(paths, modulePath = DEFAULT_INFRA) {
     return paths.filter((p) => m.isInfraPath(p));
 }
 
-/** A commit or squash message under the same-repository rules of check-commits.mjs. */
+/** A commit or merge message under the same-repository rules of check-commits.mjs. */
 export function messageErrors(text, { merge = false, exactlyOne = false, personal = [] } = {}) {
     const r = checkMessage(text, { tier: "same", merge, exactlyOne, personal });
     return { errors: r.errors, warns: r.warns };

@@ -114,11 +114,14 @@
 < if ($Facts.PrRef -ne $sha) {
 > if ($false) {
 @@ pr-merge.ps1 | unknown mergeable (null) accepted
-< if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft')) {
-> if ((Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft')) {
+< if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft', 'behind')) {
+> if ((Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft', 'behind')) {
 @@ pr-merge.ps1 | mergeable_state dirty accepted
-< if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft')) {
+< if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft', 'behind')) {
 > if ((Get-HarnessProp $pull 'mergeable') -ne $true) {
+@@ pr-merge.ps1 | mergeable_state behind accepted
+< if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft', 'behind')) {
+> if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft')) {
 
 # ===================================================== pr-merge.ps1: verdict, the bot summary
 @@ pr-merge.ps1 | missing bot summary accepted
@@ -425,8 +428,12 @@
 < $want = @(Get-HarnessRequiredChecks) + @(Get-HarnessBotCheck)
 > $want = @(Get-HarnessBotCheck)
 @@ pr-comment.ps1 | wait: running pr-agent check not awaited
-< if ($runs.ContainsKey($prAgentCheck)) { $want += $prAgentCheck }
+< $want += @(Get-HarnessPrAgentChecks | Where-Object { $runs.ContainsKey($_) })
 > $null = 0
+@@ lib/HarnessGh.psm1 | the second pr-agent check not looked at
+% run=pr-comment,pr-merge
+< $script:PrAgentChecks = @('pr-agent-claude / pr-agent', 'pr-agent / pr-agent')
+> $script:PrAgentChecks = @('pr-agent-claude / pr-agent')
 @@ pr-comment.ps1 | wait: unfinished checks count as done
 < $allDone = @($checks | Where-Object Status -ne 'completed').Count -eq 0
 > $allDone = $true
@@ -1076,18 +1083,18 @@
 @@ pr-merge.ps1 | -Merge is refused only after the identity was asked
 < if ($Merge) { throw 'Refused: merging into dev is the maintainer''s own act (and prod is never touched from here); run -Check and hand the PR over' }
 > if ($Merge) { Initialize-HarnessIdentity; throw 'Refused: merging into dev is the maintainer''s own act (and prod is never touched from here); run -Check and hand the PR over' }
-@@ lib/HarnessGh.psm1 | a write that merges or moves a branch is sent
+@@ lib/HarnessGh.psm1 | a write that is not on the list is sent
 % run=shared
-< if ($Path -match '/(?:pulls/[^/]+/merge|merges|git/refs)(?:$|[/?])') { throw
+< if ("$Method $Path" -cnotmatch $script:SentWrites) { throw
 > if ($false) { throw
-@@ lib/HarnessGh.psm1 | a write that merges a branch is sent
+@@ lib/HarnessGh.psm1 | any method on a pull request is sent
 % run=shared
-< (?:pulls/[^/]+/merge|merges|git/refs)
-> (?:pulls/[^/]+/merge|git/refs)
-@@ lib/HarnessGh.psm1 | a write that moves a ref is sent
+< |PATCH repos/[^/?]+/[^/?]+/pulls/\d+)
+> |[A-Z]+ repos/[^/?]+/[^/?]+/pulls/\d+)
+@@ lib/HarnessGh.psm1 | a write below a listed path is sent
 % run=shared
-< (?:pulls/[^/]+/merge|merges|git/refs)
-> (?:pulls/[^/]+/merge|merges)
+< /pulls/\d+)\z'
+> /pulls/\d+)'
 @@ lib/HarnessGh.psm1 | a GraphQL mutation is sent
 % run=shared
 < if ($Query -match '\bmutation\b' -and $Query -cnotmatch $script:ThreadMutation) { throw
@@ -2466,7 +2473,7 @@
 < aiTrailerLines(stripInvisible(fs.readFileSync(file, "utf8")))
 > aiTrailerLines(fs.readFileSync(file, "utf8"))
 
-# ===================================================== the summary file, the commit range scan
+# ===================================================== the commit range scan
 @@ ../check-secrets.mjs | gitleaks does not read binary files as text
 % run=check-secrets
 < const LOG_OPTS = ["--no-ext-diff", "--no-textconv", "--text", "--diff-merges=first-parent"];

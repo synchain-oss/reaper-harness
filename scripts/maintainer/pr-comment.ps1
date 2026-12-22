@@ -11,8 +11,8 @@
 #        footer of the newest bot summary; missing, more than one line, counts that do not match the body, or a summary of
 #        another head -> "bot verdict unusable", exit 2
 #   -Wait -Pr <n> -Head <sha40> [-TimeoutMin 9]
-#        wait until the required checks and claude-pr-review have finished on that head (and pr-agent-claude when the head
-#        already has that check). One call waits at most 9 minutes: exit 0 done, exit 3 still running, exit 4 the head moved,
+#        wait until the required checks and claude-pr-review have finished on that head (and each pr-agent check the head
+#        already has). One call waits at most 9 minutes: exit 0 done, exit 3 still running, exit 4 the head moved,
 #        exit 1 an API error (a failed call is not "still running": it stops the wait)
 #   -Post -Pr <n> -BodyFile <f> -Role <impl|review|orchestrator> -Kind <kind> -Round <n> -Head <sha> [-BotRun <id>] [-InReplyTo <id,...>]
 #        an issue comment; -Kind disposition (the review disposition) needs -BotRun; -InReplyTo names the comments it
@@ -98,9 +98,8 @@ function Get-WaitState {
     if ($pull.head.sha -ne $HeadSha) { return [pscustomobject]@{ State = 'moved'; Head = $pull.head.sha; Checks = @() } }
     $runs = Get-HarnessCheckRuns $HeadSha
     $want = @(Get-HarnessRequiredChecks) + @(Get-HarnessBotCheck)
-    # pr-agent-claude is not required: wait for it only when this head already has that check; any completed conclusion will do
-    $prAgentCheck = Get-HarnessPrAgentCheck
-    if ($runs.ContainsKey($prAgentCheck)) { $want += $prAgentCheck }
+    # the pr-agent checks are not required: wait for each only when this head already has it; any completed conclusion will do
+    $want += @(Get-HarnessPrAgentChecks | Where-Object { $runs.ContainsKey($_) })
     $checks = foreach ($n in $want) {
         $c = if ($runs.ContainsKey($n)) { $runs[$n] } else { $null }
         [pscustomobject]@{ Name = $n; Status = $(if ($c) { $c.status } else { 'missing' }); Conclusion = $(if ($c) { $c.conclusion } else { $null }) }
@@ -384,12 +383,15 @@ function Invoke-SelfTest {
         $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
         $checks.check_runs = @($checks.check_runs | Where-Object name -ne 'harness-gate')
         Add-HarnessCase $cases '-Wait: a required check is missing' $true ((Get-WaitState 7 $sha).State -eq 'pending')
-        # pr-agent-claude is not required: awaited only when it is on this head; any completed conclusion is accepted
+        # the pr-agent checks are not required: each is awaited only when it is on this head; any completed conclusion is accepted
         $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
         $checks.check_runs += [pscustomobject]@{ id = 9; name = 'pr-agent-claude / pr-agent'; status = 'in_progress'; conclusion = $null; head_sha = $sha; app = [pscustomobject]@{ slug = 'github-actions' }; details_url = 'https://github.com/synchain-oss/reaper-harness/actions/runs/5000000002/job/9' }
         Add-HarnessCase $cases '-Wait: waits for a running pr-agent check' $true ((Get-WaitState 7 $sha).State -eq 'pending')
         $checks.check_runs[-1].status = 'completed'; $checks.check_runs[-1].conclusion = 'failure'
         Add-HarnessCase $cases '-Wait: a finished pr-agent check (failure too) is accepted' $false ((Get-WaitState 7 $sha).State -ne 'done')
+        $checks.check_runs += Copy-HarnessObject $checks.check_runs[-1]
+        $checks.check_runs[-1].id = 10; $checks.check_runs[-1].name = 'pr-agent / pr-agent'; $checks.check_runs[-1].status = 'in_progress'; $checks.check_runs[-1].conclusion = $null
+        Add-HarnessCase $cases '-Wait: waits for the second pr-agent check while the first is finished' $true ((Get-WaitState 7 $sha).State -eq 'pending')
         $checks.check_runs = @($savedChecks.check_runs | ForEach-Object { Copy-HarnessObject $_ })
         Add-HarnessCase $cases '-Wait: no pr-agent check on the head, none required' $false ((Get-WaitState 7 $sha).State -ne 'done')
         $minutesAhead = { param($asked) ((Get-WaitDeadline $asked) - [datetime]::UtcNow).TotalMinutes }

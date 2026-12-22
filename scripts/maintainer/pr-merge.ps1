@@ -519,7 +519,7 @@ function Get-MergeVerdict {
     if ($pull.head.ref -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { $fail.Add("head must be feat/<slug>: $($pull.head.ref)") }
     if ($pull.head.repo.full_name -ne (Get-HarnessRepo)) { $fail.Add('head is not a branch of this repository') }
     if ($Facts.PrRef -ne $sha) { $fail.Add('The PR head fetched locally differs from the API (a push just now?)') }
-    if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft')) {
+    if ((Get-HarnessProp $pull 'mergeable') -ne $true -or (Get-HarnessProp $pull 'mergeable_state') -in @('dirty', 'draft', 'behind')) {
         $fail.Add("GitHub reports the PR as not mergeable (mergeable=$(Get-HarnessProp $pull 'mergeable'), state=$(Get-HarnessProp $pull 'mergeable_state'))")
     }
 
@@ -625,15 +625,16 @@ function Get-MergeVerdict {
         else { & $need 'user' 'deferred' "$($deferred.Count) severe finding(s) are not shown as handled in the newest disposition (the 处置 cell must start with 已修, 修复 or 采纳, hold no refusal word and have a commit hash with a letter and a digit: a short hash of only digits or only letters reads as an id or a word, write it longer); only the user can waive them" }
     }
 
-    # 6. CI: the required checks are success on the current head; pr-agent is not required, but when this head already has that
-    #    check it must have finished (any conclusion: it only comments)
+    # 6. CI: the required checks are success on the current head; the pr-agent checks are not required, but each one this
+    #    head already has must have finished (any conclusion: it only comments)
     foreach ($context in @($Facts.Required)) {
         $c = if ($Facts.Checks.ContainsKey($context)) { $Facts.Checks[$context] } else { $null }
         if (-not $c -or $c.conclusion -ne 'success') { $fail.Add("Check $context is not success on the current head") }
     }
-    $prAgentCheck = Get-HarnessPrAgentCheck
-    if ($Facts.Checks.ContainsKey($prAgentCheck) -and $Facts.Checks[$prAgentCheck].status -ne 'completed') {
-        $fail.Add("Check $prAgentCheck has not finished on the current head (any conclusion, completed is enough)")
+    foreach ($prAgentCheck in @(Get-HarnessPrAgentChecks)) {
+        if ($Facts.Checks.ContainsKey($prAgentCheck) -and $Facts.Checks[$prAgentCheck].status -ne 'completed') {
+            $fail.Add("Check $prAgentCheck has not finished on the current head (any conclusion, completed is enough)")
+        }
     }
 
     # 7. rescan of the public text: the PR title and body (format, privacy, AI attribution, last-line sign-off) and every comment of ours
@@ -1154,6 +1155,7 @@ function Invoke-SelfTest {
         & $bad 'draft' { param($f) $f.Pull.draft = $true } 'not-ready' (& $failure 'draft')
         & $bad 'closed' { param($f) $f.Pull.state = 'closed' } 'not-ready' (& $failure 'not open')
         & $bad 'head from a fork' { param($f) $f.Pull.head.repo.full_name = 'someone/reaper-harness' } 'not-ready' (& $failure 'not a branch of this repository')
+        & $bad 'behind dev (mergeable_state=behind)' { param($f) $f.Pull.mergeable_state = 'behind' } 'not-ready' (& $failure 'state=behind')
         & $bad 'conflict (mergeable_state=dirty)' { param($f) $f.Pull.mergeable_state = 'dirty' } 'not-ready' (& $failure 'not mergeable')
         & $bad 'the locally fetched PR head differs from the API' { param($f) $f.PrRef = 'b' * 40 } 'not-ready' (& $failure 'fetched locally differs')
         & $bad 'no bot summary' { param($f) $f.State.summary = $null } 'not-ready' (& $failure 'no bot review summary')
@@ -1203,6 +1205,9 @@ function Invoke-SelfTest {
         # pr-agent check: required to have finished only when the head already has it (any conclusion)
         $prAgent = 'pr-agent-claude / pr-agent'
         & $bad 'pr-agent check has not finished' { param($f) $f.Checks[$prAgent] = [pscustomobject]@{ name = $prAgent; status = 'in_progress'; conclusion = $null } } 'not-ready' (& $failure 'has not finished')
+        & $bad 'the second pr-agent check has not finished, the first has' { param($f)
+            $f.Checks[$prAgent] = [pscustomobject]@{ name = $prAgent; status = 'completed'; conclusion = 'success' }
+            $f.Checks['pr-agent / pr-agent'] = [pscustomobject]@{ name = 'pr-agent / pr-agent'; status = 'in_progress'; conclusion = $null } } 'not-ready' (& $failure 'Check pr-agent / pr-agent has not finished')
         & $bad 'pr-agent check finished (failure is accepted too)' { param($f) $f.Checks[$prAgent] = [pscustomobject]@{ name = $prAgent; status = 'completed'; conclusion = 'failure' } } 'ready'
         & $bad 'no pr-agent check on the head: none required' { param($f) $null } 'ready'
         & $bad 'no disposition' { param($f) $f.State.disposition = $null } 'not-ready' (& $failure 'no disposition after')
