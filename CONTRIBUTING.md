@@ -131,7 +131,8 @@ not change; a new format would get a new version number.
 ### 6.3 Merge criteria
 
 Each feature gets its own new integration branch, `feature/<name>`, opened from the latest `dev`. Several can exist side by
-side; there is no permanent shared `feature/v1`. Work happens on `feat/<slug>`, taken from its `feature/<name>` and sent
+side; there is no permanent shared `feature/v1`. `scripts/maintainer/new-line.ps1 -Line feature/<name>` shows what it would
+create, and with `-Apply` creates it. Work happens on `feat/<slug>`, taken from its `feature/<name>` and sent
 back to that same branch by pull request.
 
 A pull request into a `feature/<name>` is merged (squash), by an AI agent too, when all of these hold on its current head:

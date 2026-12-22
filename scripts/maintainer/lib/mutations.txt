@@ -268,23 +268,27 @@
 > default { 0 }
 
 # ===================================================== push.ps1
-@@ push.ps1 | push URL not checked at all
+@@ lib/HarnessGh.psm1 | push URL not checked at all
+% run=push
 < if (-not $urls.Count -or @($urls | Where-Object { $_ -notmatch $want }).Count) {
 > if ($false) {
-@@ push.ps1 | push URL accepted without the maintainer user name
+@@ lib/HarnessGh.psm1 | push URL accepted without the maintainer user name
+% run=push
 < $want = "^https://$([regex]::Escape((Get-HarnessMaintainer)))@github\.com/
 > $want = "^https://(?:[^@/]+@)?github\.com/
-@@ push.ps1 | push URL accepted for any user name
+@@ lib/HarnessGh.psm1 | push URL accepted for any user name
+% run=push
 < $want = "^https://$([regex]::Escape((Get-HarnessMaintainer)))@github\.com/
 > $want = "^https://[^@/]+@github\.com/
-@@ push.ps1 | push URL accepted for any repository
+@@ lib/HarnessGh.psm1 | push URL accepted for any repository
+% run=push
 < github\.com/$([regex]::Escape((Get-HarnessRepo)))(?:\.git)?$"
 > github\.com/[^/]+/[^/]+(?:\.git)?$"
 @@ push.ps1 | identity not established before pushing
 < Initialize-HarnessIdentity
 > $null = 0
 @@ push.ps1 | push URL check skipped
-<     Assert-PushUrl $Worktree
+<     Assert-HarnessPushUrl $Worktree
 > 
 @@ push.ps1 | any branch name pushed
 < if ($branch -cnotmatch '^feat/[a-z0-9][a-z0-9-]*$') { throw "Only feat
@@ -513,6 +517,50 @@
 @@ pr-comment.ps1 | list: everything reported as answered
 < Responded = Test-HarnessResponded -Item $i -Items $items -State $state;
 > Responded = $true;
+
+# ===================================================== new-line.ps1
+@@ new-line.ps1 | name of the line not checked
+< if (-not (Test-HarnessFeatureLine $Line)) { throw
+> if ($false) { throw
+@@ new-line.ps1 | name of the line not scanned
+<     Assert-PublicText $Line 'line name'
+> 
+@@ new-line.ps1 | identity not checked
+<     Initialize-HarnessIdentity
+> 
+@@ new-line.ps1 | URLs of origin not checked
+<     Assert-HarnessPushUrl (Get-HarnessRepoRoot)
+> 
+@@ new-line.ps1 | dev not fetched first
+< Invoke-HarnessGit @('fetch', '--no-tags', 'origin', '+refs/heads/dev:refs/remotes/origin/dev') | Out-Null
+> $null = 0
+@@ new-line.ps1 | dev fetched without the git lock
+< Invoke-HarnessGitLocked {
+> & {
+@@ new-line.ps1 | commit of dev not checked
+< if ($sha -cnotmatch '^[0-9a-f]{40}\z') { throw
+> if ($false) { throw
+@@ new-line.ps1 | existing line accepted
+< if ($there) { throw
+> if ($false) { throw
+@@ new-line.ps1 | failed question for the name read as a free name
+< "refs/heads/$Branch")).Out.Trim()
+> "refs/heads/$Branch") -AllowFail).Out.Trim()
+@@ new-line.ps1 | dry run pushes
+< if (-not $Apply) { return
+> if ($false) { return
+@@ new-line.ps1 | switch not set for the push
+< $env:HARNESS_ALLOW_LONGLIVED_PUSH = '1'
+> $null = 0
+@@ new-line.ps1 | switch not put back
+< finally { $env:HARNESS_ALLOW_LONGLIVED_PUSH = $before }
+> finally { $null = 0 }
+@@ new-line.ps1 | push past the hook
+< @('push', 'origin', "
+> @('push', '--no-verify', 'origin', "
+@@ new-line.ps1 | created line not read back
+< if ($now -cne $sha) { throw
+> if ($false) { throw
 
 # ===================================================== new-worktree.ps1
 @@ new-worktree.ps1 | card name not checked
@@ -983,6 +1031,42 @@
 % run=shared,pr-merge,pr-comment
 < [long]$c.id -gt [long]$latest[$c.name].id
 > [long]$c.id -lt [long]$latest[$c.name].id
+@@ lib/HarnessGh.psm1 | result counts while a later run is unfinished
+% run=shared
+< if ($later.Count) {
+> if ($false) {
+@@ lib/HarnessGh.psm1 | finished later run holds a result back
+% run=shared
+< 'status') -cne 'completed' })
+> 'status') -cne '' })
+@@ lib/HarnessGh.psm1 | unfinished run of another workflow holds a result back
+% run=shared
+< (Test-HarnessSameText (Get-HarnessProp $_ 'path') (Get-HarnessProp $own 'path')) -and
+> $true -and
+@@ lib/HarnessGh.psm1 | unfinished earlier run holds a result back
+% run=shared
+< [long]$_.id -gt [long]$own.id -or
+> [long]$_.id -ne [long]$own.id -or
+@@ lib/HarnessGh.psm1 | later run not seen
+% run=shared
+< [long]$_.id -gt [long]$own.id -or
+> $false -or
+@@ lib/HarnessGh.psm1 | run started again not seen
+% run=shared
+< (Test-StartedAgain $_ $check)
+> $false
+@@ lib/HarnessGh.psm1 | running attempt holds its own checks back
+% run=shared
+< (Test-StartedAgain $_ $check)
+> $true
+@@ lib/HarnessGh.psm1 | unfinished check keeps its old conclusion
+% run=shared
+< $latest[$checkName].conclusion = $null
+> $null = 0
+@@ lib/HarnessGh.psm1 | unfinished check keeps its old status
+% run=shared
+< $latest[$checkName].status = 'in_progress'
+> $null = 0
 @@ lib/HarnessGh.psm1 | old file names of a rename ignored
 % run=shared,pr-merge
 < if ($prev) { $prev }
@@ -1712,16 +1796,20 @@
 @@ push.ps1 | what is pushed is whatever HEAD is by then
 < Invoke-HarnessGit @('push', 'origin', "${headSha}:refs/heads/$branch") -Repo $Worktree | Out-Null
 > Invoke-HarnessGit @('push', 'origin', "HEAD:refs/heads/$branch") -Repo $Worktree | Out-Null
-@@ push.ps1 | only the first push URL checked
+@@ lib/HarnessGh.psm1 | only the first push URL checked
+% run=push
 < push = @('remote', 'get-url', '--push', '--all', 'origin')
 > push = @('remote', 'get-url', '--push', 'origin')
-@@ push.ps1 | only the first fetch URL checked
+@@ lib/HarnessGh.psm1 | only the first fetch URL checked
+% run=push
 < fetch = @('remote', 'get-url', '--all', 'origin')
 > fetch = @('remote', 'get-url', 'origin')
-@@ push.ps1 | fetch URL not checked
+@@ lib/HarnessGh.psm1 | fetch URL not checked
+% run=push
 < ; fetch = @('remote', 'get-url', '--all', 'origin') }
 >  }
-@@ push.ps1 | no URL at all accepted
+@@ lib/HarnessGh.psm1 | no URL at all accepted
+% run=push
 < if (-not $urls.Count -or @($urls | Where-Object { $_ -notmatch $want }).Count) {
 > if (@($urls | Where-Object { $_ -notmatch $want }).Count) {
 @@ push.ps1 | secret scan failure without its own output
