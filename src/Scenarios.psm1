@@ -208,7 +208,7 @@ function Invoke-HarnessLaunch {
 # -Strict). The first problem, or $null. Pure.
 function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [string[]]$ReportNames = @()) {
     if ($null -eq $LaunchEnv) { return $null }
-    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    $root = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Work))
     foreach ($k in $LaunchEnv.get_Keys()) {
         $varName = [string]$k
         if ($varName -cne 'REAPER_HARNESS_JOB') { $why = Test-HarnessReportEnvName $varName -What 'the harness' -Strict:($varName -cnotin $ReportNames); if ($why) { return $why } }
@@ -222,8 +222,8 @@ function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [st
 # the end), or ''. Pure. The values of the environment and the shot files of a launch are held to it.
 function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
     if (-not [IO.Path]::IsPathFullyQualified($Value)) { return 'not a full path' }
-    $full = [IO.Path]::GetFullPath($Value).TrimEnd('\', '/')
-    if (-not (Test-HarnessUnder $full $Inside) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
+    $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Value))
+    if (-not (Test-HarnessUnder $full $Inside -Required) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
     ''
 }
 
@@ -231,7 +231,7 @@ function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
 # every entry has Req, Png, Done and Err, each a full path strictly inside the work directory, no two the same, all in
 # one directory. The first problem, or $null. Pure.
 function Test-HarnessLaunchCaptures([object[]]$Captures, [string]$Work) {
-    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    $root = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Work))
     $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($c in $Captures) {

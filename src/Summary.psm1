@@ -585,7 +585,7 @@ function Resolve-SummaryVolumePath([string]$Path) {
     $final = if ($above) { Get-SummaryFinalPath $above }
     if (-not $final -or -not [IO.Path]::IsPathFullyQualified($final)) { throw 'the volume path could not be read' }
     if ($above.Length -eq $Path.Length) { return $final }
-    [IO.Path]::Join($final, $Path.Substring($above.Length).TrimStart('\', '/'))
+    [IO.Path]::Join($final, $Path.Substring($above.Length).TrimStart([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
 }
 
 function Assert-SummaryResultParent([string]$ParentPath, [string]$OptionName) {

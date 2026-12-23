@@ -17,8 +17,21 @@ INCOMPLETE (exit code 2), see Fixed.
 - `LuaStep` of the extension API takes an optional `-Plugins`, the ids of the plugins a step loads. Extensions need no
   change as long as the module lists can be read ([EXTENDING.md](docs/EXTENDING.md#run)).
 
+### Changed
+
+- `run.ps1` and `doctor.ps1` start on Linux and macOS, and there refuse with a clear message (exit 64) whatever starts
+  REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
+  ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there. `report.ps1` refuses
+  there the same way (exit 64; before, an unexpected error, exit 2).
+- Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
+
 ### Fixed
 
+- An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
+  error (exit 2).
+- The root of a drive (`D:\`) is no longer taken for the current directory of that drive. When the tool was started from
+  inside the work directory, a launch could be handed the root as a path inside it; as `-CfgDir`, the current directory
+  was checked and used instead.
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead
@@ -26,6 +39,8 @@ INCOMPLETE (exit code 2), see Fixed.
 - macOS and Linux paths are masked in result files, console text and dialog titles, as Windows paths were. They were
   written as they stood, with the user name in them. Where a path is recognised, and what is not, is in
   [RESULTS.md](docs/RESULTS.md).
+- Without `ProgramFiles` in the environment, `run.ps1` and `doctor.ps1` say that `-ReaperExe` is missing (exit 64)
+  instead of failing before they start; with `-ReaperExe`, or when it is not needed, they run.
 
 ## v0.2.1 (2026-12-03)
 

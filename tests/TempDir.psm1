@@ -34,8 +34,10 @@ function New-HarnessTempDir {
 function Get-HarnessTempDirCheck([string]$Path) {
     $real = Resolve-HarnessRealPath $Path
     $madeWith = $null
-    if (-not $script:Made.TryGetValue($real, [ref]$madeWith)) { return "not created by New-HarnessTempDir in this process (real path $real)" }
-    $root = (Resolve-HarnessRealPath ([IO.Path]::GetTempPath())).TrimEnd('\')
+    # Off Windows case counts: a directory whose name differs by it is another one, and not this process's to delete
+    $known = $script:Made.TryGetValue($real, [ref]$madeWith) -and ((Test-HarnessWindows) -or @($script:Made.get_Keys()) -ccontains $real)
+    if (-not $known) { return "not created by New-HarnessTempDir in this process (real path $real)" }
+    $root = (Resolve-HarnessRealPath ([IO.Path]::GetTempPath())).TrimEnd([IO.Path]::DirectorySeparatorChar)
     if (-not [string]::Equals([IO.Path]::GetDirectoryName($real), $root, [StringComparison]::OrdinalIgnoreCase)) { return "real path $real is not one level below the temporary directory $root" }
     if (-not ([IO.Path]::GetFileName($real)).StartsWith($madeWith, [StringComparison]::Ordinal)) { return "the name of $real does not start with $madeWith" }
     $real

@@ -683,6 +683,267 @@ function Get-LintCases([string]$Tmp, [string]$RepoRoot, [string]$CollisionSample
     $cases
 }
 
+# ---------------------------------------------------------------- paths
+# Backslashes a script writes into its strings as a separator, one "<line>: <text>" each; what is nested in a string is a
+# string of its own. In a pattern (on the right of -match, -replace or -split, the pattern argument of [regex], a text that
+# can hardly be anything else) only an escaped backslash can be a separator, and beside a '/' it takes both kinds; in any
+# other string, what -replace puts in among them, every backslash counts. \A alone is no sign of a pattern: a name can
+# start with an A. Here-strings hold C# that calls Windows and are left out.
+function Find-HardSeparators([string]$ScriptText) {
+    $tree = [System.Management.Automation.Language.Parser]::ParseInput($ScriptText, [ref]$null, [ref]$null)
+    $isString = { param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }
+    foreach ($s in $tree.FindAll($isString, $true)) {
+        if ("$($s.StringConstantType)" -clike '*HereString') { continue }
+        $literal = $s.Value
+        if ($s -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) { foreach ($n in $s.NestedExpressions) { $literal = $literal.Replace($n.Extent.Text, '') } }
+        $isPattern = $s.Value -cmatch '\A(?:\^|\(\?|\\A(?:[\[(]|.*\\z\z))'
+        $up = $s; $over = $s.Parent
+        if ($over -is [System.Management.Automation.Language.ArrayLiteralAst] -and [object]::ReferenceEquals($over.Elements[0], $s)) { $up = $over; $over = $over.Parent }
+        if ($over -is [System.Management.Automation.Language.BinaryExpressionAst]) { $isPattern = $isPattern -or ("$($over.Operator)" -match 'match|replace|split' -and [object]::ReferenceEquals($over.Right, $up)) }
+        elseif ($over -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and "$($over.Expression)" -eq '[regex]' -and $over.Arguments) {
+            $isPattern = $isPattern -or ("$($over.Member)" -ne 'Escape' -and $over.Arguments.IndexOf($s) -eq ("$($over.Member)" -eq 'new' ? 0 : 1))
+        }
+        if ($isPattern ? ($literal -creplace '\\\\/|/\\\\', '').Contains('\\') : $literal.Contains('\')) { "$($s.Extent.StartLineNumber): $literal" }
+    }
+}
+
+# The strings of the modules and entry scripts that may hold one: file, how the text starts (one or two characters are the
+# whole text), why. An entry stands for one string, and one that no longer matches any is a problem too.
+$script:SeparatorsAllowed = @(
+    , @('Guard.psm1', '\', 'the character that is refused in a path off Windows')
+    , @('Guard.psm1', '-CfgDir must be an absolute path on a local drive letter', 'a message that names Windows paths')
+    , @('Guard.psm1', '(?:[A-Za-z]:(?!', 'where a Windows path starts in a text that is masked')
+    , @('Guard.psm1', '\.{3}[^\r\n]', 'a file name Lua cut short, in such a text')
+    , @('Guard.psm1', '(?:(?![])[^\r\n])*', 'the characters of a POSIX path in such a text')
+    , @('Scenarios.psm1', '[^"<>|?*:\r\n]|:[\\/]', 'the characters of a Windows path in such a text')
+    , @('Locks.psm1', 'Local\ReaperHarness-gui', 'the name of a mutex, no path')
+    , @('Locks.psm1', '\ALocal\\', 'what such a name looks like')
+    , @('Locks.psm1', 'USAGE: -ExtraGuiLock ', 'a message about such names')
+    , @('Locks.psm1', 'USAGE: ', 'a message about such names')
+    , @('Suite.psm1', 'Local\ReaperHarness-rerun-', 'the name of a mutex, no path')
+    , @('Plugins.psm1', ' has no Contents\Resources\moduleinfo.json', 'a message about a Windows bundle')
+    , @('Plugins.psm1', ' has no Windows binary (Contents\x86_64-win\', 'a message about a Windows bundle')
+    , @('Plugins.psm1', '%COMMONPROGRAMFILES%\VST3', 'a value REAPER for Windows has in its ini')
+    , @('Plugins.psm1', '%LOCALAPPDATA%\Programs\Common\VST3', 'a value REAPER for Windows has in its ini')
+    , @('Rpp.psm1', '\\', 'an escape of a Lua string: what is replaced')
+    , @('Rpp.psm1', '\\', 'an escape of a Lua string: what it becomes')
+    , @('Rpp.psm1', '\"', 'an escape of a Lua string')
+    , @('Rpp.psm1', '\r', 'an escape of a Lua string')
+    , @('Rpp.psm1', '\n', 'an escape of a Lua string')
+    , @('Suite.psm1', '\A', 'an anchor put into the pattern of a parameter name in place of ^')
+    , @('Suite.psm1', '\z', 'an anchor put into the pattern of a parameter name in place of $')
+    , @('Suite.psm1', '\A', 'the same for the pattern of a tag')
+    , @('Suite.psm1', '\z', 'the same for the pattern of a tag')
+    , @('Summary.psm1', '\A', 'the same for the pattern of a scenario id')
+    , @('Summary.psm1', '\z', 'the same for the pattern of a scenario id')
+    , @('Summary.psm1', '\x1B\[', 'the end of a terminal escape sequence')
+)
+function Get-HardSeparatorProblems([string[]]$Files, [object[]]$allowed) {
+    $unused = [Collections.Generic.List[object]]::new($allowed)
+    foreach ($file in $Files) {
+        $leaf = Split-Path -Leaf $file
+        foreach ($found in (Find-HardSeparators ([IO.File]::ReadAllText($file)))) {
+            $literal = $found.Substring($found.IndexOf(':') + 2)
+            $hit = $unused.FindIndex({ param($a) $a[0] -ceq $leaf -and ($a[1].Length -le 2 ? $literal.Equals($a[1]) : $literal.StartsWith($a[1], [StringComparison]::Ordinal)) })
+            if ($hit -ge 0) { $unused.RemoveAt($hit) } else { "${leaf}:$found" }
+        }
+    }
+    foreach ($a in $unused) { "$($a[0]): nothing starts with '$($a[1])' any more" }
+}
+
+# Defaults in the param() of a script that are worked out and not constant, one "<name> = <default>" each: one that throws
+# (a variable another platform does not have) ends the script with 1 before its first line, whatever was asked of it.
+function Find-ComputedDefaults([string]$ScriptText) {
+    $tree = [System.Management.Automation.Language.Parser]::ParseInput($ScriptText, [ref]$null, [ref]$null)
+    $isComputed = {
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -or $n -is [System.Management.Automation.Language.MemberExpressionAst] -or
+        ($n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -notin 'true', 'false', 'null')
+    }
+    foreach ($p in @($tree.ParamBlock ? $tree.ParamBlock.Parameters : @())) {
+        if ($p.DefaultValue -and $p.DefaultValue.Find($isComputed, $true)) { "$($p.Name.VariablePath.UserPath) = $($p.DefaultValue.Extent.Text)" }
+    }
+}
+
+# Unlike the rest of the self-test this group also runs on Linux and macOS, where some cases are added that show for real
+# what a stand-in shows on Windows (every rule has a case that runs there):
+#   & (Import-Module ./tests/SelfTest.psm1 -PassThru) { Get-PathCases <an empty directory> <repo> }
+function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    $sep = [IO.Path]::DirectorySeparatorChar
+    $elsewhere = { param([scriptblock]$Action) $IsWindows ? (Invoke-WithGuardStub 'Test-HarnessWindows' { $false } $Action) : (& $Action) }
+    $home1 = Join-Path $Tmp 'paths'
+    $null = [IO.Directory]::CreateDirectory((Join-Path $home1 'locked'))
+    [IO.File]::WriteAllText((Join-Path $home1 'locked/b.ini'), 'b')
+
+    & $add 'under: the directory itself, a child, a trailing separator and .. that comes back are in it' $false (
+        (Test-HarnessUnder $home1 $home1) -and (Test-HarnessUnder "$home1/x/y" $home1) -and (Test-HarnessUnder "$home1/x/" "$home1/") -and (Test-HarnessUnder "$home1/../paths/x" $home1 -Required))
+    & $add 'under: a name that only starts like it, its parent and .. that leaves it are not' $true (
+        -not (Test-HarnessUnder "${home1}x" $home1) -and -not (Test-HarnessUnder $Tmp $home1) -and -not (Test-HarnessUnder "$home1/x/../../y" $home1) -and -not (Test-HarnessUnder "${home1}x/y" $home1 -Required))
+    & $add "under: a backslash separates names on Windows only (here: $IsWindows)" $true ((Test-HarnessUnder "$home1\x" $home1) -eq $IsWindows -and (Test-HarnessUnder "$home1\x" $home1 -Required) -eq $IsWindows)
+    $shouted = (Join-Path $Tmp 'PATHS') + "${sep}x"
+    & $add 'under: a directory that must not be touched is found in any case, on every platform' $true ((Test-HarnessUnder $shouted $home1) -and (& $elsewhere { Test-HarnessUnder $shouted $home1 }))
+    & $add 'under: off Windows a path that has to stay inside does not pass in another case; its own spelling does' $true (
+        (& $elsewhere { Test-HarnessUnder $shouted $home1 -Required }) -eq $false -and (& $elsewhere { Test-HarnessUnder "$home1/x" $home1 -Required }) -and (-not $IsWindows -or (Test-HarnessUnder $shouted $home1 -Required)))
+    $callSites = @(foreach ($f in Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') {
+            $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($call in $tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-HarnessUnder' }, $true)) {
+                "$($f.BaseName)=$(@($call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -ceq 'Required' }).Count)"
+            }
+        }) | Sort-Object -Unique
+    & $add "under: every caller that needs a path to stay inside says -Required, and no other ($($callSites -join ' '))" $true (($callSites -join ' ') -ceq 'Extensions=1 Guard=0 Plugins=1 Renders=1 Scenarios=1 Summary=0')
+
+    $listed = Get-HarnessDefaultCfgSnapshot -Root "$home1/"
+    & $add 'listing: entries are named relative to the root with the separator of the platform' $false ((@($listed.get_Keys()) -join '|') -ceq "locked|locked${sep}b.ini")
+    $seen = { param([string]$Change) @(Get-HarnessCfgChangesSeen -Changed $Change -Unreadable 'locked').Count }
+    & $add 'changes seen: what is below an unreadable directory is no change somebody saw' $false ((& $seen "removed:locked${sep}b.ini") -eq 0 -and (& $seen 'changed:locked') -eq 0)
+    & $add 'changes seen: a name that only starts like it is one, and off Windows so is another case' $true (
+        (& $seen "changed:lockedx${sep}b.ini") -eq 1 -and
+        (Invoke-WithModuleStub 'Get-HarnessCfgChangesSeen' 'Test-HarnessWindows' { $false } { (& $seen "changed:Locked${sep}b.ini") + (& $seen 'changed:Locked') }) -eq 2)
+    $pluginsModule = (Get-Command Install-HarnessPlugins).Module
+    $dropEntry = { param([string]$LeafName) try { & $pluginsModule { param($d, $n) Remove-HarnessPrivateEntry $d $n } $home1 $LeafName } catch { $_.Exception.Message } }
+    [IO.File]::WriteAllText((Join-Path $home1 'old.vst3'), 'x')
+    & $add 'private entry: an entry of the directory is removed' $false ((& $dropEntry 'old.vst3') -ceq (Join-Path $home1 'old.vst3') -and -not (Test-Path -LiteralPath (Join-Path $home1 'old.vst3')))
+    & $add 'private entry: .., a name with either slash and an empty name are refused, nothing is removed' $true (
+        @('..', 'locked/b.ini', 'locked\b.ini', '' | Where-Object { (& $dropEntry $_) -notlike 'refusing to replace*' }).Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $home1 'locked/b.ini')))
+    & $add 'tree scan: files are listed with / on every platform' $false ((@((Get-HarnessTreeScan $home1).Files.get_Keys()) -join '|') -ceq 'locked/b.ini')
+
+    # Only what is asked for the platform is stood in for; on another one it is the real answer
+    $noRun = '*runs REAPER on Windows only*'
+    $newCfg = Join-Path $Tmp 'paths-new-cfg'; $newResults = Join-Path $Tmp 'paths-new-results'
+    $suiteArgs = @{ CfgDir = $home1; Config = (Join-Path $Tmp 'none.json'); PluginDir = $Tmp; ResultDir = $newResults; ReaperExe = (Join-Path $Tmp 'reaper.exe') }
+    $before = Get-TreeFingerprint $home1
+    & $add 'platform: off Windows a run is refused before it reads its configuration, and -Init, the check of a directory and the default REAPER are too' $true (
+        (& $elsewhere { Test-Refused { Invoke-HarnessSuite @suiteArgs } $noRun }) -and (& $elsewhere { Test-Refused { New-HarnessCfgDir $newCfg } $noRun }) -and
+        (& $elsewhere { Test-Refused { Assert-HarnessCfgDir $home1 } $noRun }) -and (& $elsewhere { Test-Refused { Get-HarnessDefaultReaperExe } $noRun }))
+    & $add 'platform: so is whatever has to stay out of the default resource directory (a result directory, its listing)' $true (
+        (& $elsewhere { Test-Refused { Assert-HarnessResultDir $newResults } $noRun }) -and (& $elsewhere { Test-Refused { Get-HarnessDefaultCfgSnapshot } $noRun }))
+    & $add 'platform: the refusals wrote nothing' $true (-not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults) -and (Get-TreeFingerprint $home1) -ceq $before)
+    & $add 'platform: a path with a backslash is refused off Windows, where the system and PowerShell read it as two places' $true (& $elsewhere { Test-Refused { Resolve-HarnessRealPath "$home1\b.ini" } '*backslash*' })
+    $nothingLeft = try { Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = ($IsWindows ? '\\\\' : '/') } $home1 } catch { "threw: $($_.Exception.Message)" }
+    & $add "work path: one of separators only is refused like any other outside ($nothingLeft)" $true ($nothingLeft -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
+    # 'C:' without its separator is the current directory of C, so the root has to keep it: with that directory inside the
+    # work directory, C:\ would pass for a path inside, and -CfgDir D:\ would be another directory than the one named
+    $wasIn = [Environment]::CurrentDirectory
+    $top = [IO.Path]::GetPathRoot($home1)
+    try {
+        [Environment]::CurrentDirectory = $home1
+        $topWhy = Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = $top } $home1
+        $topKept = Remove-HarnessEndSeparator $top
+        if ($IsWindows) { [Environment]::CurrentDirectory = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cwd')).Dir }
+        $topDir = $IsWindows ? (Test-Refused { Assert-HarnessCfgDir $top }) : $true
+    } finally { [Environment]::CurrentDirectory = $wasIn }
+    & $add "work path: the root of the drive is refused when the current directory is inside the work directory ($topWhy)" $true ($topWhy -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
+    & $add '-CfgDir: the root of a drive is refused as itself, also when the current directory there is a configuration directory' $true $topDir
+    & $add 'separators at the end: the root of a drive keeps its own, any other directory loses it, and everything is under the root' $false (
+        $topKept -ceq $top -and (Remove-HarnessEndSeparator ($home1 + [IO.Path]::DirectorySeparatorChar)) -ceq $home1 -and
+        (Test-HarnessUnder $home1 $top -Required) -and -not (Test-HarnessUnder $top $home1 -Required))
+    $lent = New-HarnessTempDir -Prefix 'reaper-harness-paths-'
+    $lentCase = $lent.Substring(0, $lent.Length - 32) + $lent.Substring($lent.Length - 32).ToUpperInvariant() # the prefix is checked on its own
+    if ($IsWindows) {
+        $lentWhy = Invoke-WithModuleStub 'Remove-HarnessTempDir' 'Test-HarnessWindows' { $false } { Remove-HarnessTempDir $lentCase }
+        & $add 'temporary directory: off Windows one of another case is not this process''s to delete' $true ($lentWhy -like '*not created by*' -and (Test-Path -LiteralPath $lent))
+        & $add 'temporary directory: on Windows it is the same directory, and deleted' $false ($null -eq (Remove-HarnessTempDir $lentCase) -and -not (Test-Path -LiteralPath $lent))
+    } else {
+        # A backslash in a name and a directory of another case: neither can be made on Windows
+        [IO.File]::WriteAllText("$home1/locked\b.ini", 'another')
+        & $add 'tree scan: a name with a backslash is not taken for the file in the directory of that name' $true ((@((Get-HarnessTreeScan $home1).Files.get_Keys()) -join '|') -ceq 'locked/b.ini|locked\b.ini')
+        & $add 'changes seen: a name with a backslash is not below the unreadable directory' $true ((& $seen 'changed:locked\b.ini') -eq 1)
+        [IO.File]::Delete("$home1/locked\b.ini")
+        $made = -not (Test-Path -LiteralPath $lentCase) # it exists already where the volume ignores case
+        if ($made) { $null = [IO.Directory]::CreateDirectory($lentCase) }
+        & $add "temporary directory: one of another case is not this process's to delete$($made ? '' : ' (this volume ignores case; not run for real)')" $true (-not $made -or ((Remove-HarnessTempDir $lentCase) -like '*not created by*' -and (Test-Path -LiteralPath $lentCase)))
+        if ($made -and (Test-Path -LiteralPath $lentCase)) { [IO.Directory]::Delete($lentCase) }
+        & $add 'temporary directory: its own is deleted' $false ($null -eq (Remove-HarnessTempDir $lent) -and -not (Test-Path -LiteralPath $lent))
+    }
+
+    # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
+    # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
+    $entry = { param([string]$ScriptLeaf, [string[]]$Options) Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments (@('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot $ScriptLeaf)) + $Options) }
+    & $add '-ReaperExe: a path that is given is taken as it is, and an empty one is a usage error, never the default' $true (
+        (Get-HarnessReaperExe @{ ReaperExe = 'D:\R\reaper.exe' }) -ceq 'D:\R\reaper.exe' -and (Test-Usage { Get-HarnessReaperExe @{ ReaperExe = '' } } '*-ReaperExe needs the path*') -and
+        (Test-Usage { Get-HarnessReaperExe @{ ReaperExe = ' ' } } '*-ReaperExe needs the path*'))
+    $savedFiles = $env:ProgramFiles
+    try {
+        $env:ProgramFiles = $Tmp
+        if ($IsWindows) { & $add '-ReaperExe: the default is REAPER (x64) in ProgramFiles' $false ((Get-HarnessDefaultReaperExe) -ceq "$Tmp\REAPER (x64)\reaper.exe") }
+        $env:ProgramFiles = $null
+        if ($IsWindows) { & $add '-ReaperExe: without ProgramFiles there is no default, and the usage error says what is missing' $true (Test-Usage { Get-HarnessDefaultReaperExe } '*-ReaperExe is required*ProgramFiles*') }
+        $wanted = $IsWindows ? 'USAGE: -ReaperExe is required*' : "REFUSED: $noRun"
+        $within = {
+            param([string]$ScriptLeaf, [hashtable]$Options)
+            $printed = try { & (Join-Path $RepoRoot $ScriptLeaf) @Options 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; $_.Exception.Message }
+            [pscustomobject]@{ Exit = $LASTEXITCODE; Out = $printed; Err = '' }
+        }
+        $viaRun = if ($IsWindows) { & $within 'run.ps1' @{ Config = 'none.json'; CfgDir = $newCfg; PluginDir = $Tmp; ResultDir = $newResults } }
+        else { & $entry 'run.ps1' @('-Config', 'none.json', '-CfgDir', $newCfg, '-PluginDir', $Tmp, '-ResultDir', $newResults) }
+        & $add "entry point: run.ps1 without ProgramFiles starts and exits 64 with the reason, nothing is made (exit $($viaRun.Exit): $("$($viaRun.Out)$($viaRun.Err)".Trim()))" $true (
+            $viaRun.Exit -eq 64 -and $viaRun.Out -clike $wanted -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
+        $viaCheck = & $entry 'doctor.ps1' @('-Config', (Join-Path $RepoRoot 'tests/fixtures/config.json'))
+        & $add "entry point: doctor.ps1 checks a configuration and its extensions (exit $($viaCheck.Exit): $("$($viaCheck.Out)$($viaCheck.Err)".Trim()))" $false ($viaCheck.Exit -eq 0 -and $viaCheck.Out -clike '*[[]OK] configuration*')
+        $extHome = Join-Path $Tmp 'paths-ext'
+        $null = [IO.Directory]::CreateDirectory($extHome)
+        [IO.File]::WriteAllText((Join-Path $extHome 'bad.psm1'), 'throw "cannot start in $PSScriptRoot"')
+        [IO.File]::WriteAllText((Join-Path $extHome 'c.json'), '{ "schema": 1, "name": "x", "extensions": { "modules": ["bad.psm1"] } }')
+        $viaBad = & $within 'doctor.ps1' @{ Config = (Join-Path $extHome 'c.json') }
+        & $add "entry point: doctor.ps1 masks the path in what an extension throws, on every platform (exit $($viaBad.Exit): $($viaBad.Out.Trim()))" $true ($viaBad.Exit -eq 64 -and $viaBad.Out.Trim() -clike "USAGE: *'bad.psm1'*cannot start in <path>")
+        # The try statement of run.ps1 around the self-test, run with a stand-in: the self-test itself is refused off Windows only
+        $selfTry = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'run.ps1'), [ref]$null, [ref]$null)).Find({
+                param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.Body.Find({ param($c) $c -is [System.Management.Automation.Language.CommandAst] -and $c.GetCommandName() -ceq 'Invoke-HarnessSelfTest' }, $true) }, $true)
+        $tryFile = Join-Path $home1 'selftest-try.ps1'
+        [IO.File]::WriteAllText($tryFile, "param([string]`$ThrownText)`nfunction Invoke-HarnessSelfTest { throw `$ThrownText }`n`$CollisionSample = ''; `$ExtraGuiLock = @()`n$($selfTry ? $selfTry.Extent.Text : '')`n")
+        $endsWith = { param([string]$ThrownText) $global:LASTEXITCODE = 0; $shownText = try { & $tryFile $ThrownText 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; '' }; "$LASTEXITCODE $shownText".Trim() }
+        & $add 'entry point: run.ps1 -SelfTest ends with 64 and the reason when the self-test is refused or given a bad option, and throws anything else' $true (
+            (& $endsWith 'REFUSED: a') -ceq '64 REFUSED: a' -and (& $endsWith 'USAGE: b') -ceq '64 USAGE: b' -and (& $endsWith 'boom') -ceq '1')
+        $viaEmpty = & $within 'run.ps1' @{ Config = 'none.json'; CfgDir = $newCfg; PluginDir = $Tmp; ResultDir = $newResults; ReaperExe = '' }
+        & $add "entry point: run.ps1 with an empty -ReaperExe exits 64 and says so, nothing is made (exit $($viaEmpty.Exit): $($viaEmpty.Out.Trim()))" $true (
+            $viaEmpty.Exit -eq 64 -and $viaEmpty.Out -clike 'USAGE: -ReaperExe needs the path*' -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
+        if ($IsWindows) {
+            $fixtures = Join-Path $RepoRoot 'tests/fixtures'
+            $viaPreflight = & $within 'doctor.ps1' @{ CfgDir = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cfg')).Dir; Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins') }
+            & $add "entry point: the preflight of doctor.ps1 without ProgramFiles exits 64 with the same reason (exit $($viaPreflight.Exit))" $true ($viaPreflight.Exit -eq 64 -and $viaPreflight.Out -clike "*`n$wanted")
+            $viaPreEmpty = & $within 'doctor.ps1' @{ CfgDir = (Join-Path $Tmp 'paths-cfg'); Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins'); ReaperExe = '' }
+            & $add "entry point: so does the preflight of doctor.ps1 with an empty -ReaperExe (exit $($viaPreEmpty.Exit))" $true ($viaPreEmpty.Exit -eq 64 -and $viaPreEmpty.Out -clike "*`nUSAGE: -ReaperExe needs the path*")
+        } else {
+            $viaExe = & $entry 'run.ps1' @('-Config', 'none.json', '-CfgDir', $newCfg, '-PluginDir', $Tmp, '-ResultDir', $newResults, '-ReaperExe', '/bin/true')
+            $viaInit = & $entry 'doctor.ps1' @('-CfgDir', $newCfg, '-Init')
+            $viaTest = & $entry 'run.ps1' @('-SelfTest')
+            $viaReport = & $entry 'report.ps1' @('-Result', (Join-Path $newResults 'r.json'))
+            & $add 'entry point: a run with -ReaperExe, doctor.ps1 -Init, report.ps1 and the self-test exit 64 off Windows, nothing is made' $true (
+                @($viaExe, $viaInit, $viaTest, $viaReport | Where-Object { $_.Exit -ne 64 -or $_.Out -clike "REFUSED: $noRun" -eq $false }).Count -eq 0 -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
+        }
+    } finally { $env:ProgramFiles = $savedFiles }
+
+    $scripts = @(Get-ChildItem -LiteralPath $RepoRoot -Filter '*.ps1' -File)
+    $worked = @(foreach ($f in $scripts) { foreach ($d in (Find-ComputedDefaults ([IO.File]::ReadAllText($f.FullName)))) { "$($f.Name): $d" } })
+    & $add "entry scripts: every default in param() is a constant ($($worked -join '; '))" $false ($worked.Count -eq 0 -and @('doctor.ps1', 'report.ps1', 'run.ps1' | Where-Object { $_ -cnotin $scripts.Name }).Count -eq 0)
+    $badDefaults = @(Find-ComputedDefaults 'param([string]$A = (Join-Path $env:ProgramFiles ''x''), [string]$B = $env:HOME, [string]$C = "$HOME/x", [string]$D = [IO.Path]::GetTempPath(), [int]$E = $PID, [string[]]$F = @(Get-Location))')
+    & $add 'entry scripts: a default from the environment, a command, a .NET call or another variable is found' $true ($badDefaults.Count -eq 6)
+    & $add 'entry scripts: constants, empty lists and no default at all are fine; the param() of a function inside is not meant' $false (
+        @(Find-ComputedDefaults 'param([string]$A = '''', [int]$B = -1, [string[]]$C = @(), [bool]$D = $true, $E = $null, $F) function g { param($H = $env:PATH) }').Count -eq 0)
+
+    $own = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1' | ForEach-Object { $_.FullName }) + @($scripts.FullName) + (Join-Path $RepoRoot 'tests/TempDir.psm1')
+    $hard = @(Get-HardSeparatorProblems $own $script:SeparatorsAllowed)
+    & $add "separators: no module or entry script writes a backslash as one, but for the listed strings ($($hard -join '; '))" $false ($hard.Count -eq 0)
+    $faults = @('$p.TrimEnd(''\'')', '$p.TrimEnd(''\'', ''/'') + ''\''', '$p.StartsWith("$q\")', 'Join-Path $p ''Data\x''', '$p -split ''\\''', '$p -replace ''\\'', ''/''', '[regex]::Split($p, ''a\\b'')', '$a = ''^C:\\x''', '"$(Join-Path $p ''b\c'')"', '$p.Replace(''\'', ''/'')')
+    & $add 'separators: a backslash in TrimEnd, a prefix, Join-Path, Replace, a split and a pattern is found, nested in a string too' $true (@($faults | Where-Object { -not @(Find-HardSeparators $_).Count }).Count -eq 0)
+    $putIn = @('$p -replace ''/'', ''\''', '$p -creplace ''/+'', "\"', '[regex]::Replace($p, ''/'', ''\'')', '[regex]::Escape(''a\b'')')
+    & $add 'separators: so is one that -replace or [regex]::Replace puts in, which is no pattern' $true (@($putIn | Where-Object { @(Find-HardSeparators $_).Count -ne 1 }).Count -eq 0)
+    $capitals = @('"$dir\Autosave"', '"$dir\A"', 'Join-Path $p ''\Addons''', '''\Audio'' + $n', '$a = ''\A1\b''', '"$dir^\x"')
+    & $add 'separators: so is one before a name with a capital A, and what follows a variable is not the start of a pattern' $true (@($capitals | Where-Object { @(Find-HardSeparators $_).Count -ne 1 }).Count -eq 0)
+    $fine = @('$p -split ''[\\/]''', '$p -match ''^[A-Z]:[/\\]\d+$''', '"$($e -replace ''\s+'', '' '') x"', '$r = ''\A[a-z]+\z''', '$r = ''\Aruns/\d+\z''', '$p -replace ''\s+'', ''/''', '[regex]::Match($p, ''(\d+)\.x'')', '[regex]::new(''\d+'')', 'Join-Path $p ''Data/x''', '# a\b')
+    & $add 'separators: a pattern that takes both slashes, escapes of a pattern, / and a comment are not' $false (@($fine | Where-Object { @(Find-HardSeparators $_).Count }).Count -eq 0)
+    $sampleFile = Join-Path $home1 'Sample.psm1'
+    [IO.File]::WriteAllText($sampleFile, "`$a = 'Local\x'`n`$b = 'Local\x'`n")
+    $one = , @('Sample.psm1', 'Local\', 'why')
+    & $add 'separators: an entry of the list stands for one string, and one that matches nothing is a problem' $true (
+        (@(Get-HardSeparatorProblems $sampleFile $one) -join '|') -ceq 'Sample.psm1:2: Local\x' -and @(Get-HardSeparatorProblems $sampleFile ($one * 3)).Count -eq 1 -and @(Get-HardSeparatorProblems $sampleFile ($one * 2)).Count -eq 0)
+    [IO.File]::WriteAllText($sampleFile, "`$a = '\Autosave'`n")
+    & $add 'separators: an entry of one or two characters does not stand for a longer text' $true (@(Get-HardSeparatorProblems $sampleFile (, @('Sample.psm1', '\A', 'why'))).Count -eq 2)
+    $cases
+}
+
 # ---------------------------------------------------------------- pure functions
 function New-Facts([hashtable]$Set = @{}) {
     $f = [HarnessCompareFacts]::new()
@@ -5918,8 +6179,8 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'tool JSFX: the block probe counts a block when its last sample has gone through, together with its silent and signal counts' $true (
         $probeBlockAt -gt 0 -and $probeSampleAt -gt $probeBlockAt -and $probeText.Substring($probeBlockAt, $probeSampleAt - $probeBlockAt) -cnotmatch 'gmem\[base \+ [0-6]\]' -and
         $probeText.Substring($probeSampleAt) -cmatch 'i === n \? \(\s*gen \+= 1;\s*gmem\[base \+ 10\] = gen;\s*gmem\[base \+ 0\] \+= 1;\s*gmem\[base \+ 1\] \+= n;\s*lsig \|\| rsig \? \(')
-    & $add 'tool JSFX: the file the feed opens is the one the harness installs (Data\reaper-harness\feed.wav of the private directory)' $false (
-        $feedText -cmatch 'file_open\("reaper-harness/feed\.wav"\)' -and $pluginsText -cmatch "Get-HarnessPrivateSubdir 'Data\\reaper-harness'\) 'feed\.wav'")
+    & $add 'tool JSFX: the file the feed opens is the one the harness installs (Data/reaper-harness/feed.wav of the private directory)' $false (
+        $feedText -cmatch 'file_open\("reaper-harness/feed\.wav"\)' -and $pluginsText -cmatch "Get-HarnessPrivateSubdir 'Data/reaper-harness'\) 'feed\.wav'")
     & $add 'wiring: Invoke-HarnessSuite reads the feed files with the states, before the preflight and before installing anything' $false (
         'Read-HarnessFeeds' -in $suite.Name -and 'Install-HarnessToolJsfx' -in $suite.Name -and (& $at $suite 'Read-HarnessFeeds')[0] -gt (& $at $suite 'Read-HarnessStates')[0] -and (& $at $suite 'Read-HarnessFeeds')[0] -lt (& $at $suite 'Get-HarnessPreflight')[0] -and
         (& $at $suite 'Install-HarnessToolJsfx')[0] -gt (& $at $suite 'Assert-HarnessStateIdentity')[0])
@@ -7295,7 +7556,7 @@ function Invoke-HarnessSelfTest {
         $null = New-Item -ItemType Directory -Path (Join-Path $fakeRoam 'REAPER')
         $env:APPDATA = $fakeRoam # from here on every "default resource directory" is the fake one; the child inherits it
         $groups = @(
-            { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample },
+            { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }

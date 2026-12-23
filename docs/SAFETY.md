@@ -4,6 +4,24 @@ The harness starts a real REAPER on your desktop many times in a row. These are 
 never changes your own REAPER setup, never hides a failure, and never tests something else than the build you
 pointed it at. Every rule has self-test cases (`pwsh run.ps1 -SelfTest`) that turn red when the rule is removed.
 
+## Windows only
+
+The rules below are written for Windows: where the default resource directory is, drive types, file identities, link
+counts, the locks, the watchdog. None of them has been shown to hold on Linux or macOS. So there the tool refuses (exit
+64, `REFUSED: reaper-harness runs REAPER on Windows only: ...`) whatever starts REAPER or has to stay out of the default
+resource directory: a run or a listing, `doctor.ps1` with `-CfgDir`, a report and the self-test. That comes before any
+lock, any start and any change to the private directory, is checked again before every single start, and has no switch
+to override it. `doctor.ps1` with `-Config` alone and `run.ps1 -WriteSchema` need none of these rules and work there.
+Local paths in what they and the refusals print there are masked by the one rule for every platform
+([RESULTS.md](RESULTS.md)).
+
+Paths are taken apart with the separators of the platform: both slash kinds on Windows, `/` alone elsewhere, where a
+backslash is a legal character of a name. The commands of PowerShell read it as a separator there all the same, so a
+path with one names two places, and what is proven about one says nothing about the other: off Windows it is refused
+before its links are resolved. Case is judged by which mistake does no harm. Whether a path is in a directory that must
+not be touched is asked without regard to case on every platform. Whether it stays inside the directory it has to be in
+(extensions, kept files, the values of a launch) is asked with regard to case everywhere but on Windows.
+
 ## Your REAPER configuration is never touched
 
 REAPER does not fail on a `-cfgfile` path that does not exist: it silently falls back to its default resource

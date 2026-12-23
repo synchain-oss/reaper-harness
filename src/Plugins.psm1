@@ -46,12 +46,12 @@ function Stop-Plugin([string]$Why) { throw [System.InvalidOperationException]::n
 
 function Get-HarnessBundleBinary([Parameter(Mandatory)][string]$Bundle) {
     $leaf = Split-Path -Leaf $Bundle
-    Join-Path $Bundle (Join-Path 'Contents\x86_64-win' $leaf)
+    Join-Path $Bundle (Join-Path 'Contents/x86_64-win' $leaf)
 }
 
 function Read-HarnessModuleInfo([Parameter(Mandatory)][string]$Bundle) {
     $leaf = Split-Path -Leaf $Bundle
-    $file = Join-Path $Bundle 'Contents\Resources\moduleinfo.json'
+    $file = Join-Path $Bundle 'Contents/Resources/moduleinfo.json'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
     try { $info = ConvertFrom-HarnessJson ([IO.File]::ReadAllText($file)) -Lenient } catch { Stop-Plugin "$leaf moduleinfo.json cannot be read: $($_.Exception.Message)" }
     if ($info -isnot [System.Collections.IDictionary] -or $info['Classes'] -isnot [object[]]) { return , @() }
@@ -111,7 +111,7 @@ function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles
     $todo.Push($root)
     while ($todo.Count -and $out.FileCount -le $MaxFiles -and $out.DirCount -le $MaxDirs -and -not ($LinkOnly -and ($out.Link -or $out.Unreadable))) {
         $i = $todo.Pop()
-        $rel = [IO.Path]::GetRelativePath($parent, $i.FullName).Replace('\', '/')
+        $rel = [IO.Path]::GetRelativePath($parent, $i.FullName).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
         if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { if (-not $out.Link) { $out.Link = $rel }; continue }
         if (-not $out.Loadable -and $i.Name -match '\.(dll|vst3|clap)$') { $out.Loadable = $rel }
         if ($i -is [IO.DirectoryInfo]) {
@@ -192,7 +192,7 @@ function Get-HarnessSha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Al
 # ('x.dll.', '..', '...' and the like, which can lead to Into itself or above it).
 function Remove-HarnessPrivateEntry([string]$Into, [string]$Name) {
     $dst = Join-Path $Into $Name
-    $exact = $Name -and $Name -notmatch '[\\/]' -and [IO.Path]::GetFullPath($dst) -ceq ([IO.Path]::GetFullPath($Into).TrimEnd('\') + '\' + $Name)
+    $exact = $Name -and $Name -notmatch '[\\/]' -and [IO.Path]::GetFullPath($dst) -ceq [IO.Path]::Join([IO.Path]::GetFullPath($Into), $Name)
     if (-not $exact) { throw "refusing to replace '${Name}': not a name of an entry inside the private plugins directory" }
     if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
     $dst
@@ -228,10 +228,10 @@ function Install-HarnessPlugins {
     param([Parameter(Mandatory)]$Plugins, [Parameter(Mandatory)][string]$PluginDir, [switch]$AnyClass)
     $cfgDir = Get-HarnessPinnedCfgDir
     $target = Join-Path $cfgDir 'plugins'
-    if (-not (Test-HarnessUnder $target $cfgDir)) { throw "the private plugins directory is not inside the configuration directory" }
+    if (-not (Test-HarnessUnder $target $cfgDir -Required)) { throw "the private plugins directory is not inside the configuration directory" }
     $null = New-Item -ItemType Directory -Force -Path $target
     $vst3 = @($Plugins.get_Values() | Where-Object { $_.Kind -ne 'jsfx' })
-    $kept = Join-Path (Get-HarnessPrivateSubdir 'Data\reaper-harness') 'resources.txt'
+    $kept = Join-Path (Get-HarnessPrivateSubdir 'Data/reaper-harness') 'resources.txt'
     if (Test-Path -LiteralPath $kept -PathType Leaf) { foreach ($n in @([IO.File]::ReadAllLines($kept) | Where-Object { $_ })) { $null = Remove-HarnessPrivateEntry $target $n } }
     $names = @($vst3 | ForEach-Object { @($_.PSObject.Properties['Resources'] ? $_.Resources : @()) } | Sort-Object -Unique)
     [IO.File]::WriteAllLines($kept, [string[]]$names, [Text.UTF8Encoding]::new($false))
@@ -270,7 +270,7 @@ function Get-HarnessJsfxInfo([Parameter(Mandatory)][string]$Name) {
 function Get-HarnessPrivateSubdir([Parameter(Mandatory)][string]$Relative) {
     $cfgDir = Get-HarnessPinnedCfgDir
     $target = Join-Path $cfgDir $Relative
-    if (-not (Test-HarnessUnder $target $cfgDir)) { throw "the private $Relative directory is not inside the configuration directory" }
+    if (-not (Test-HarnessUnder $target $cfgDir -Required)) { throw "the private $Relative directory is not inside the configuration directory" }
     $null = New-Item -ItemType Directory -Force -Path $target
     $target
 }
@@ -278,7 +278,7 @@ function Get-HarnessPrivateSubdir([Parameter(Mandatory)][string]$Relative) {
 # Copies one JSFX of the tool into Effects\reaper-harness\ of the private configuration directory; returns its info.
 function Copy-HarnessJsfx([Parameter(Mandatory)][string]$Name) {
     $info = Get-HarnessJsfxInfo $Name
-    $dst = Join-Path (Get-HarnessPrivateSubdir 'Effects\reaper-harness') "$Name.jsfx"
+    $dst = Join-Path (Get-HarnessPrivateSubdir 'Effects/reaper-harness') "$Name.jsfx"
     Copy-Item -LiteralPath $info.Source -Destination $dst -Force
     if ((Get-HarnessSha256 $dst) -cne $info.Sha256) { Stop-Plugin "$Name.jsfx changed while it was being copied" }
     $info
@@ -308,7 +308,7 @@ function Install-HarnessToolJsfx {
 # (relative to the Data directory; measured on REAPER 7.82), so the JSFX file and its hash never change. Replaced
 # before every transport launch.
 function Install-HarnessFeedWav([Parameter(Mandatory)][string]$Source) {
-    $dst = Join-Path (Get-HarnessPrivateSubdir 'Data\reaper-harness') 'feed.wav'
+    $dst = Join-Path (Get-HarnessPrivateSubdir 'Data/reaper-harness') 'feed.wav'
     $sha = Get-HarnessSha256 $Source
     Copy-Item -LiteralPath $Source -Destination $dst -Force
     if ((Get-HarnessSha256 $dst) -cne $sha) { throw 'the feed source changed while it was being copied' }
@@ -389,7 +389,7 @@ function Update-HarnessScanCacheText {
 # directories when they are missing, so they are written explicitly before the private directory.
 function Get-HarnessPluginPathValue {
     param([AllowEmptyString()][string]$Current = '', [Parameter(Mandatory)][string]$Private)
-    $same = { param($a, $b) [string]::Equals($a.TrimEnd('\'), $b.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) }
+    $same = { param($a, $b) [string]::Equals($a.TrimEnd([IO.Path]::DirectorySeparatorChar), $b.TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) }
     $parts = [Collections.Generic.List[string]]::new()
     foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         if (& $same ([Environment]::ExpandEnvironmentVariables($p)) $Private) { continue }
@@ -421,7 +421,7 @@ function Get-HarnessForeignScanDirs {
     $listed = $m.Success ? @($m.Groups[1].Value.Trim() -split ';' | Where-Object { $_ }) : @()
     $found = [Collections.Generic.List[string]]::new()
     foreach ($d in @($listed) + $script:SystemVst3Dirs) {
-        $x = [Environment]::ExpandEnvironmentVariables($d).TrimEnd('\')
+        $x = [Environment]::ExpandEnvironmentVariables($d).TrimEnd([IO.Path]::DirectorySeparatorChar)
         if (-not $x -or -not [IO.Path]::IsPathRooted($x)) { continue }
         if ([string]::Equals([IO.Path]::GetFullPath($x), [IO.Path]::GetFullPath($privateDir), [StringComparison]::OrdinalIgnoreCase)) { continue }
         if (-not ($found | Where-Object { [string]::Equals($_, $x, [StringComparison]::OrdinalIgnoreCase) })) { $found.Add($x) }
@@ -445,7 +445,7 @@ function Get-HarnessScanItems([string[]]$Dirs) {
             foreach ($c in $children) {
                 $isDir = $c -is [IO.DirectoryInfo]
                 if ($c.Name -match '\.vst3$') {
-                    $bin = $isDir ? (Join-Path $c.FullName (Join-Path 'Contents\x86_64-win' $c.Name)) : $c.FullName
+                    $bin = $isDir ? (Get-HarnessBundleBinary $c.FullName) : $c.FullName
                     if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { continue }
                 } elseif (-not $isDir -and $c.Name -match '\.dll$') {
                     $bin = $c.FullName
