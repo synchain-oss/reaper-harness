@@ -619,7 +619,10 @@ function Get-HarnessModuleCheck {
     $notShown = 0 # launches with an entry in unseen
     $unscanned = [Collections.Generic.List[string]]::new()
     $unseen = [Collections.Generic.List[string]]::new()
+    # The two kinds of unseen: another plugin binary was there instead, or none was. Two launches can have the same name
+    # (both renders of a repeat), so the one list cannot be told from the other by its texts
     $replaced = [Collections.Generic.List[string]]::new()
+    $absent = [Collections.Generic.List[string]]::new()
     foreach ($launch in $Ctx.LaunchLog) {
         $launchName = @($launch.Scenario, $launch.Label | Where-Object { $_ }) -join ' '
         $known = $null -ne $launch.Plugins -and -not @($launch.Plugins | Where-Object { -not ($Ctx.Installed.ContainsKey($_) -or $Ctx.Jsfx.ContainsKey($_)) }).Count
@@ -629,13 +632,13 @@ function Get-HarnessModuleCheck {
         if ($launch.ModuleScans -le 0) { if ($given.Count) { $unscanned.Add($launchName) }; continue }
         $scanned++
         $v = Get-HarnessModuleVerdict -Expected $expected -Seen $launch.Modules -SameFile $same
-        foreach ($k in $v.Binaries.get_Keys()) { if ($v.Binaries[$k] -eq 'Foreign') { $null = $foreign.Add("$k ($($launch.Label))") } }
+        foreach ($k in $v.Binaries.get_Keys()) { if ($v.Binaries[$k] -eq 'Foreign') { $null = $foreign.Add("$k ($(Hide-HarnessPaths $launch.Label))") } } # an extension names its launches as it likes
         if (-not $known -or $launch.Status -cne 'Exited') { continue }
         $unseenBefore = $unseen.Count
         foreach ($leaf in $given) {
             if ($v.Binaries[$leaf] -cne 'Unseen') { continue }
             $unseen.Add("$leaf ($launchName)")
-            if ($strangers.Count) { $replaced.Add("$leaf ($launchName)") }
+            ($strangers.Count ? $replaced : $absent).Add("$leaf ($launchName)")
         }
         if ($unseen.Count -gt $unseenBefore) { $notShown++ }
     }
@@ -646,7 +649,7 @@ function Get-HarnessModuleCheck {
         if ($replaced.Count) { "a tested binary was never seen loaded and another plugin binary was, in the same launch: $(& $some $replaced)" }
     )
     $detail = if ($why.Count) {
-        ($why -join '; ') + (($unseen.Count -gt $replaced.Count) ? "; the module list was read and never showed $(& $some @($unseen | Where-Object { $_ -cnotin $replaced }))" : '')
+        ($why -join '; ') + ($absent.Count ? "; the module list was read and never showed $(& $some $absent)" : '')
     } elseif (-not $expected.get_Count()) { "no plugin binary to check (only JSFX) in $($Ctx.LaunchLog.Count) launches" }
     elseif ($notShown) { "$notShown of $($Ctx.LaunchLog.Count) launches never showed a tested binary they had to load, though their module lists were read: $(& $some $unseen); none was seen loaded from anywhere but the private copy" }
     else { "no tested binary was loaded from anywhere but the private copy in $($Ctx.LaunchLog.Count) launches" }

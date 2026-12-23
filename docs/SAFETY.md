@@ -436,9 +436,10 @@ A binary that a launch had to load and that its list, though read, never showed 
 down (`unseen`), the detail then opens with how many launches that was, and it does not change the status by itself: a
 short render, or a cycle of an `instances` scenario (a tenth of a second), can load and drop a plugin between two
 polls, so its absence says nothing about which file it was, and the learn launch, which waits for its plugins and is
-INCOMPLETE for one it never saw, has proven which file that name leads to. How often a real launch goes by without
-showing its plugins has not been measured, so a PASS with entries in `unseen` says less than one without. But when such
-a launch ended on its own and its list showed another `.vst3` or `.clap` binary, one that is none of the tested ones,
+INCOMPLETE for one it never saw, has proven which file that name leads to. In two full rounds of
+[examples/scvb](../examples/scvb/reaper-harness.json) on REAPER 7.82, 99 launches each, every launch showed the plugins
+it had to load, so an entry in `unseen` is unusual, and a PASS with one says less than one without. But when such a
+launch ended on its own and its list showed another `.vst3` or `.clap` binary, one that is none of the tested ones,
 that file may have been loaded in place of the private copy, and the module check is INCOMPLETE.
 
 ## Keeping other plugins out

@@ -807,6 +807,9 @@ function Get-HostCases {
     $r = & $check @($learned, $rendered, (& $launchRow 'two' 'render' @('js', 'b') 0), (& $launchRow 'three' 'device' @('a') 0))
     & $add "module check: a launch with a tested binary whose module list was never read is INCOMPLETE and named, whatever the others showed ($($r.Detail))" $true (
         $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '2 of 4 launches *never read*: two render, three device' -and $r.Facts.launches -eq 4 -and $r.Facts.scanned -eq 2 -and ($r.Facts.unscanned -join '|') -ceq 'two render|three device')
+    $stuckRows = @(foreach ($endedAs in 'Modal', 'Timeout', 'Killed') { & $check @($learned, (& $launchRow 'stuck' 'render' @('a') 0 @() $endedAs)) })
+    & $add "module check: how the launch ended makes no difference to that: one that a dialog or the watchdog ended had to be looked into too ($(@($stuckRows | ForEach-Object { $_.Status }) -join ', '))" $true (
+        @($stuckRows | Where-Object { $_.Status -ceq 'INCOMPLETE' -and ($_.Facts.unscanned -join '|') -ceq 'stuck render' }).Count -eq 3)
     $r = & $check @($learned, (& $launchRow 'mine' 'my-step' $null 0))
     & $add 'module check: a step that did not say which plugins it loads counts as one that had them all: never read is INCOMPLETE' $true ($r.Status -ceq 'INCOMPLETE' -and ($r.Facts.unscanned -join '|') -ceq 'mine my-step')
     # An extension can misspell an id, or give a REAPER name or an empty text for one: that must not read as "no tested binary"
@@ -831,11 +834,16 @@ function Get-HostCases {
     $r = & $check @($learned, (& $launchRow 'swapped' 'render' @('a') 5 @($twin)))
     & $add "module check: a binary never shown while another plugin binary was loaded in that launch is INCOMPLETE: the other may have taken its place ($($r.Detail))" $true (
         $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '*another plugin binary*: A.vst3 (swapped render); 1 other plugin binaries were loaded' -and ($r.Facts.unseen -join '|') -ceq 'A.vst3 (swapped render)' -and $r.Facts.otherPlugins -eq 1)
+    $r = & $check @($learned, (& $launchRow 'again' 'render' @('a') 5 @($twin)), (& $launchRow 'again' 'render' @('a') 5))
+    & $add "module check: of two launches with the same name, one with another binary in its place and one with none, both are told ($($r.Detail))" $true (
+        $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '*another plugin binary*: A.vst3 (again render); the module list was read and never showed A.vst3 (again render); 1 other*' -and @($r.Facts.unseen).Count -eq 2)
     $r = & $check @($learned, (& $launchRow 'beside' 'render' @('a') 5 @($exp['A.vst3'], $twin)))
     & $add 'module check: another plugin binary beside the private copy is counted, not judged' $false ($r.Status -ceq 'PASS' -and $r.Facts.otherPlugins -eq 1)
     $r = & $check @((& $launchRow 'one' 'render' @('a') 5 @('S:\VST3\A.vst3')), (& $launchRow 'two' 'render' @('b') 0))
     & $add 'module check: a file of the same name from elsewhere is INCOMPLETE as before, and a list never read is named next to it' $true (
         $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike 'a tested binary was loaded from outside the private plugins directory: A.vst3 (render); *never read*: two render*' -and ($r.Facts.foreign -join '|') -ceq 'A.vst3 (render)')
+    $r = & $check @(& $launchRow 'mine' 'load D:\my files\x' @('a') 5 @('S:\VST3\A.vst3'))
+    & $add "module check: a path in the name an extension gave its launch is masked in the list of files from elsewhere ($($r.Facts.foreign -join '|'))" $true (($r.Facts.foreign -join '|') -ceq 'A.vst3 (load <path>)' -and $r.Detail -cnotlike '*my files*')
     $r = & $check @(foreach ($n in 1..11) { & $launchRow "s$n" 'render' @('a') 0 })
     & $add 'module check: the detail names the first eight launches and says how many more, the facts have them all' $true ($r.Detail -clike '*: s1 render, *, s8 render and 3 more' -and @($r.Facts.unscanned).Count -eq 11)
     # A read that was refused (another user's process, one that is starting or exiting)
