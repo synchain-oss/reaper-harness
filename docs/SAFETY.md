@@ -71,7 +71,7 @@ is always the element right after `-cfgfile`. Before the start, `-ReaperArgs` ho
 quoting for itself, which would hand REAPER literal quotes) or naming the `-cfgfile` switch again is refused.
 
 Before and after every round the harness lists `%APPDATA%\REAPER` (file sizes and write times, read only), and the
-self-test does so before and after it runs. If anything was seen to change the round is FAIL and no further round runs. A file or
+full self-test does so before and after it runs. If anything was seen to change the round is FAIL and no further round runs. A file or
 directory that cannot be listed is recorded as `unreadable` (the directory itself under the name `.`), and a comparison
 with anything unreadable on either side is not "unchanged", also when both listings say the same: what cannot be read
 cannot be proven to have stayed as it was. The comparison names those entries. A round where that happens is

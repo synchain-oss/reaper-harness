@@ -884,8 +884,9 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
         $ownScratch = New-SelfTestScratch
         $realPlace = [IO.Path]::GetDirectoryName($ownScratch) -ceq (Resolve-HarnessRealPath $behind) -and $ownScratch.StartsWith((Get-SelfTestStalePrefix), [StringComparison]::Ordinal)
         $ownGone = $null -eq (Remove-HarnessTempDir $ownScratch) -and -not (Test-Path -LiteralPath $ownScratch)
-    } finally { [Environment]::SetEnvironmentVariable($tempName, $savedTemp); Remove-DirLink $toBehind }
-    & $add 'temporary directory: behind a link the scratch directory of the self-test has its real path, its leftovers are known by it, and it is deleted' $true ($realPlace -and $ownGone)
+    } finally { [Environment]::SetEnvironmentVariable($tempName, ($null -eq $savedTemp ? [NullString]::Value : $savedTemp)); Remove-DirLink $toBehind }
+    & $add 'temporary directory: behind a link the scratch directory of the self-test has its real path, its leftovers are known by it, and it is deleted; the variable is as before' $true (
+        $realPlace -and $ownGone -and [Environment]::GetEnvironmentVariable($tempName) -ceq $savedTemp)
 
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
@@ -5806,15 +5807,41 @@ function Get-CaptureCases([string]$Tmp, [string]$RepoRoot) {
 }
 
 # ---------------------------------------------------------------- wiring
+# What a condition comes to off Windows, whatever else is in it: $true, $false, or $null when that depends on the rest.
+# Anything else about $IsWindows than -not, -and and -or counts as $false: rather a case too many under suspicion.
+function Get-TruthOffWindows([System.Management.Automation.Language.Ast]$Condition) {
+    $at = $Condition
+    while ($true) {
+        if ($at -is [System.Management.Automation.Language.PipelineAst] -and $at.PipelineElements.Count -eq 1) { $at = $at.PipelineElements[0] }
+        elseif ($at -is [System.Management.Automation.Language.CommandExpressionAst]) { $at = $at.Expression }
+        elseif ($at -is [System.Management.Automation.Language.ParenExpressionAst]) { $at = $at.Pipeline }
+        else { break }
+    }
+    $isIt = { param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'IsWindows' }
+    if (-not $at.Find($isIt, $true)) { return $null }
+    if ($at -is [System.Management.Automation.Language.UnaryExpressionAst] -and "$($at.TokenKind)" -in 'Not', 'Exclaim') {
+        $negated = Get-TruthOffWindows $at.Child
+        return $null -eq $negated ? $null : -not $negated
+    }
+    if ($at -is [System.Management.Automation.Language.BinaryExpressionAst] -and "$($at.Operator)" -in 'And', 'Or') {
+        $sides = @((Get-TruthOffWindows $at.Left), (Get-TruthOffWindows $at.Right))
+        $decides = "$($at.Operator)" -eq 'Or' # one side of this value settles it
+        if (@($sides | Where-Object { $null -ne $_ -and $_ -eq $decides }).Count) { return $decides }
+        return @($sides | Where-Object { $null -eq $_ }).Count ? $null : -not $decides
+    }
+    $false
+}
+
 # The lines on which an if about $IsWindows adds a case on Windows only: elsewhere nobody would see that it is missing.
 # Such a case goes through Get-WindowsCase. One added off Windows only is fine.
 function Find-WindowsOnlyCases([System.Management.Automation.Language.Ast]$GroupTree) {
     foreach ($choice in $GroupTree.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] }, $true)) {
-        $restIsWindows = $false # after a "-not $IsWindows" the other branches are left to Windows
+        $restIsWindows = $false # after a branch that is always taken off Windows the others are left to Windows
         $bodies = @(
             foreach ($clause in $choice.Clauses) {
-                if ($restIsWindows -or $clause.Item1.Extent.Text -clike '$IsWindows*') { $clause.Item2 }
-                if ($clause.Item1.Extent.Text -clike '-not $IsWindows*') { $restIsWindows = $true }
+                $truth = Get-TruthOffWindows $clause.Item1
+                if ($restIsWindows -or $truth -eq $false) { $clause.Item2 }
+                if ($truth) { $restIsWindows = $true }
             }
             if ($restIsWindows -and $choice.ElseClause) { $choice.ElseClause }
         )
@@ -6324,6 +6351,12 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'wiring: a case added in an if on Windows, or in what an if off Windows leaves to it, is found; one added off Windows, everywhere or by Get-WindowsCase is not' $true (
         (& $linesOf "if (`$IsWindows) {`n & `$add 'a' `$true `$true }") -ceq '2' -and (& $linesOf "if (-not `$IsWindows) { `$b = 1 }`nelse { `$cases.Add(`$b) }") -ceq '2' -and
         (& $linesOf "if (-not `$IsWindows) { & `$add 'a' `$true `$true }; if (`$IsWindows) { `$b = 1 } else { & `$add 'c' `$true `$true }; & `$add 'd' `$true `$true; `$cases.Add((Get-WindowsCase 'e' `$true { `$true }))") -ceq '')
+    $flaggedIn = { param([string[]]$Heads) @(foreach ($head in $Heads) { "$((& $linesOf "$head {`n & `$add 'a' `$true `$true }") -ceq '2')" }) -join ',' }
+    & $add 'wiring: that check sees through brackets, both spellings of not, -and with something else, elseif, and is wary of other comparisons' $true ('True,True,True,True,True,True,True' -ceq (& $flaggedIn @(
+                'if (($IsWindows))', 'if ($made -and $IsWindows)', 'if (-not (-not $IsWindows))', 'if (!$IsWindows) { $b = 1 } else', 'if (-not $IsWindows -or $made) { $b = 1 } elseif ($made)',
+                'if ($made) { $b = 1 } elseif ($IsWindows -and $made)', 'if ($IsWindows -eq $true)')))
+    & $add 'wiring: that check leaves alone what can be added off Windows as well' $false ('False,False,False,False,False' -ceq (& $flaggedIn @(
+                'if ($made)', 'if ($IsWindows -or $made)', 'if (-not $IsWindows -and $made)', 'if (-not $IsWindows -and $made) { $b = 1 } else', 'if ($made) { $b = 1 } else')))
     # Every source file starts with the licence identifier
     $noSpdx = @(Get-ChildItem -LiteralPath $RepoRoot -Recurse -File -Include '*.ps1', '*.psm1', '*.lua' | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and -not (@(Get-Content -LiteralPath $_.FullName -TotalCount 5) -match 'SPDX-License-Identifier: MIT') } | ForEach-Object { $_.Name })
     & $add "licence: every script names its SPDX licence in its first lines ($($noSpdx -join ', '))" $false ($noSpdx.Count -eq 0)
@@ -7609,7 +7642,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 9; 'Get-WiringCases' = 76; 'Get-SummaryCases' = 11
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 9; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
 }
 
 # What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the
