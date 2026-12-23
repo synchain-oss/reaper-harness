@@ -3,7 +3,8 @@
 Windows only, PowerShell 7.4 or later, an installed REAPER 7 (x64) and a REAPER licence under REAPER's own terms. The
 scripts start on Linux and macOS too, but refuse to run REAPER there ([SAFETY.md](SAFETY.md#windows-only)). The harness
 drives REAPER in a real desktop session; run it on a machine you are logged in to, not over SSH or as a scheduled task,
-and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs on any Windows machine.
+and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs on any Windows machine; a
+[part of it](#self-test) needs no Windows either.
 
 ## 1. Create a private configuration directory
 
@@ -390,9 +391,21 @@ refuses an option given without its value and exits 1.
 
 ```powershell
 pwsh run.ps1 -SelfTest [-ExtraGuiLock Local\Other-gui]
+pwsh run.ps1 -SelfTest -Portable
 ```
 
-About 350 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
+Well over 1500 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
 under the system temporary directory and compares a listing of the real default resource directory before and
 after. Some cases show real message boxes for a moment; they take the GUI locks like a real run.
 `-CollisionSample <file.ps1>` additionally checks that a script you know to have a case collision is caught.
+
+The full self-test is refused on Linux and macOS (exit 64). `-Portable` runs the groups that need nothing of Windows, on
+every platform: paths, masking, the configuration, the comparer, projects, learning and more. It needs no desktop, takes
+no GUI lock and does not look at the default resource directory. It says nothing about the guards, the watchdog, the
+locks, the dialogs or `report.ps1`, so on Windows it does not replace the full self-test. CI runs it on Linux; it has not
+been run on macOS yet.
+
+The last line says what ran and where, for example `reaper-harness self-test, portable part, on Linux: passed (1500 cases
+ran, 0 failed, 18 not run for real on this platform; ...)`. A case about something this machine or platform does not have
+keeps its line, which says `not run for real`, and is counted there. Each portable group has a number of cases that must
+have run for real (`PortableGroups` in `tests/SelfTest.psm1`): fewer is a failure, so a group cannot disappear unseen.

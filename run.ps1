@@ -12,7 +12,8 @@
 #   pwsh run.ps1 -List classes -Config ... -CfgDir ... -PluginDir ... -ResultDir ... [-ListPlugin <id,id...>]
 #                lists the classes REAPER shows for the configured VST3 plugins (one launch under every guard)
 #   pwsh run.ps1 -SelfTest [-ExtraGuiLock <Local\name>]... [-CollisionSample <a .ps1 with variable names that differ only
-#                by case>]   no REAPER needed; its dialog cases take the GUI locks like a real run
+#                by case>] [-Portable]   no REAPER needed; its dialog cases take the GUI locks like a real run. Windows
+#                only, but for -Portable: the part of it that runs on every platform, without a desktop or a GUI lock
 #   pwsh run.ps1 -WriteSchema    regenerates schema/config.schema.json from the validator in src/Config.psm1
 # -CfgDir only accepts an explicit absolute path holding the sentinel written by doctor.ps1 -Init; the default REAPER
 # resource directory (%APPDATA%\REAPER) is never touched, and -ResultDir may not be in it either.
@@ -45,15 +46,17 @@ param(
     [string]$ListParamFile = '',
     [string]$ListValues = '',
     [switch]$SelfTest,
+    [switch]$Portable,
     [string]$CollisionSample = '',
     [switch]$WriteSchema
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($Portable -and -not $SelfTest) { Write-Host 'USAGE: -Portable goes with -SelfTest: it picks the part of the self-test that runs on every platform'; exit 64 }
 if ($SelfTest) {
     Import-Module (Join-Path $PSScriptRoot 'tests/SelfTest.psm1') -ErrorAction Stop
-    try { exit (Invoke-HarnessSelfTest -RepoRoot $PSScriptRoot -CollisionSample $CollisionSample -ExtraGuiLock $ExtraGuiLock) }
+    try { exit (Invoke-HarnessSelfTest -RepoRoot $PSScriptRoot -CollisionSample $CollisionSample -ExtraGuiLock $ExtraGuiLock -PortableOnly:$Portable) }
     catch { if ($_.Exception.Message -like 'REFUSED:*' -or $_.Exception.Message -like 'USAGE:*') { Write-Host $_.Exception.Message; exit 64 }; throw }
 }
 if ($WriteSchema) {

@@ -67,6 +67,17 @@ node scripts/check-commits.mjs commits --range origin/dev..HEAD --tier fork --ne
   or `git config harness.lunaSdk`: only then are files without such a sign compared with it too. A false positive has no
   exemption: rename the file for `sdk-name`, reword the text for the other rules.
 
+The harness's own self-test needs PowerShell 7.4 or later and no REAPER. CI runs both:
+
+```sh
+pwsh run.ps1 -SelfTest                     # everything, on Windows; the dialog cases need a desktop (job self-test-windows)
+pwsh run.ps1 -SelfTest -Portable           # the part that needs no Windows, on any platform (job self-test-linux)
+```
+
+- A change to `src/`, `tests/` or an entry script needs the full one. A new case in a portable group runs on Linux as well;
+  one about something only Windows has goes through `Get-WindowsCase`, which keeps its line there and counts it as not run.
+  Raise the group's number in `PortableGroups` (`tests/SelfTest.psm1`) by the cases that run everywhere.
+
 ## 5. Changes that will be rejected
 
 - **Touching REAPER's default resource directory.** The harness only ever starts REAPER with `-cfgfile` pointing at

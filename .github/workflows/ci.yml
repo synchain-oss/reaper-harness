@@ -9,6 +9,9 @@
 #   self-test-windows  the tool's own self-test on Windows (pwsh run.ps1 -SelfTest): guards, watchdog, dialog
 #                      handling, locks and the WAV comparer, with stand-ins for REAPER. REAPER is neither installed
 #                      nor started, and the job holds no secret, so it runs the same on fork PRs
+#   self-test-linux    the part of the self-test that runs on every platform (pwsh run.ps1 -SelfTest -Portable): paths,
+#                      masking, configuration, comparer and the rest that needs no Windows. The only run of the rules
+#                      that apply off Windows alone. No secret either
 #   harness-gate       needs every other job and runs with if: always(): any failure, cancellation or skip turns it
 #                      red. This is the check the rulesets require (.github/required-checks.json), so a job added
 #                      here only counts once it is in its needs (check-workflows.mjs fails when one is left out).
@@ -154,10 +157,34 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File run.ps1 -SelfTest
 
+  # pwsh comes with the image; this job installs nothing. Cases about Windows alone say in their label that they did not
+  # run, and the summary line counts them. A group that ran fewer cases than its number in tests/SelfTest.psm1 is red.
+  self-test-linux:
+    name: self-test-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PowerShell version (7.4 or later)
+        shell: pwsh
+        run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion) on $($PSVersionTable.OS)"
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') {
+            Write-Host "::error::the runner image has PowerShell $($PSVersionTable.PSVersion); run.ps1 needs 7.4 or later"
+            exit 1
+          }
+      - name: Self-test, portable part (no REAPER)
+        shell: pwsh
+        run: pwsh -NoProfile -File run.ps1 -SelfTest -Portable
+
   # A new job goes above this line, and its id into the needs below.
   harness-gate:
     name: harness-gate
-    needs: [compliance, self-test-windows]
+    needs: [compliance, self-test-windows, self-test-linux]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
