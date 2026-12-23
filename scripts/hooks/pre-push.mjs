@@ -13,7 +13,7 @@
 //   4. gitleaks over the same commits, its version equal to .gitleaks-version (HARNESS_GITLEAKS or
 //      git config harness.gitleaks).
 //   5. No file of the LUNA Builder SDK in the same commits (check-sdk.mjs), compared with the developer's own copy when
-//      HARNESS_LUNA_SDK or git config harness.lunaSdk names one.
+//      HARNESS_LUNA_SDK or git config harness.lunaSdk names one. Without one the push says that only signs were looked for.
 //   node scripts/hooks/pre-push.mjs <remote name> <URL>   (ref update lines on stdin)
 //   node scripts/hooks/pre-push.mjs --self-test
 
@@ -22,7 +22,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { MAINTAINER, checkBranch, checkMessage } from "../check-commits.mjs";
 import { formatFinding, scanCommits } from "../check-privacy.mjs";
-import { localSdk, scanSdkCommits } from "../check-sdk.mjs";
+import { SIGNS_ONLY, localSdk, scanSdkCommits } from "../check-sdk.mjs";
 import { scanRange } from "../check-secrets.mjs";
 import { FAKE_NEEDLE, loadPersonalNeedles, mask, redact, scan } from "../lib/privacy-needles.mjs";
 import * as kit from "../lib/check-kit.mjs";
@@ -89,7 +89,7 @@ function gitleaksCheck(revArgs, cwd, env) {
     return r.ok ? [] : r.message.trim().split("\n").map((l) => `  ${l}`);
 }
 
-export function prePush({ updates, remote, url, cwd, env, needles, login = () => ghLogin(env) }) {
+export function prePush({ updates, remote, url, cwd, env, needles, login = () => ghLogin(env), note = () => {} }) {
     const errors = [];
     for (const [, localSha, remoteRef, remoteSha] of updates) {
         errors.push(...checkRef(remoteRef, { env, personal: needles }));
@@ -120,7 +120,9 @@ export function prePush({ updates, remote, url, cwd, env, needles, login = () =>
         }
         errors.push(...scanCommits(revArgs, cwd, needles, { messages: false }).map(formatFinding));
         errors.push(...gitleaksCheck(revArgs, cwd, env));
-        errors.push(...scanSdkCommits(revArgs, cwd, localSdk(cwd, env)));
+        const sdk = localSdk(cwd, env);
+        if (!sdk) note(`check-sdk: ${SIGNS_ONLY} (HARNESS_LUNA_SDK, git config harness.lunaSdk)`);
+        errors.push(...scanSdkCommits(revArgs, cwd, sdk));
     }
     if (updates.length) errors.push(...checkRemote(url, login));
     return errors;
@@ -178,8 +180,10 @@ export function selfTest() {
     const repo = tempRepo();
     const nf = `${repo.dir}-needles.txt`;
     const sdkCopy = makeTempDir("harness-selftest-sdk-");
+    const page = Array.from({ length: 9 }, (_, i) => `a long sentence number ${i} that only the copy of the SDK has`).join("\n");
     fs.writeFileSync(nf, `${FAKE_NEEDLE}\n`);
     const env = { ...repo.env, HARNESS_NODE: process.execPath, HARNESS_PRIVACY_LOCAL: nf, HARNESS_GITLEAKS: gitleaks };
+    delete env.HARNESS_LUNA_SDK;
     const push = (label, bad, refspec, extra = [], more = {}) => {
         const args = ["-c", `core.hooksPath=${HOOKS}`, "push", "-q", ...extra, "origin", refspec];
         const ok = repo.git(args, { env: { ...env, ...more }, allowFail: true });
@@ -203,6 +207,13 @@ export function selfTest() {
         push("a good commit to feat/", false, "HEAD:refs/heads/feat/ok");
         commit("docs/b.md", "clean\n", `docs(test): one more${signed}`);
         push("fast-forward push", false, "HEAD:refs/heads/feat/ok");
+        fs.writeFileSync(path.join(sdkCopy, "a.txt"), page);
+        for (const [file, more, said] of [["docs/j.md", {}, true], ["docs/k.md", { HARNESS_LUNA_SDK: sdkCopy }, false]]) {
+            commit(file, "clean\n", `docs(test): what was compared${signed}`);
+            const r = spawnSync("git", ["-c", `core.hooksPath=${HOOKS}`, "push", "-q", "origin", "HEAD:refs/heads/feat/ok"], { cwd: repo.dir, env: { ...env, ...more }, encoding: "utf8" });
+            const label = `end to end: a push ${said ? "without a local copy of the SDK says so" : "compared with a local copy says nothing"}`;
+            cases.push({ label, bad: false, passed: r.status === 0 && r.stderr.includes(SIGNS_ONLY) === said });
+        }
         push("a long-lived branch", true, "HEAD:refs/heads/dev");
         push("a long-lived branch with the switch", false, "HEAD:refs/heads/feature/v1", [], { HARNESS_ALLOW_LONGLIVED_PUSH: "1" });
         push("card number in the branch name", true, j("HEAD:refs/heads/feat/r", "h-01a"));
@@ -220,8 +231,6 @@ export function selfTest() {
         const leak = j("gh", "p_", "Zr8XcV2nQ7tLm4Kp9Ws6Yb3Hd5Fg1Jq0Ae2T");
         bad("gitleaks catches a credential", "src/g.txt", `auth = "${leak}"\n`, `docs(test): credential${signed}`);
         bad("a folder named like the LUNA Builder SDK", "vendor/luna-builder-sdk/a.txt", "x\n", `docs(test): folder${signed}`);
-        const page = Array.from({ length: 9 }, (_, i) => `a long sentence number ${i} that only the copy of the SDK has`).join("\n");
-        fs.writeFileSync(path.join(sdkCopy, "a.txt"), page);
         commit("docs/copied.md", page, `docs(test): copied${signed}`);
         push("text of the local copy of the SDK", true, "HEAD:refs/heads/feat/ok", [], { HARNESS_LUNA_SDK: sdkCopy });
         repo.git(["reset", "-q", "--hard", "HEAD~1"]);
@@ -276,7 +285,7 @@ function main(argv) {
         if (!remote) throw new Error("usage: pre-push.mjs <remote name> <URL>");
         const updates = parseUpdates(fs.readFileSync(0, "utf8"));
         const { needles } = loadPersonalNeedles({ cwd, mode: "local" });
-        errors = prePush({ updates, remote, url, cwd, env: process.env, needles });
+        errors = prePush({ updates, remote, url, cwd, env: process.env, needles, note: (line) => console.error(line) });
     } catch (e) {
         errors = [e.message];
     }

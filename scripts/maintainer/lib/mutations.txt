@@ -1960,8 +1960,13 @@
 
 @@ ../check-sdk.mjs | SDK: a local copy that cannot be read counts as none
 % run=check-sdk
-< if (!count) throw new Error(
-> if (!count) console.log(
+< if (!readable || !(sdk.long.size || sdk.passages.size)) throw new Error(
+> if (!readable || !(sdk.long.size || sdk.passages.size)) console.log(
+
+@@ ../check-sdk.mjs | SDK: a local copy without text to compare with is taken
+% run=check-sdk
+< if (!readable || !(sdk.long.size || sdk.passages.size)) throw new Error(
+> if (!readable) throw new Error(
 
 @@ ../check-sdk.mjs | SDK: same files of the local copy not looked at
 % run=check-sdk

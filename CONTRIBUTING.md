@@ -174,7 +174,6 @@ These parts of the process are planned but do not exist yet:
   the maintainer);
 - a release workflow, a build workflow and a formatting check (there is nothing to build: the harness is PowerShell,
   Lua and C# compiled at run time);
-- the Windows self-test job of the harness itself in `ci.yml` (it joins the needs of `harness-gate`);
 - runs on macOS, and the LUNA preview.
 
 ## 8. Maintenance

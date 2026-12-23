@@ -43,7 +43,7 @@ const ENTRY = /luna(?!r)[\w .@-]{0,40}(?:sdk|builder)[\w .@-]{0,40}\//i;
 const FIELD = /"(name|author|publisher|license|copyright|homepage|repository|url)"\s*:\s*"([^"\n]*)"/gi;
 const CLOSED = /^\s*(?:unlicensed|proprietary|commercial|see licen[cs]e)\b/i;
 // What stands before the vendor in a notice (sign or word, years), not every sentence with both words in it
-const CLAIM = /(?:copyright(?:text)?|\(c\)|©)(?:[\s\d,.:()"*#/–-]|present|by\b|the\b)*$/i;
+const CLAIM = /(?:copyright(?:text)?|\(c\)|©)(?:[\s\d,.:()"*#/|·–—-]|present|by\b|the\b)*$/i;
 const SUBMODULE = "160000";
 const SHARED = 5;
 const MIN_FILE = 100;
@@ -53,7 +53,7 @@ const BUNDLE_LINE = 500;
 
 /** Whether a text has a copyright notice of the vendor. Only the text around each name is judged: cheap in any binary file. */
 function hasNotice(text) {
-    return [...text.matchAll(/universal[\s*#/]+audio/gi)].some((m) => {
+    return [...text.matchAll(/universal(?:[\s*#/]|&nbsp;|<[^<>]{0,80}>)+audio/gi)].some((m) => {
         const before = text.slice(Math.max(0, m.index - 200), m.index).replace(/<[^<>]*>|&nbsp;/gi, " ").replace(/&(?:copy|#169|#xa9);/gi, "©");
         // "... is a trademark of <vendor>. All rights reserved." belongs into any document that names the product
         const reserved = /^[^]{0,40}all\s+rights\s+reserved/i.test(text.slice(m.index + m[0].length).slice(0, 80)) && !/trademark[^.]*$/i.test(before);
@@ -82,11 +82,14 @@ function fileKey(buf) {
     return digest(text === null ? buf : text.replace(/\r/g, ""));
 }
 
-/** What a local copy of the SDK is compared by. An unreadable or empty folder throws: configured but not compared is no pass. */
+/**
+ * What a local copy of the SDK is compared by. A folder that cannot be read throws, and so does one without text to compare
+ * with (empty, or an archive nobody unpacked): configured but not compared is no pass.
+ */
 export function loadSdk(dir) {
     const sdk = { files: new Set(), long: new Set(), passages: new Set() };
     const seen = new Set();
-    let count = 0;
+    let readable = true;
     const walk = (at) => {
         const real = fs.realpathSync(at);
         if (seen.has(real)) return;
@@ -98,7 +101,6 @@ export function loadSdk(dir) {
             if (stat.isDirectory()) walk(to);
             if (!stat.isFile()) continue;
             const buf = fs.readFileSync(to);
-            count++;
             if (buf.length >= MIN_FILE) sdk.files.add(fileKey(buf));
             const { long, passages } = fragments(decodeText(buf) ?? "");
             for (const l of long) sdk.long.add(l);
@@ -108,11 +110,13 @@ export function loadSdk(dir) {
     try {
         walk(dir);
     } catch {
-        count = 0; // the message of the error would name the folder or a file in it
+        readable = false; // the message of the error would name the folder or a file in it
     }
-    if (!count) throw new Error("the local copy of the SDK (HARNESS_LUNA_SDK, git config harness.lunaSdk) cannot be read or holds no files");
+    if (!readable || !(sdk.long.size || sdk.passages.size)) throw new Error("the local copy of the SDK (HARNESS_LUNA_SDK, git config harness.lunaSdk) cannot be read or holds no text to compare with (unpack an archive)");
     return sdk;
 }
+
+export const SIGNS_ONLY = "signs only: no local copy of the SDK is named to compare with";
 
 /** The local copy the machine names, null without one. */
 export function localSdk(cwd, env = process.env) {
@@ -210,6 +214,7 @@ export function selfTest() {
         `Copyright (c) 2019-2026 ${vendor}, Inc.`, `© 2026 - present, ${vendor}`, `Copyright by ${vendor}`, `Copyright: (2019–26). ${vendor}`, `SPDX-FileCopyrightText: 2026 ${vendor}`,
         `"copyright": "The ${vendor} Company"`, `/*\n * Copyright 2026\n * ${vendor}, Inc.\n */`, `// Copyright 2026\n// ${vendor.replace(" ", "\n// ")}`, `# Copyright 2026\n# ${vendor}`,
         `<p>&copy; 2026&nbsp;<a href="https://x.example">${vendor}</a></p>`, `<!-- &#169; ${vendor} -->`, `&#xA9; ${vendor}`,
+        `&copy; <span>${vendor.replace(" ", "</span> <span>")}</span>`, `Copyright 2026 ${vendor.replace(" ", "&nbsp;")}`, `Copyright 2026 — ${vendor}`, `Copyright 2026 · ${vendor}`, `Copyright | ${vendor}`,
         `/* ${vendor}, Inc. All rights reserved. */`, ` * ${vendor}, Inc.\n * All rights reserved.`, `LUNA is a trademark. ${vendor}, Inc. All rights reserved.`,
     ];
     for (const n of notices) t(`notice: ${JSON.stringify(n.replace(vendor, "<vendor>"))}`, true, has("sdk-notice", "src/a.txt", `a\n${n}\n`));
@@ -257,6 +262,8 @@ export function selfTest() {
         put("in/notices.txt", `Copyright (c) 2020 Somebody\n${mit}`);
         put("none/node_modules/x/a.txt", lines("package", 8).join("\n"));
         put("none/.git/config", "x\n");
+        put("packed/a.zip", Buffer.concat([Buffer.from("PK\x03\x04"), binary, binary]));
+        put("packed/b.txt", "22\n");
         const load = (dir) => {
             try {
                 return loadSdk(dir);
@@ -281,6 +288,7 @@ export function selfTest() {
         t("copy: the MIT text of a package", false, same(`own\nCopyright (c) 2020 Somebody\n${mit}`));
         t("copy: an open-source package next to it", false, same(lines("package", 8).join("\n")));
         t("copy: a folder with nothing to compare is no local copy", true, load(path.join(copy, "none")) === null);
+        t("copy: neither is one with an archive nobody unpacked", true, load(path.join(copy, "packed")) === null);
         // Two links, one of them a loop; a junction needs no rights on Windows, elsewhere the type is ignored
         fs.symlinkSync(copy, path.join(linked, "all"), "junction");
         fs.symlinkSync(linked, path.join(linked, "loop"), "junction");
@@ -361,7 +369,7 @@ function main(argv) {
     const sdk = localSdk(root);
     const found = commits ? scanSdkCommits(rest.slice(1), root, sdk) : scanTree(root, sdk);
     if (!found.length) {
-        console.log(`check-sdk passed (${sdk ? "signs, and compared with the local copy of the SDK" : "signs only: no local copy of the SDK is named to compare with"})`);
+        console.log(`check-sdk passed (${sdk ? "signs, and compared with the local copy of the SDK" : SIGNS_ONLY})`);
         return 0;
     }
     console.error(`check-sdk FAILED: ${found.length} finding(s)`);
