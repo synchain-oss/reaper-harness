@@ -412,7 +412,8 @@ function Set-HarnessPluginPath {
 }
 
 # The directories REAPER scans for VST plugins: the vstpath64 of the private ini plus the two system VST3 directories
-# REAPER always appends. The private plugins directory is excluded (its bundles are the ones under test).
+# REAPER always appends. The private plugins directory is excluded (its bundles are the ones under test). The root of a
+# drive, written D:\ or D:, is that root and never the current directory there.
 function Get-HarnessForeignScanDirs {
     $cfgDir = Get-HarnessPinnedCfgDir
     $privateDir = Join-Path $cfgDir 'plugins'
@@ -421,9 +422,11 @@ function Get-HarnessForeignScanDirs {
     $listed = $m.Success ? @($m.Groups[1].Value.Trim() -split ';' | Where-Object { $_ }) : @()
     $found = [Collections.Generic.List[string]]::new()
     foreach ($d in @($listed) + $script:SystemVst3Dirs) {
-        $x = [Environment]::ExpandEnvironmentVariables($d).TrimEnd([IO.Path]::DirectorySeparatorChar)
-        if (-not $x -or -not [IO.Path]::IsPathRooted($x)) { continue }
-        if ([string]::Equals([IO.Path]::GetFullPath($x), [IO.Path]::GetFullPath($privateDir), [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $x = [Environment]::ExpandEnvironmentVariables($d)
+        if (-not [IO.Path]::IsPathRooted($x)) { continue }
+        if ($x -match '^[A-Za-z]:$') { $x += [IO.Path]::DirectorySeparatorChar }
+        $x = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($x))
+        if ([string]::Equals($x, [IO.Path]::GetFullPath($privateDir), [StringComparison]::OrdinalIgnoreCase)) { continue }
         if (-not ($found | Where-Object { [string]::Equals($_, $x, [StringComparison]::OrdinalIgnoreCase) })) { $found.Add($x) }
     }
     , $found.ToArray()
