@@ -71,6 +71,7 @@
   <gitleaks> dir . --no-banner --redact
   ```
 
+- 改到 `src/`、`tests/` 或入口脚本时还要跑工具自己的自测（PowerShell 7.4 起，不需要 REAPER）：Windows 上 `pwsh run.ps1 -SelfTest`（全部，会取 GUI 锁）；非 Windows 上 `pwsh run.ps1 -SelfTest -Portable`（不依赖 Windows 的那部分，不取 GUI 锁、不要桌面，Windows 上也能单独跑，但不能代替全部；macOS 上还没跑过）。每个可移植的组至少要真跑多少条钉在 `tests/SelfTest.psm1` 的 `PortableGroups`，少了就红：加用例时调高，调低要在 PR 里写明理由。只讲 Windows 的单条用例走 `Get-WindowsCase`，在别的平台上计入「没有真跑」，不许悄悄略过。
 - hooks 在 `scripts/hooks/`：`commit-msg`（身份、恰好一个签名、零 AI 署名、隐私）与 `pre-push`（只推 `feat/*`、只快进、提交身份与隐私、gitleaks、gh 登录核对）。我方提交的标题行与签名行不得含不可见字符（`branch-gate` 同样判红，外部贡献和合并提交不受此条约束）。启用方式只用本仓的 git config，不改全局：
 
   ```sh
@@ -83,7 +84,7 @@
 
   同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；不经该脚本直接推送长期分支（手设开关新建主支线也算）、推 tag 都不在例外内。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
-- CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的 Windows 自测 job 接进 `harness-gate` 的 needs。
+- CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的自测是 `self-test-windows`（全部）与 `self-test-linux`（可移植部分）两个 job，都在 `harness-gate` 的 needs 里。
 
 ## §4 工具的安全不变量
 

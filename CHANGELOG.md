@@ -14,6 +14,9 @@ INCOMPLETE (exit code 2), see Fixed.
 - `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
   read, which launches with a tested binary did not, and which binaries a list never showed
   ([RESULTS.md](docs/RESULTS.md)).
+- `run.ps1 -SelfTest -Portable`: the part of the self-test that runs on every platform, without a desktop, a GUI lock or
+  the default resource directory ([USAGE.md](docs/USAGE.md#self-test)). CI runs it on Linux. A group that ran fewer cases
+  than it should fails it, and fails the full self-test too.
 - `LuaStep` of the extension API takes an optional `-Plugins`, the ids of the plugins a step loads. Extensions need no
   change as long as the module lists can be read ([EXTENDING.md](docs/EXTENDING.md#run)).
 
@@ -23,6 +26,7 @@ INCOMPLETE (exit code 2), see Fixed.
   REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
   ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there. `report.ps1` refuses
   there the same way (exit 64; before, an unexpected error, exit 2).
+- The last line of the self-test names the platform and says how many cases ran, failed and did not run for real there.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
 
 ### Fixed

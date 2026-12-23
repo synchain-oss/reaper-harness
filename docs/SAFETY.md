@@ -9,9 +9,10 @@ pointed it at. Every rule has self-test cases (`pwsh run.ps1 -SelfTest`) that tu
 The rules below are written for Windows: where the default resource directory is, drive types, file identities, link
 counts, the locks, the watchdog. None of them has been shown to hold on Linux or macOS. So there the tool refuses (exit
 64, `REFUSED: reaper-harness runs REAPER on Windows only: ...`) whatever starts REAPER or has to stay out of the default
-resource directory: a run or a listing, `doctor.ps1` with `-CfgDir`, a report and the self-test. That comes before any
+resource directory: a run or a listing, `doctor.ps1` with `-CfgDir`, a report and the full self-test. That comes before any
 lock, any start and any change to the private directory, is checked again before every single start, and has no switch
-to override it. `doctor.ps1` with `-Config` alone and `run.ps1 -WriteSchema` need none of these rules and work there.
+to override it. `doctor.ps1` with `-Config` alone, `run.ps1 -WriteSchema` and the
+[portable part of the self-test](USAGE.md#self-test) need none of these rules and work there.
 Local paths in what they and the refusals print there are masked by the one rule for every platform
 ([RESULTS.md](RESULTS.md)).
 

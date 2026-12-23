@@ -7,7 +7,9 @@
 # Cases that need the configuration directory pinned into the process (irreversible once Initialize-HarnessCfg ran)
 # run in a child process, tests/SelfTestChild.ps1, which also runs the whole suite against a stand-in for REAPER.
 #   Invoke-HarnessSelfTest -RepoRoot <repo> [-CollisionSample <a .ps1 with variable names that differ only by case>]
-#                          [-ExtraGuiLock <Local\name>]...   returns the exit code (0 all passed, 1 otherwise)
+#                          [-ExtraGuiLock <Local\name>]... [-PortableOnly]   returns the exit code (0 all passed, 1 otherwise)
+# -PortableOnly runs only the groups listed in $script:PortableGroups. They need neither the fake APPDATA nor the child
+# process nor a desktop, take no GUI lock, look at no default resource directory, and run on every platform.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -34,6 +36,18 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments) {
     [pscustomobject]@{ Exit = $p.ExitCode; Out = $so.Result; Err = $se.Result }
 }
 function New-CaseList { , [Collections.Generic.List[object]]::new() }
+
+# A case about something only Windows has (file identities, a deny entry, a file that cannot be deleted while it is open).
+# Test decides there. Elsewhere the case keeps its line, which says that it did not run and is counted: never left out,
+# and never green for a check nobody made.
+function Get-WindowsCase([string]$Label, [bool]$Bad, [scriptblock]$Test, [bool]$OnWindows = $IsWindows) {
+    [pscustomobject]@{ Label = ($OnWindows ? $Label : "$Label (about Windows; not $($script:NotRunWords) on this platform)"); Bad = $Bad; Passed = ($OnWindows ? [bool](& $Test) : $true) }
+}
+
+# A link to a directory: a junction on Windows, which needs no privilege, a symbolic link elsewhere, where there are no
+# junctions. Only the link is removed; .NET takes one that leads nowhere for a file off Windows.
+function New-DirLink([string]$Path, [string]$LeadsTo) { $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $Path -Target $LeadsTo }
+function Remove-DirLink([string]$Path) { if ($IsWindows) { [IO.Directory]::Delete($Path) } else { [IO.File]::Delete($Path) } }
 
 # Runs Action with one internal function of the guard module replaced, and always puts the original back. This reaches
 # states the self-test must not or cannot make on the machine it runs on (a mapped network drive, a link count that
@@ -76,13 +90,17 @@ function Invoke-WithListingDenied([string]$Folder, [scriptblock]$Action) {
 $script:ScratchPrefix = 'reaper-harness-selftest-' # New-HarnessTempDir appends 32 random hex digits
 $script:SubstLetters = 'Z', 'Y', 'X', 'W', 'V', 'U' # letters the self-test borrows for subst (first free one), and the only ones cleaned up
 
+# The scratch directory of a run, by its real path: some cases compare a path in it with one whose links were resolved,
+# and the temporary directory can be reached through a link (on macOS it always is).
+function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
+
 # A subst mapping is visible to the whole logon session: when the self-test is ended hard (Ctrl+C twice, a watchdog,
 # a closed terminal) the "subst /d" in its finally block never runs, and the letter keeps pointing at a scratch
 # directory that was deleted. So the self-test cleans up first. Only mappings meeting both conditions are removed:
 # the letter is one of Z..U, and the target is a directory named <prefix><32 hex digits> (the scratch naming) or
 # below one. Any other mapping (the user's own) is left alone. Returns what was handled (letter, target, cleared) for
 # the caller to print; targets only go to the local console.
-function Get-SelfTestStalePrefix { [IO.Path]::Join([IO.Path]::GetTempPath(), $script:ScratchPrefix) }
+function Get-SelfTestStalePrefix { [IO.Path]::Join((Resolve-HarnessRealPath ([IO.Path]::GetTempPath())), $script:ScratchPrefix) }
 
 function Clear-HarnessSelftestSubst {
     param([string]$Prefix = (Get-SelfTestStalePrefix), [string[]]$Letters = $script:SubstLetters)
@@ -765,9 +783,8 @@ function Find-ComputedDefaults([string]$ScriptText) {
     }
 }
 
-# Unlike the rest of the self-test this group also runs on Linux and macOS, where some cases are added that show for real
-# what a stand-in shows on Windows (every rule has a case that runs there):
-#   & (Import-Module ./tests/SelfTest.psm1 -PassThru) { Get-PathCases <an empty directory> <repo> }
+# Off Windows (run.ps1 -SelfTest -Portable) some cases are added that show for real what a stand-in shows on Windows, so
+# every rule has a case that runs there.
 function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
@@ -832,31 +849,43 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
         $topWhy = Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = $top } $home1
         $topKept = Remove-HarnessEndSeparator $top
         if ($IsWindows) { [Environment]::CurrentDirectory = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cwd')).Dir }
-        $topDir = $IsWindows ? (Test-Refused { Assert-HarnessCfgDir $top }) : $true
+        $topDir = $IsWindows -and (Test-Refused { Assert-HarnessCfgDir $top })
     } finally { [Environment]::CurrentDirectory = $wasIn }
     & $add "work path: the root of the drive is refused when the current directory is inside the work directory ($topWhy)" $true ($topWhy -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
-    & $add '-CfgDir: the root of a drive is refused as itself, also when the current directory there is a configuration directory' $true $topDir
+    $cases.Add((Get-WindowsCase '-CfgDir: the root of a drive is refused as itself, also when the current directory there is a configuration directory' $true { $topDir }))
     & $add 'separators at the end: the root of a drive keeps its own, any other directory loses it, and everything is under the root' $false (
         $topKept -ceq $top -and (Remove-HarnessEndSeparator ($home1 + [IO.Path]::DirectorySeparatorChar)) -ceq $home1 -and
         (Test-HarnessUnder $home1 $top -Required) -and -not (Test-HarnessUnder $top $home1 -Required))
     $lent = New-HarnessTempDir -Prefix 'reaper-harness-paths-'
     $lentCase = $lent.Substring(0, $lent.Length - 32) + $lent.Substring($lent.Length - 32).ToUpperInvariant() # the prefix is checked on its own
-    if ($IsWindows) {
-        $lentWhy = Invoke-WithModuleStub 'Remove-HarnessTempDir' 'Test-HarnessWindows' { $false } { Remove-HarnessTempDir $lentCase }
-        & $add 'temporary directory: off Windows one of another case is not this process''s to delete' $true ($lentWhy -like '*not created by*' -and (Test-Path -LiteralPath $lent))
-        & $add 'temporary directory: on Windows it is the same directory, and deleted' $false ($null -eq (Remove-HarnessTempDir $lentCase) -and -not (Test-Path -LiteralPath $lent))
-    } else {
-        # A backslash in a name and a directory of another case: neither can be made on Windows
+    $made = -not $IsWindows -and -not (Test-Path -LiteralPath $lentCase) # it exists already where the volume ignores case
+    if ($made) { $null = [IO.Directory]::CreateDirectory($lentCase) }
+    $lentWhy = if ($IsWindows) { Invoke-WithModuleStub 'Remove-HarnessTempDir' 'Test-HarnessWindows' { $false } { Remove-HarnessTempDir $lentCase } } elseif ($made) { Remove-HarnessTempDir $lentCase } else { '' }
+    & $add "temporary directory: off Windows one of another case is not this process's to delete$($IsWindows -or $made ? '' : ' (this volume ignores case; not run for real)')" $true (
+        -not ($IsWindows -or $made) -or ($lentWhy -like '*not created by*' -and (Test-Path -LiteralPath $lentCase)))
+    if ($made -and (Test-Path -LiteralPath $lentCase)) { [IO.Directory]::Delete($lentCase) }
+    $cases.Add((Get-WindowsCase 'temporary directory: on Windows it is the same directory, and deleted' $false { $null -eq (Remove-HarnessTempDir $lentCase) -and -not (Test-Path -LiteralPath $lent) }))
+    if (-not $IsWindows) {
+        # A name with a backslash in it cannot be made on Windows
         [IO.File]::WriteAllText("$home1/locked\b.ini", 'another')
         & $add 'tree scan: a name with a backslash is not taken for the file in the directory of that name' $true ((@((Get-HarnessTreeScan $home1).Files.get_Keys()) -join '|') -ceq 'locked/b.ini|locked\b.ini')
         & $add 'changes seen: a name with a backslash is not below the unreadable directory' $true ((& $seen 'changed:locked\b.ini') -eq 1)
         [IO.File]::Delete("$home1/locked\b.ini")
-        $made = -not (Test-Path -LiteralPath $lentCase) # it exists already where the volume ignores case
-        if ($made) { $null = [IO.Directory]::CreateDirectory($lentCase) }
-        & $add "temporary directory: one of another case is not this process's to delete$($made ? '' : ' (this volume ignores case; not run for real)')" $true (-not $made -or ((Remove-HarnessTempDir $lentCase) -like '*not created by*' -and (Test-Path -LiteralPath $lentCase)))
-        if ($made -and (Test-Path -LiteralPath $lentCase)) { [IO.Directory]::Delete($lentCase) }
         & $add 'temporary directory: its own is deleted' $false ($null -eq (Remove-HarnessTempDir $lent) -and -not (Test-Path -LiteralPath $lent))
     }
+
+    # A temporary directory behind a link, as on macOS
+    $behind = Join-Path $Tmp 'paths-temp'; $toBehind = Join-Path $Tmp 'paths-temp-link'
+    $null = [IO.Directory]::CreateDirectory($behind)
+    New-DirLink $toBehind $behind
+    $tempName = $IsWindows ? 'TMP' : 'TMPDIR'; $savedTemp = [Environment]::GetEnvironmentVariable($tempName)
+    try {
+        [Environment]::SetEnvironmentVariable($tempName, $toBehind)
+        $ownScratch = New-SelfTestScratch
+        $realPlace = [IO.Path]::GetDirectoryName($ownScratch) -ceq (Resolve-HarnessRealPath $behind) -and $ownScratch.StartsWith((Get-SelfTestStalePrefix), [StringComparison]::Ordinal)
+        $ownGone = $null -eq (Remove-HarnessTempDir $ownScratch) -and -not (Test-Path -LiteralPath $ownScratch)
+    } finally { [Environment]::SetEnvironmentVariable($tempName, $savedTemp); Remove-DirLink $toBehind }
+    & $add 'temporary directory: behind a link the scratch directory of the self-test has its real path, its leftovers are known by it, and it is deleted' $true ($realPlace -and $ownGone)
 
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
@@ -867,9 +896,9 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     $savedFiles = $env:ProgramFiles
     try {
         $env:ProgramFiles = $Tmp
-        if ($IsWindows) { & $add '-ReaperExe: the default is REAPER (x64) in ProgramFiles' $false ((Get-HarnessDefaultReaperExe) -ceq "$Tmp\REAPER (x64)\reaper.exe") }
+        $cases.Add((Get-WindowsCase '-ReaperExe: the default is REAPER (x64) in ProgramFiles' $false { (Get-HarnessDefaultReaperExe) -ceq "$Tmp\REAPER (x64)\reaper.exe" }))
         $env:ProgramFiles = $null
-        if ($IsWindows) { & $add '-ReaperExe: without ProgramFiles there is no default, and the usage error says what is missing' $true (Test-Usage { Get-HarnessDefaultReaperExe } '*-ReaperExe is required*ProgramFiles*') }
+        $cases.Add((Get-WindowsCase '-ReaperExe: without ProgramFiles there is no default, and the usage error says what is missing' $true { Test-Usage { Get-HarnessDefaultReaperExe } '*-ReaperExe is required*ProgramFiles*' }))
         $wanted = $IsWindows ? 'USAGE: -ReaperExe is required*' : "REFUSED: $noRun"
         $within = {
             param([string]$ScriptLeaf, [hashtable]$Options)
@@ -892,20 +921,21 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
         $selfTry = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'run.ps1'), [ref]$null, [ref]$null)).Find({
                 param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.Body.Find({ param($c) $c -is [System.Management.Automation.Language.CommandAst] -and $c.GetCommandName() -ceq 'Invoke-HarnessSelfTest' }, $true) }, $true)
         $tryFile = Join-Path $home1 'selftest-try.ps1'
-        [IO.File]::WriteAllText($tryFile, "param([string]`$ThrownText)`nfunction Invoke-HarnessSelfTest { throw `$ThrownText }`n`$CollisionSample = ''; `$ExtraGuiLock = @()`n$($selfTry ? $selfTry.Extent.Text : '')`n")
+        [IO.File]::WriteAllText($tryFile, "param([string]`$ThrownText)`nfunction Invoke-HarnessSelfTest { throw `$ThrownText }`n`$CollisionSample = ''; `$ExtraGuiLock = @(); `$Portable = `$false`n$($selfTry ? $selfTry.Extent.Text : '')`n")
         $endsWith = { param([string]$ThrownText) $global:LASTEXITCODE = 0; $shownText = try { & $tryFile $ThrownText 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; '' }; "$LASTEXITCODE $shownText".Trim() }
         & $add 'entry point: run.ps1 -SelfTest ends with 64 and the reason when the self-test is refused or given a bad option, and throws anything else' $true (
             (& $endsWith 'REFUSED: a') -ceq '64 REFUSED: a' -and (& $endsWith 'USAGE: b') -ceq '64 USAGE: b' -and (& $endsWith 'boom') -ceq '1')
         $viaEmpty = & $within 'run.ps1' @{ Config = 'none.json'; CfgDir = $newCfg; PluginDir = $Tmp; ResultDir = $newResults; ReaperExe = '' }
         & $add "entry point: run.ps1 with an empty -ReaperExe exits 64 and says so, nothing is made (exit $($viaEmpty.Exit): $($viaEmpty.Out.Trim()))" $true (
             $viaEmpty.Exit -eq 64 -and $viaEmpty.Out -clike 'USAGE: -ReaperExe needs the path*' -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
-        if ($IsWindows) {
-            $fixtures = Join-Path $RepoRoot 'tests/fixtures'
-            $viaPreflight = & $within 'doctor.ps1' @{ CfgDir = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cfg')).Dir; Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins') }
-            & $add "entry point: the preflight of doctor.ps1 without ProgramFiles exits 64 with the same reason (exit $($viaPreflight.Exit))" $true ($viaPreflight.Exit -eq 64 -and $viaPreflight.Out -clike "*`n$wanted")
-            $viaPreEmpty = & $within 'doctor.ps1' @{ CfgDir = (Join-Path $Tmp 'paths-cfg'); Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins'); ReaperExe = '' }
-            & $add "entry point: so does the preflight of doctor.ps1 with an empty -ReaperExe (exit $($viaPreEmpty.Exit))" $true ($viaPreEmpty.Exit -eq 64 -and $viaPreEmpty.Out -clike "*`nUSAGE: -ReaperExe needs the path*")
-        } else {
+        $viaAlone = & $entry 'run.ps1' @('-Portable')
+        & $add "entry point: run.ps1 -Portable without -SelfTest exits 64 and says so, it does not start a run (exit $($viaAlone.Exit): $($viaAlone.Out.Trim()))" $true ($viaAlone.Exit -eq 64 -and $viaAlone.Out -clike 'USAGE: -Portable goes with -SelfTest*')
+        $fixtures = Join-Path $RepoRoot 'tests/fixtures'
+        $viaPreflight = $IsWindows ? (& $within 'doctor.ps1' @{ CfgDir = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cfg')).Dir; Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins') }) : [pscustomobject]@{ Exit = 'none' }
+        $cases.Add((Get-WindowsCase "entry point: the preflight of doctor.ps1 without ProgramFiles exits 64 with the same reason (exit $($viaPreflight.Exit))" $true { $viaPreflight.Exit -eq 64 -and $viaPreflight.Out -clike "*`n$wanted" }))
+        $viaPreEmpty = $IsWindows ? (& $within 'doctor.ps1' @{ CfgDir = (Join-Path $Tmp 'paths-cfg'); Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins'); ReaperExe = '' }) : [pscustomobject]@{ Exit = 'none' }
+        $cases.Add((Get-WindowsCase "entry point: so does the preflight of doctor.ps1 with an empty -ReaperExe (exit $($viaPreEmpty.Exit))" $true { $viaPreEmpty.Exit -eq 64 -and $viaPreEmpty.Out -clike "*`nUSAGE: -ReaperExe needs the path*" }))
+        if (-not $IsWindows) {
             $viaExe = & $entry 'run.ps1' @('-Config', 'none.json', '-CfgDir', $newCfg, '-PluginDir', $Tmp, '-ResultDir', $newResults, '-ReaperExe', '/bin/true')
             $viaInit = & $entry 'doctor.ps1' @('-CfgDir', $newCfg, '-Init')
             $viaTest = & $entry 'run.ps1' @('-SelfTest')
@@ -1173,10 +1203,10 @@ function Get-HostCases {
     }
     & $add 'module list: a refused read is no list ($null), not an empty one' $true ($null -eq (Get-HarnessProcessModulePaths ([HarnessRefusedModules]::new())))
     $ownList = Get-HarnessProcessModulePaths ([Diagnostics.Process]::GetCurrentProcess())
-    & $add 'module list: the list of a running process has its executable' $false (@($ownList | Where-Object { Test-HarnessSameFile $_ ([Environment]::ProcessPath) }).Count -eq 1)
-    & $add 'same file: an identity that cannot be read is never the same file' $true (-not (Test-HarnessSameFile 'Q:\does\not\exist.vst3' 'Q:\does\not\exist-either.vst3'))
+    $cases.Add((Get-WindowsCase 'module list: the list of a running process has its executable' $false { @($ownList | Where-Object { Test-HarnessSameFile $_ ([Environment]::ProcessPath) }).Count -eq 1 }))
+    $cases.Add((Get-WindowsCase 'same file: an identity that cannot be read is never the same file' $true { -not (Test-HarnessSameFile 'Q:\does\not\exist.vst3' 'Q:\does\not\exist-either.vst3') }))
     $badA = Join-Path ([IO.Path]::GetTempPath()) 'bad|one.vst3'; $badB = Join-Path ([IO.Path]::GetTempPath()) 'bad|two.vst3'
-    & $add 'same file: two paths whose identities both fail to read (the same error) are not the same file' $true ((Get-HarnessFileIdentity $badA) -like 'ERROR:*' -and (Get-HarnessFileIdentity $badA) -ceq (Get-HarnessFileIdentity $badB) -and -not (Test-HarnessSameFile $badA $badB))
+    $cases.Add((Get-WindowsCase 'same file: two paths whose identities both fail to read (the same error) are not the same file' $true { (Get-HarnessFileIdentity $badA) -like 'ERROR:*' -and (Get-HarnessFileIdentity $badA) -ceq (Get-HarnessFileIdentity $badB) -and -not (Test-HarnessSameFile $badA $badB) }))
     $cases
 }
 
@@ -1548,7 +1578,7 @@ function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
     # What was seen to change, next to what could not be read
     $seen = { param([string[]]$Changed, [string[]]$Unreadable) @(Get-HarnessCfgChangesSeen -Changed $Changed -Unreadable $Unreadable) -join '|' }
     & $add 'directory changes: with nothing unreadable every change counts' $true ((& $seen @('changed:a.ini', 'added:b\c', 'removed:d') @()) -ceq 'changed:a.ini|added:b\c|removed:d')
-    & $add 'directory changes: an entry that could not be read and all below it are no change that was seen, in any case of letters' $false ((& $seen @('changed:DATA', 'removed:data\x.ini') @('Data')) -ceq '')
+    $cases.Add((Get-WindowsCase 'directory changes: an entry that could not be read and all below it are no change that was seen, in any case of letters' $false { (& $seen @('changed:DATA', 'removed:data\x.ini') @('Data')) -ceq '' }))
     & $add 'directory changes: a change next to an unreadable entry counts, also when its name only starts the same' $true ((& $seen @('changed:Data2\x.ini', 'changed:a.ini') @('Data')) -ceq 'changed:Data2\x.ini|changed:a.ini')
     & $add 'directory changes: when the directory itself could not be read nothing was seen' $false ((& $seen @('removed:a.ini') @('.')) -ceq '')
     # Negative rows need both the outcome and the reason. The outcome alone can be reached without the case running:
@@ -1582,8 +1612,8 @@ function Get-VerdictCases([string]$Tmp, [string]$RepoRoot) {
     $null = New-Item -ItemType Directory -Path $bareDir
     Set-Content -LiteralPath (Join-Path $bareDir 'reaper.ini') -Value '[REAPER]'
     $msgBare = & $refusal { Assert-HarnessCfgDir $bareDir }
-    & $add 'negative verdict (built-in): the missing-sentinel case is PASS only for the sentinel reason; the default-directory reason cannot stand in' $true (((& $verdict 'neg-sentinel-missing' 'REFUSED' $msgBare).Status -eq 'PASS') -and ((& $verdict 'neg-sentinel-missing' 'REFUSED' $msgDefault).Status -eq 'INCOMPLETE'))
-    & $add 'negative verdict (built-in): the default-directory case is PASS only for "never touched"; the sentinel reason cannot stand in' $true (((& $verdict 'neg-default-dir' 'REFUSED' $msgDefault).Status -eq 'PASS') -and ((& $verdict 'neg-default-dir' 'REFUSED' $msgBare).Status -eq 'INCOMPLETE'))
+    $cases.Add((Get-WindowsCase 'negative verdict (built-in): the missing-sentinel case is PASS only for the sentinel reason; the default-directory reason cannot stand in' $true { ((& $verdict 'neg-sentinel-missing' 'REFUSED' $msgBare).Status -eq 'PASS') -and ((& $verdict 'neg-sentinel-missing' 'REFUSED' $msgDefault).Status -eq 'INCOMPLETE') }))
+    $cases.Add((Get-WindowsCase 'negative verdict (built-in): the default-directory case is PASS only for "never touched"; the sentinel reason cannot stand in' $true { ((& $verdict 'neg-default-dir' 'REFUSED' $msgDefault).Status -eq 'PASS') -and ((& $verdict 'neg-default-dir' 'REFUSED' $msgBare).Status -eq 'INCOMPLETE') }))
     & $add 'negative verdict (built-in): the skip-marker case needs the marker reason; a SKIPPED made of other reasons (no reaper.exe) does not count' $true (
         ((& $verdict 'neg-skip-marker' 'SKIPPED' 'launches=0; skip marker present: SKIP (someone is using this machine; REAPER is not started)').Status -eq 'PASS') -and
         ((& $verdict 'neg-skip-marker' 'SKIPPED' 'launches=0; reaper.exe not found').Status -eq 'INCOMPLETE'))
@@ -2384,7 +2414,7 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     # Preflight
     $configFile = Join-Path $RepoRoot 'tests/fixtures/config.json'
     $conf = Read-HarnessConfig -Path $configFile -Kinds (Import-HarnessExtensions (Read-HarnessConfigExtensions $configFile)).Kinds
-    $pwshExe = (Get-Process -Id $PID).Path
+    $pwshExe = $IsWindows ? (Get-Process -Id $PID).Path : (Join-Path $PSHOME 'pwsh.dll') # a file with a version: a program has none off Windows
     $pre = { param([string]$Exe = $pwshExe, [string]$InDir = $plugins, [string[]]$Markers = @(), [object[]]$Ext = @()) Get-HarnessPreflight -ReaperExe $Exe -PluginDir $InDir -Config $conf -SkipMarkers $Markers -ExtensionPreflight $Ext }
     $mine = { param($p) @($p.Reasons | Where-Object { $_ -notmatch 'a reaper.exe not started by this tool' }) }
     $ok = & $pre
@@ -2498,9 +2528,9 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'class: a moduleinfo.json without an Audio Module Class needs a configured class, and has none to match' $true (
         (& $entryOf 'None.vst3').Why -ceq 'None.vst3 moduleinfo.json lists 0 Audio Module Classes (none): configure the class to test' -and (& $entryOf 'None.vst3' (& $classOf 'None')).Why -clike '*is not an Audio Module Class of moduleinfo.json (it lists none)')
     # Links: the entry itself, anything in it, and a resource
-    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Linked.vst3') -Target (Join-Path $clsDir 'One.vst3')
+    New-DirLink (Join-Path $clsDir 'Linked.vst3') (Join-Path $clsDir 'One.vst3')
     & $mkClassBundle 'Holds.vst3'
-    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'Holds.vst3\Contents\Resources') -Target (Join-Path $clsDir 'One.vst3\Contents\Resources')
+    New-DirLink (Join-Path $clsDir 'Holds.vst3\Contents\Resources') (Join-Path $clsDir 'One.vst3\Contents\Resources')
     & $add 'link: a bundle that is a junction is refused, as any input' $true ((& $entryOf 'Linked.vst3').Why -ceq 'Linked.vst3 is or holds a link or junction (Linked.vst3); copy the files themselves')
     & $add 'link: a bundle that holds a junction is refused, naming it' $true ((& $entryOf 'Holds.vst3' (& $classOf 'Holds')).Why -ceq 'Holds.vst3 is or holds a link or junction (Holds.vst3/Contents/Resources); copy the files themselves')
     $symMade = try { $null = New-Item -ItemType SymbolicLink -Path (Join-Path $clsDir 'Sym.vst3') -Target $singleFile -ErrorAction Stop; $true } catch { $false }
@@ -2514,9 +2544,9 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     $resCheck = { param([string]$ResName) (Get-HarnessResourceCheck (Join-Path $clsDir $ResName)).Why }
     & $add 'resource: a directory or a file that is there and holds no plugin is fine' $false ((& $resCheck 'skin') -eq '' -and (& $resCheck 'presets.txt') -eq '')
     & $add 'resource: one that is not in the plugin directory is refused' $true ((& $resCheck 'nope') -ceq 'resource nope not found in the plugin directory')
-    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-link') -Target $skin
+    New-DirLink (Join-Path $clsDir 'skin-link') $skin
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-inner')
-    $null = New-Item -ItemType Junction -Path (Join-Path $clsDir 'skin-inner\to') -Target $skin
+    New-DirLink (Join-Path $clsDir 'skin-inner\to') $skin
     & $add 'resource: one that is or holds a junction is refused, naming it' $true ((& $resCheck 'skin-link') -ceq 'resource skin-link is or holds a link or junction (skin-link)' -and (& $resCheck 'skin-inner') -ceq 'resource skin-inner is or holds a link or junction (skin-inner/to)')
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $clsDir 'skin-dll\lib'), (Join-Path $clsDir 'skin-vst3\Inner.VST3'), (Join-Path $clsDir 'skin-clap')
     [IO.File]::WriteAllText((Join-Path $clsDir 'skin-dll\lib\Helper.DLL'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'skin-clap\tool.clap'), 'x'); [IO.File]::WriteAllText((Join-Path $clsDir 'tool.clap'), 'x')
@@ -2526,11 +2556,11 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     # Names Windows reads as other names: Helper.dll. and 'Helper.dll ' as Helper.dll, a file name with a dot after it as
     # that file, ... as the plugin directory itself. The exact entry must be there, whatever the name leads to.
     [IO.File]::WriteAllText((Join-Path $clsDir 'Helper.dll'), 'x')
-    & $add 'resource: a name Windows reads as another entry (a dot or a space after it, dots only) is refused, saying so; Helper.dll itself is refused for what it is' $true $(try {
+    $cases.Add((Get-WindowsCase 'resource: a name Windows reads as another entry (a dot or a space after it, dots only) is refused, saying so; Helper.dll itself is refused for what it is' $true { try {
             (& $resCheck 'Helper.dll.') -ceq "resource 'Helper.dll.' is no entry of that exact name in the plugin directory (Windows reads the name as another)" -and (& $resCheck 'Helper.dll ') -clike "resource 'Helper.dll ' is no entry of that exact name*" -and
             (& $resCheck 'Single (x64).vst3.') -clike "resource 'Single (x64).vst3.' is no entry of that exact name*" -and (& $resCheck '...') -clike "resource '...' is no entry of that exact name*" -and
             (& $resCheck 'presets.txt.') -clike "resource 'presets.txt.' is no entry*" -and (& $resCheck 'PRESETS.TXT') -eq '' -and (& $resCheck 'Helper.dll') -clike 'resource Helper.dll holds Helper.dll, which REAPER would load*'
-        } catch { $false })
+        } catch { $false } }))
     $many = Join-Path $clsDir 'many'
     $null = New-Item -ItemType Directory -Force -Path $many
     for ($i = 1; $i -le 2000; $i++) { [IO.File]::WriteAllBytes((Join-Path $many "f$i.txt"), [byte[]]@()) }
@@ -2561,10 +2591,10 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $mkClassBundle 'Locked.vst3'
     $lockDirs = @((Join-Path $clsDir 'Locked.vst3\Contents\Resources\private'), (Join-Path $clsDir 'skin-locked\inner'))
     $null = New-Item -ItemType Directory -Force -Path $lockDirs
-    $denyRule = [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, [Security.AccessControl.FileSystemRights]::ListDirectory, [Security.AccessControl.AccessControlType]::Deny)
+    $denyRule = -not $IsWindows ? $null : [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, [Security.AccessControl.FileSystemRights]::ListDirectory, [Security.AccessControl.AccessControlType]::Deny)
     $setDeny = {
         param([bool]$DenyOn)
-        foreach ($lockDir in $lockDirs) {
+        foreach ($lockDir in ($IsWindows ? $lockDirs : @())) {
             $lockInfo = [IO.DirectoryInfo]::new($lockDir); $lockAcl = [IO.FileSystemAclExtensions]::GetAccessControl($lockInfo)
             if ($DenyOn) { $lockAcl.AddAccessRule($denyRule) } else { $null = $lockAcl.RemoveAccessRule($denyRule) }
             [IO.FileSystemAclExtensions]::SetAccessControl($lockInfo, $lockAcl)
@@ -2576,9 +2606,9 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
         $lockedRes = & $resCheck 'skin-locked'
         $lockedPre = & $preOf (& $pluginOf 'Bare.vst3' (& $classOf 'Bare') @('skin-locked'))
     } catch { $lockedEntry = "threw: $($_.Exception.Message)"; $lockedRes = ''; $lockedPre = [pscustomobject]@{ Why = @() } } finally { & $setDeny $false }
-    & $add "unreadable: a bundle or a resource holding a directory that cannot be listed is a reason of the preflight naming it ($lockedEntry | $($lockedPre.Why -join '; '))" $true (
+    $cases.Add((Get-WindowsCase "unreadable: a bundle or a resource holding a directory that cannot be listed is a reason of the preflight naming it ($lockedEntry | $($lockedPre.Why -join '; '))" $true {
         $lockedEntry -ceq 'Locked.vst3 holds Locked.vst3/Contents/Resources/private, which cannot be listed' -and $lockedRes -ceq 'resource skin-locked holds skin-locked/inner, which cannot be listed' -and
-        ($lockedPre.Why -join '|') -ceq 'plugin p: resource skin-locked holds skin-locked/inner, which cannot be listed')
+        ($lockedPre.Why -join '|') -ceq 'plugin p: resource skin-locked holds skin-locked/inner, which cannot be listed' }))
     & $add 'resource: in the preflight a resource that cannot go beside the plugin is a reason naming the plugin, each one' $true (
         ((& $preOf (& $pluginOf 'One.vst3' $null @('nope', 'skin', 'skin-dll'))).Why -join '|') -ceq 'plugin p: resource nope not found in the plugin directory|plugin p: resource skin-dll holds skin-dll/lib/Helper.DLL, which REAPER would load as a plugin from the private plugins directory')
     # The evidence of a resource: its files in ordinal order with '/', each with its own sha256
@@ -2602,8 +2632,8 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
             catch { if ($_.Exception.Message -cnotlike 'refusing to replace*') { "'$guardName': $($_.Exception.Message)" } }
         })
     $removedOk = try { $null = & $pluginsMod { param($IntoDir, $EntryLeaf) Remove-HarnessPrivateEntry $IntoDir $EntryLeaf } $guardInto 'Keep.vst3'; -not (Test-Path -LiteralPath (Join-Path $guardInto 'Keep.vst3')) } catch { $false }
-    & $add "private copy: a name Windows reads as the private plugins directory itself, above it or as another entry is refused and nothing is removed; an entry's own name is removed ($($removeRefused -join '; '))" $true (
-        $removeRefused.Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $guardInto 'Helper.dll')) -and (Test-Path -LiteralPath $guardInto) -and $removedOk)
+    $cases.Add((Get-WindowsCase "private copy: a name Windows reads as the private plugins directory itself, above it or as another entry is refused and nothing is removed; an entry's own name is removed ($($removeRefused -join '; '))" $true {
+        $removeRefused.Count -eq 0 -and (Test-Path -LiteralPath (Join-Path $guardInto 'Helper.dll')) -and (Test-Path -LiteralPath $guardInto) -and $removedOk }))
     # Scan shield, pure part
     & $add 'shield: the cache key keeps letters, digits and dots, everything else becomes _; non-ASCII has no known key' $false ((Get-HarnessCacheKey 'My Plug-in (x64).vst3') -ceq 'My_Plug_in__x64_.vst3' -and $null -eq (Get-HarnessCacheKey 'Plüg.vst3'))
     & $add 'shield: the stamp is the FILETIME as 16 hex digits, little-endian' $false ((ConvertTo-HarnessCacheStamp ([DateTime]::FromFileTimeUtc(0x0102030405060708))) -ceq '0807060504030201')
@@ -2632,7 +2662,7 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     # Plugin path order
     $pv = { param($cur) Get-HarnessPluginPathValue -Current $cur -Private 'P:\cfg\plugins' }
     & $add 'plugin path: the private plugins directory is last, after both system VST3 directories (written even when missing)' $false ((& $pv '') -ceq '%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
-    & $add 'plugin path: a private directory listed earlier is moved to the end; other entries keep their order; duplicates go' $false ((& $pv 'P:\cfg\plugins\;D:\mine;%COMMONPROGRAMFILES%\VST3;d:\MINE') -ceq 'D:\mine;%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
+    $cases.Add((Get-WindowsCase 'plugin path: a private directory listed earlier is moved to the end; other entries keep their order; duplicates go' $false { (& $pv 'P:\cfg\plugins\;D:\mine;%COMMONPROGRAMFILES%\VST3;d:\MINE') -ceq 'D:\mine;%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins' }))
     & $add 'plugin path: applying it twice changes nothing' $false ((& $pv (& $pv 'D:\mine')) -ceq (& $pv 'D:\mine'))
     $cases
 }
@@ -3785,8 +3815,8 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     $elsewhere = Join-Path $root 'elsewhere'
     $null = New-Item -ItemType Directory -Force -Path $elsewhere
     $link = Join-Path $res 'renders/linked'
-    $null = New-Item -ItemType Junction -Path $link -Target $elsewhere
-    try { $m4 = Move-HarnessKeptFile -From $w2 -To (Join-Path $link 'run1/b.wav') -ResultDir $res } finally { [IO.Directory]::Delete($link) } # removes the link only
+    New-DirLink $link $elsewhere
+    try { $m4 = Move-HarnessKeptFile -From $w2 -To (Join-Path $link 'run1/b.wav') -ResultDir $res } finally { Remove-DirLink $link }
     & $add "keep: a place outside the result directory, by its path or through a junction, is refused and nothing moves ($m3; $m4)" $true (
         $m3 -ceq 'escaped.wav would not be under the result directory' -and $m4 -ceq 'b.wav would not be under the result directory' -and (Test-Path -LiteralPath $w2) -and
         -not (Test-Path -LiteralPath (Join-Path $root 'escaped.wav')) -and @(Get-ChildItem -LiteralPath $elsewhere -Recurse).Count -eq 0)
@@ -3953,12 +3983,12 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     $linkedRes = Join-Path $root 'results-linked'
     $outside = Join-Path $root 'renders-elsewhere'
     $null = New-Item -ItemType Directory -Force -Path $linkedRes, $outside
-    $null = New-Item -ItemType Junction -Path (Join-Path $linkedRes 'renders') -Target $outside
+    New-DirLink (Join-Path $linkedRes 'renders') $outside
     try {
         & $mk
         $kl = Save-HarnessKeptRender -Keep (New-HarnessKeep -ResultDir $linkedRes -Stamp $stamp) -Ctx $ctx -Scenario $sc -Round 1 -Status 'PASS' -Detail 'ok'
         $leftOutside = @(Get-ChildItem -LiteralPath $outside -Recurse -Force).Count
-    } finally { [IO.Directory]::Delete((Join-Path $linkedRes 'renders')) } # removes the link only
+    } finally { Remove-DirLink (Join-Path $linkedRes 'renders') }
     & $add "keep: renders/ leading out of the result directory through a junction: nothing is made there, nothing moves, no line is written, INCOMPLETE ($($kl.Detail))" $true (
         $kl.Status -ceq 'INCOMPLETE' -and $kl.Detail -ceq "ok; not kept: renders/$stamp would not be under the result directory" -and $leftOutside -eq 0 -and
         (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and $null -ne $kl.Record -and $null -eq $kl.Record['output']['path'])
@@ -3967,23 +3997,23 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     $circle = {
         param([string]$LinkA, [string]$LinkB)
         $null = New-Item -ItemType Directory -Force -Path $LinkB
-        $null = New-Item -ItemType Junction -Path $LinkA -Target $LinkB
+        New-DirLink $LinkA $LinkB
         [IO.Directory]::Delete($LinkB)
-        $null = New-Item -ItemType Junction -Path $LinkB -Target $LinkA
+        New-DirLink $LinkB $LinkA
     }
     $loopRes = Join-Path $root 'results-loop'
     & $circle (Join-Path $loopRes 'renders') (Join-Path $loopRes 'loop')
     try {
         $loopKeep = New-HarnessKeep -ResultDir $loopRes -Stamp $stamp
         $kc = @(foreach ($n in 1, 2) { Save-HarnessKeptRender -Keep $loopKeep -Ctx $ctx -Scenario $sc -Round $n -Status 'PASS' -Detail 'ok' })
-    } finally { foreach ($j in 'renders', 'loop') { [IO.Directory]::Delete((Join-Path $loopRes $j)) } }
+    } finally { foreach ($j in 'renders', 'loop') { Remove-DirLink (Join-Path $loopRes $j) } }
     & $add "keep: renders/ whose real path cannot be read (junctions in a circle) is refused for the whole run: INCOMPLETE, a line for none ($(Hide-HarnessPaths $kc[0].Detail))" $true (
         @($kc | Where-Object { $_.Status -cne 'INCOMPLETE' -or $_.Detail -cnotlike "ok; not kept: renders/$stamp cannot be shown to be under the result directory: *" }).Count -eq 0 -and
         (Test-Path -LiteralPath (Join-Path $work 'gone-256-stem-Master.wav')) -and $kc.Count -eq 2)
     $runLoop = Join-Path $res "renders/$stamp/run7"
     & $circle $runLoop (Join-Path $res "renders/$stamp/loop7")
     try { & $mk; $kr = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 7 -Status 'PASS' -Detail 'ok' }
-    finally { foreach ($j in $runLoop, (Join-Path $res "renders/$stamp/loop7")) { [IO.Directory]::Delete($j) } }
+    finally { foreach ($j in $runLoop, (Join-Path $res "renders/$stamp/loop7")) { Remove-DirLink $j } }
     $lr = @([IO.File]::ReadAllLines($manifest))
     & $add "keep: a place whose real path cannot be read is refused like one outside, and the line is still written ($(Hide-HarnessPaths $kr.Detail))" $true (
         $kr.Status -ceq 'INCOMPLETE' -and $kr.Detail -clike 'ok; not kept: gone-256.wav cannot be shown to be under the result directory: *; gone-256-stem-Tone.wav cannot be shown to be under the result directory: *' -and
@@ -4148,7 +4178,7 @@ function Get-ExtensionCases([string]$Tmp, [string]$RepoRoot) {
     $null = New-Item -ItemType Directory -Path $outside
     Set-Content -LiteralPath (Join-Path $outside 'evil.psm1') -Value 'Set-StrictMode -Version Latest'
     $link = Join-Path $dir 'ext\linked'
-    $null = New-Item -ItemType Junction -Path $link -Target $outside
+    New-DirLink $link $outside
     try {
         Set-Content -LiteralPath (Join-Path $dir 'ext\ok.lua') -Value "-- harness-steps: ok_step`nreturn {}"
         $res = { param($rel) Resolve-HarnessExtensionPath -ConfigDir $dir -Relative $rel }
@@ -4158,7 +4188,7 @@ function Get-ExtensionCases([string]$Tmp, [string]$RepoRoot) {
         & $add 'extension path: .. leading out of the directory is a usage error' $true (Test-Usage { & $res '../ext-outside/evil.psm1' } '*leaves the directory*')
         & $add 'extension path: a junction inside the directory pointing out of it is a usage error (real paths compared)' $true (Test-Usage { & $res 'ext/linked/evil.psm1' } '*leaves the directory*')
         & $add 'extension path: a missing file is a usage error' $true (Test-Usage { & $res 'ext/none.psm1' } '*not found*')
-    } finally { [IO.Directory]::Delete($link) }
+    } finally { Remove-DirLink $link }
     $luaFile = { param($name, $body) $p = Join-Path $dir "ext\$name"; Set-Content -LiteralPath $p -Value $body; $p }
     & $add 'Lua steps: the harness-steps line names the steps' $false (((Get-HarnessLuaSteps (& $luaFile 'two.lua' "-- comment`n-- harness-steps: a_one, b2`nreturn {}")) -join ',') -ceq 'a_one,b2')
     & $add 'Lua steps: no harness-steps line is a usage error' $true (Test-Usage { Get-HarnessLuaSteps (& $luaFile 'none.lua' 'return {}') } '*harness-steps*')
@@ -4576,8 +4606,8 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
         try { $e = & $retry @((& $res Modal license-nag), (& $res Exited)) @($locked) } finally { $hold.Dispose() }
         $notRetriedOf = { param($Launched) $Launched.PSObject.Properties['NotRetried'] ? [string]$Launched.NotRetried : '' }
         $eWhy = & $notRetriedOf $e.Run
-        & $add "retry: an output of the first launch that cannot be deleted means no retry (it would be read as the second one's), and the run says why ($eWhy)" $true (
-            $e.Calls -eq 1 -and $e.Retries.Count -eq 0 -and $e.Run.Status -ceq 'Modal' -and $eWhy -ceq 'retry-locked.wav of the first launch could not be deleted')
+        $cases.Add((Get-WindowsCase "retry: an output of the first launch that cannot be deleted means no retry (it would be read as the second one's), and the run says why ($eWhy)" $true {
+            $e.Calls -eq 1 -and $e.Retries.Count -eq 0 -and $e.Run.Status -ceq 'Modal' -and $eWhy -ceq 'retry-locked.wav of the first launch could not be deleted' }))
         # A probe directory among the outputs: it stays (the plugin is told its path again), and it must be empty
         $emptyOut = Join-Path $Tmp 'retry-empty.out'; $null = New-Item -ItemType Directory -Path $emptyOut
         $f = & $retry @((& $res Modal license-nag), (& $res Exited)) @($emptyOut)
@@ -4854,7 +4884,7 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
         $null -eq $r9.Got.Facts.left -and -not (Test-Path -LiteralPath (Join-Path $resDir 'renders/p9')))
     $m10 = & $made 'w10'
     Remove-Item -LiteralPath $m10.Out
-    $null = New-Item -ItemType Junction -Path $m10.Out -Target $outside
+    New-DirLink $m10.Out $outside
     $r10 = & $collect $m10 'p10'
     & $add "probe collection: a directory replaced by a junction is neither followed nor emptied ($($r10.Got.Detail))" $true (
         $r10.Got.Status -ceq 'INCOMPLETE' -and $r10.Got.Detail -clike '*nothing collected: the directory was replaced by a link or junction' -and (Test-Path -LiteralPath (Join-Path $outside 'secret.json')) -and
@@ -4864,7 +4894,7 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     $realAbove = Join-Path $root 'real-above'
     $null = New-Item -ItemType Directory -Force -Path $realAbove
     $viaLink = Join-Path $root 'via-link'
-    $null = New-Item -ItemType Junction -Path $viaLink -Target $realAbove
+    New-DirLink $viaLink $realAbove
     $m11 = & $made 'w11' 'take1' $viaLink
     & $write $m11.Out @('final.json')
     $r11 = & $collect $m11 'p11'
@@ -4896,8 +4926,8 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     & $write $m16.Out @('final.json', 'step-001.json')
     $held = [IO.File]::Open((Join-Path $m16.Out 'final.json'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     try { $r16 = & $collect $m16 'p16' } finally { $held.Dispose() }
-    & $add "probe collection: a file held open (tried again three times) stays where it is and the row is INCOMPLETE ($($r16.Got.Detail))" $true (
-        $r16.Got.Status -ceq 'INCOMPLETE' -and $r16.Got.Detail -clike '*final.json could not be moved there*' -and (Test-Path -LiteralPath (Join-Path $m16.Out 'final.json')) -and $r16.Got.Facts.collected -eq 1 -and $r16.Got.Facts.left -eq 1)
+    $cases.Add((Get-WindowsCase "probe collection: a file held open (tried again three times) stays where it is and the row is INCOMPLETE ($($r16.Got.Detail))" $true {
+        $r16.Got.Status -ceq 'INCOMPLETE' -and $r16.Got.Detail -clike '*final.json could not be moved there*' -and (Test-Path -LiteralPath (Join-Path $m16.Out 'final.json')) -and $r16.Got.Facts.collected -eq 1 -and $r16.Got.Facts.left -eq 1 }))
     # A file another program holds for a moment (a scanner): a retry moves it. The holder says when it has the file open
     $m16b = & $made 'w16b'
     & $write $m16b.Out @('final.json')
@@ -4912,8 +4942,8 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     $wasHeld = Test-Path -LiteralPath $heldMark
     $r16b = & $collect $m16b 'p16b'
     $null = $holdProc.WaitForExit(20000)
-    & $add "probe collection: a file another program holds for a moment is moved on a retry ($($r16b.Got.Status): $($r16b.Got.Detail))" $false (
-        $wasHeld -and $r16b.Got.Status -ceq 'PASS' -and $r16b.Got.Facts.collected -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $m16b.Out 'final.json')))
+    $cases.Add((Get-WindowsCase "probe collection: a file another program holds for a moment is moved on a retry ($($r16b.Got.Status): $($r16b.Got.Detail))" $false {
+        $wasHeld -and $r16b.Got.Status -ceq 'PASS' -and $r16b.Got.Facts.collected -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $m16b.Out 'final.json')) }))
     # Only a sharing violation is tried again (Start-Sleep counted, not slept): three times for a held file, never for one
     # that is gone
     $renders = (Get-Command Move-HarnessKeptFile).Module
@@ -4926,9 +4956,9 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
         $h16c = [IO.File]::Open($heldFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
         try { $heldWhy = Move-HarnessKeptFile -From $heldFile -To (Join-Path $resDir 'renders/p16c/held.json') -ResultDir $resDir -Retry } finally { $h16c.Dispose() }
     } finally { & $renders { Remove-Item function:script:Start-Sleep } }
-    & $add "probe collection: a move is tried again only after a sharing violation: three times, 200 ms apart, for a held file; never for a file that is gone ($goneNaps, then $($naps.Count))" $true (
+    $cases.Add((Get-WindowsCase "probe collection: a move is tried again only after a sharing violation: three times, 200 ms apart, for a held file; never for a file that is gone ($goneNaps, then $($naps.Count))" $true {
         $goneWhy -clike 'gone.json could not be moved there: *' -and $goneNaps -eq 0 -and $heldWhy -clike 'held.json could not be moved there: *' -and $naps.Count -eq 3 -and
-        @($naps | Where-Object { $_ -ne 200 }).Count -eq 0 -and (Test-Path -LiteralPath $heldFile))
+        @($naps | Where-Object { $_ -ne 200 }).Count -eq 0 -and (Test-Path -LiteralPath $heldFile) }))
     # A collected file whose hash cannot be taken: the row says which, it has no hash or size, and it stays under renders
     $m16d = & $made 'w16d'
     & $write $m16d.Out @('final.json', 'step-001.json')
@@ -4959,7 +4989,7 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     # A directory swapped for a link after its attributes were read: its real path is not the work directory's leaf
     $m16g = & $made 'w16g'
     & $write $m16g.Out @('final.json')
-    $swapped = { param([string]$Path, [int]$Depth = 0) $real = Guard\Resolve-HarnessRealPath $Path $Depth; ($Path -clike '*\w16g\take1.out') ? "$real-elsewhere" : $real }
+    $swapped = { param([string]$Path, [int]$Depth = 0) $real = Guard\Resolve-HarnessRealPath $Path $Depth; ($Path -clike '*w16g?take1.out') ? "$real-elsewhere" : $real }
     $r16g = Invoke-WithModuleStub 'Save-HarnessProbeFiles' 'Resolve-HarnessRealPath' $swapped { & $collect $m16g 'p16g' }
     & $add "probe collection: a directory whose real path is not in the work directory (swapped after its attributes were read) is not collected from ($($r16g.Got.Detail))" $true (
         $r16g.Got.Status -ceq 'INCOMPLETE' -and $r16g.Got.Detail -clike '*; probe: nothing collected: the directory was replaced by a link or junction' -and (Test-Path -LiteralPath (Join-Path $m16g.Out 'final.json')) -and
@@ -4998,7 +5028,7 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     # The cleanup after a green round: never recursive, never through a link
     $emptyDir = Join-Path $root 'clean-empty'; $null = New-Item -ItemType Directory -Path $emptyDir
     $fullDir = Join-Path $root 'clean-full'; $null = New-Item -ItemType Directory -Path $fullDir; [IO.File]::WriteAllText((Join-Path $fullDir 'x.json'), '{}')
-    $linkDir = Join-Path $root 'clean-link'; $null = New-Item -ItemType Junction -Path $linkDir -Target $emptyDir
+    $linkDir = Join-Path $root 'clean-link'; New-DirLink $linkDir $emptyDir
     $linkGone = Remove-HarnessEmptyDirectory -Path $linkDir
     $fileOnly = Join-Path $root 'clean-file.json'; [IO.File]::WriteAllText($fileOnly, '{}')
     & $add 'probe cleanup: an empty directory is removed; one with a file in it, a junction and a file are left as they are' $true (
@@ -5776,6 +5806,25 @@ function Get-CaptureCases([string]$Tmp, [string]$RepoRoot) {
 }
 
 # ---------------------------------------------------------------- wiring
+# The lines on which an if about $IsWindows adds a case on Windows only: elsewhere nobody would see that it is missing.
+# Such a case goes through Get-WindowsCase. One added off Windows only is fine.
+function Find-WindowsOnlyCases([System.Management.Automation.Language.Ast]$GroupTree) {
+    foreach ($choice in $GroupTree.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] }, $true)) {
+        $restIsWindows = $false # after a "-not $IsWindows" the other branches are left to Windows
+        $bodies = @(
+            foreach ($clause in $choice.Clauses) {
+                if ($restIsWindows -or $clause.Item1.Extent.Text -clike '$IsWindows*') { $clause.Item2 }
+                if ($clause.Item1.Extent.Text -clike '-not $IsWindows*') { $restIsWindows = $true }
+            }
+            if ($restIsWindows -and $choice.ElseClause) { $choice.ElseClause }
+        )
+        foreach ($body in $bodies) {
+            foreach ($adds in $body.FindAll({ param($n) ($n -is [System.Management.Automation.Language.CommandAst] -and $n.CommandElements[0].Extent.Text -ceq '$add') -or
+                        ($n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Expression.Extent.Text -ceq '$cases' -and $n.Member.Extent.Text -ceq 'Add') }, $true)) { $adds.Extent.StartLineNumber }
+        }
+    }
+}
+
 function Get-WiringCases([string]$RepoRoot) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
@@ -6259,8 +6308,22 @@ function Get-WiringCases([string]$RepoRoot) {
     }
     $self = & $callsIn (Join-Path $PSScriptRoot 'SelfTest.psm1') 'Invoke-HarnessSelfTest'
     $clearAt = @(& $at $self 'Clear-HarnessSelftestSubst')
-    $makeAt = @(& $at $self 'New-HarnessTempDir')
+    $makeAt = @(& $at $self 'New-SelfTestScratch')
     & $add 'wiring: the self-test clears subst residue before it creates its scratch directory' $false ($clearAt.Count -eq 1 -and $makeAt.Count -eq 1 -and $clearAt[0] -lt $makeAt[0])
+    # The self-test itself: no group is left out of the run, and none of its cases out of the count
+    $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
+    $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
+    $testFunctions = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
+    $uncalled = @($testFunctions.Name | Where-Object { $_ -clike 'Get-*Cases' -and $_ -cnotin $testCalls })
+    $runner = @($testFunctions | Where-Object { $_.Name -ceq 'Invoke-HarnessSelfTest' })[0].Extent.Text
+    & $add "wiring: the self-test runs every group of cases there is, and keeps what Invoke-CaseGroups returns for them with the numbers of the portable ones ($($uncalled -join ', '))" $true (
+        $uncalled.Count -eq 0 -and $runner.Contains('foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }'))
+    $onlyWindows = @($testFunctions | Where-Object { $script:PortableGroups.Contains($_.Name) } | ForEach-Object { $fnName = $_.Name; Find-WindowsOnlyCases $_ | ForEach-Object { "$fnName line $_" } })
+    & $add "wiring: no portable group adds a case under an if on Windows only, where nobody would miss it elsewhere ($($onlyWindows -join ', '))" $false ($onlyWindows.Count -eq 0)
+    $linesOf = { param([string]$CodeText) @(Find-WindowsOnlyCases ([System.Management.Automation.Language.Parser]::ParseInput($CodeText, [ref]$null, [ref]$null))) -join ',' }
+    & $add 'wiring: a case added in an if on Windows, or in what an if off Windows leaves to it, is found; one added off Windows, everywhere or by Get-WindowsCase is not' $true (
+        (& $linesOf "if (`$IsWindows) {`n & `$add 'a' `$true `$true }") -ceq '2' -and (& $linesOf "if (-not `$IsWindows) { `$b = 1 }`nelse { `$cases.Add(`$b) }") -ceq '2' -and
+        (& $linesOf "if (-not `$IsWindows) { & `$add 'a' `$true `$true }; if (`$IsWindows) { `$b = 1 } else { & `$add 'c' `$true `$true }; & `$add 'd' `$true `$true; `$cases.Add((Get-WindowsCase 'e' `$true { `$true }))") -ceq '')
     # Every source file starts with the licence identifier
     $noSpdx = @(Get-ChildItem -LiteralPath $RepoRoot -Recurse -File -Include '*.ps1', '*.psm1', '*.lua' | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and -not (@(Get-Content -LiteralPath $_.FullName -TotalCount 5) -match 'SPDX-License-Identifier: MIT') } | ForEach-Object { $_.Name })
     & $add "licence: every script names its SPDX licence in its first lines ($($noSpdx -join ', '))" $false ($noSpdx.Count -eq 0)
@@ -7534,9 +7597,53 @@ public static class HarnessAcceptanceLockRelease
 # than usual shows on the run's page and not only deep in its log.
 $script:NotRunWords = 'run for real'
 function Get-NotRunCount([object[]]$CaseList) { @($CaseList | Where-Object { $_.Label -clike "*$($script:NotRunWords)*" }).Count }
-function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag) {
-    if ($NotRun -lt 1 -or -not $ActionsFlag) { return $null }
+function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortable) {
+    # Off Windows the cases about Windows never run: that is no news on every run, and the last line has their number
+    if ($NotRun -lt 1 -or -not $ActionsFlag -or $OnlyPortable) { return $null }
     "::warning::reaper-harness self-test: $NotRun case line(s) did not $($script:NotRunWords) on this runner; search the log for '$($script:NotRunWords)'"
+}
+
+# The groups that run on every platform, each with how many of its cases have to run for real there. A group that is gone,
+# that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
+# must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
+$script:PortableGroups = [ordered]@{
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 9; 'Get-WiringCases' = 76; 'Get-SummaryCases' = 11
+}
+
+# What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the
+# cases of each group by the name of its function; a group that threw has none.
+function Get-PortableShortfall([Collections.IDictionary]$OfGroup, [Collections.IDictionary]$Pinned) {
+    if (-not $Pinned.get_Count()) { 'no group is listed' }
+    foreach ($name in $Pinned.get_Keys()) {
+        $held = @($OfGroup.Contains($name) ? $OfGroup[$name] : @())
+        $real = $held.Count - (Get-NotRunCount $held)
+        if ($real -lt $Pinned[$name]) { "$name ran $real, at least $($Pinned[$name]) have to" }
+    }
+}
+
+# Runs the groups and returns their cases. One that throws is a red case; the last case is red when a pinned group came
+# short. A group goes by the name of the function it calls; with OnlyPinned the others are left out.
+function Invoke-CaseGroups([scriptblock[]]$GroupList, [Collections.IDictionary]$Pinned, [bool]$OnlyPinned) {
+    $ran = @{}
+    foreach ($group in $GroupList) {
+        $groupName = "$group".Trim().Split(' ')[0]
+        if ($OnlyPinned -and -not $Pinned.Contains($groupName)) { continue }
+        try { $ran[$groupName] = @(& $group); $ran[$groupName] }
+        catch { [pscustomobject]@{ Label = "a group of cases threw ($group): $($_.Exception.Message -replace '\s+', ' ') at $($_.InvocationInfo.PositionMessage -replace '\s+', ' ')"; Bad = $false; Passed = $false } }
+    }
+    $short = @(Get-PortableShortfall $ran $Pinned)
+    [pscustomobject]@{ Label = "portable groups: each of the $($Pinned.get_Count()) ran at least the cases listed for it ($($short -join '; '))"; Bad = $false; Passed = ($short.Count -eq 0) }
+}
+
+# The last line. It names the platform and the part that ran: a portable run must not read like the full self-test.
+function Get-SummaryLine([object[]]$CaseList, [bool]$OnlyPortable, [string]$Os, [double]$Seconds) {
+    $red = @($CaseList | Where-Object { -not $_.Passed }).Count
+    $negative = @($CaseList | Where-Object { $_.Bad }).Count
+    $skipped = Get-NotRunCount $CaseList
+    'reaper-harness self-test{0} on {1}: {2} ({3} cases ran, {4} failed, {5} not run for real on this platform; {6} negative, {7} positive, {8:N0} s)' -f
+    ($OnlyPortable ? ', portable part,' : ''), $Os, ($red -eq 0 ? 'passed' : 'FAILED'), ($CaseList.Count - $skipped), $red, $skipped, $negative, ($CaseList.Count - $negative), $Seconds
 }
 
 function Get-SummaryCases {
@@ -7549,56 +7656,77 @@ function Get-SummaryCases {
     )
     & $add 'summary: only the cases whose label says they did not really run are counted' $false ((Get-NotRunCount $sample) -eq 2 -and (Get-NotRunCount @()) -eq 0)
     & $add 'summary: on GitHub Actions the count also goes out as a warning annotation, at the start of its line' $false ((Get-NotRunWarning -NotRun 2 -ActionsFlag 'true') -cmatch '^::warning::.* 2 case line')
+    $about = @((Get-WindowsCase 'one' $true { $false } $true), (Get-WindowsCase 'one' $true { $true } $true), (Get-WindowsCase 'one' $true { throw 'ran' } $false))
+    & $add 'summary: a case about Windows is decided by its test there; elsewhere the test does not run, and its line is kept and counted' $true (
+        -not $about[0].Passed -and $about[1].Passed -and $about[1].Label -ceq 'one' -and $about[2].Passed -and $about[2].Bad -and (Get-NotRunCount $about) -eq 1 -and (Get-NotRunCount $about[2]) -eq 1)
+    $pinnedTwo = [ordered]@{ a = 2; b = 1 }
+    & $add 'portable groups: with every group at its number or above nothing is short' $false (@(Get-PortableShortfall @{ a = $sample[2], $sample[2], $sample[0]; b = @($sample[2]); c = @() } $pinnedTwo).Count -eq 0)
+    & $add 'portable groups: a group that is gone, one with a case less and one whose case has a line but did not run are short, and so is an empty list' $true (
+        (@(Get-PortableShortfall @{ a = $sample[2], $sample[2] } $pinnedTwo) -join '|') -ceq 'b ran 0, at least 1 have to' -and
+        (@(Get-PortableShortfall @{ a = @($sample[2]); b = @($sample[1]) } $pinnedTwo) -join '|') -ceq 'a ran 1, at least 2 have to|b ran 0, at least 1 have to' -and @(Get-PortableShortfall @{} @{}).Count -eq 1)
+    # Stand-in groups, run as the real ones are: what they return is kept, and coming short is a red case, not a silence
+    $green = [pscustomobject]@{ Label = 'ran'; Bad = $false; Passed = $true }
+    function Get-OneRan { $green }
+    function Get-ThreeRan { $green, $green, $green }
+    function Get-Thrown { $green; throw 'stop' }
+    $redOf = { param([scriptblock[]]$StandIns, [Collections.IDictionary]$Numbers, [bool]$PinnedOnly) $held = @(Invoke-CaseGroups $StandIns $Numbers $PinnedOnly); "$($held.Count): $(@($held | Where-Object { -not $_.Passed } | ForEach-Object { $_.Label -creplace '^portable groups: .*\((.*)\)$', '$1' -creplace '(: stop) at .*$', '$1' }) -join '|')" }
+    & $add 'portable groups: with each at its number the run returns all their cases and no red one, and a portable run leaves the other groups out' $false (
+        (& $redOf ({ Get-OneRan }, { Get-ThreeRan }) @{ 'Get-OneRan' = 1; 'Get-ThreeRan' = 3 } $false) -ceq '5: ' -and (& $redOf ({ Get-OneRan }, { Get-Thrown }) @{ 'Get-OneRan' = 1 } $true) -ceq '2: ')
+    & $add 'portable groups: a group a case short, one that is not run and one that throws each make the run red, in the full self-test too' $true (
+        (& $redOf ({ Get-OneRan }, { Get-ThreeRan }) @{ 'Get-ThreeRan' = 4 } $false) -ceq '5: Get-ThreeRan ran 3, at least 4 have to' -and
+        (& $redOf @({ Get-OneRan }) @{ 'Get-ThreeRan' = 3 } $true) -ceq '1: Get-ThreeRan ran 0, at least 3 have to' -and
+        (& $redOf @({ Get-Thrown }) @{ 'Get-Thrown' = 1 } $true) -ceq '2: a group of cases threw ( Get-Thrown ): stop|Get-Thrown ran 0, at least 1 have to')
+    $lines = @($about[1], $about[2], $sample[2] | ForEach-Object { [pscustomobject]@{ Label = $_.Label; Bad = $false; Passed = $true } })
+    & $add 'summary line: how many ran, failed and did not run here, the platform, and that it was only the portable part' $false (
+        (Get-SummaryLine $lines $true 'Linux' 7) -ceq 'reaper-harness self-test, portable part, on Linux: passed (2 cases ran, 0 failed, 1 not run for real on this platform; 0 negative, 3 positive, 7 s)' -and
+        (Get-SummaryLine $lines $false 'Windows' 7) -clike 'reaper-harness self-test on Windows: passed (*')
+    & $add 'summary line: one red case makes it FAILED and is counted' $true ((Get-SummaryLine @($about[0], $lines[2]) $false 'Windows' 7) -clike '*: FAILED (2 cases ran, 1 failed, 0 not run*; 1 negative, 1 positive, *')
     & $add 'summary: no warning outside GitHub Actions, and none when everything ran' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag '') -and $null -eq (Get-NotRunWarning -NotRun 0 -ActionsFlag 'true'))
+    & $add 'summary: no warning from the portable part, where the cases about Windows are expected not to run' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag 'true' -OnlyPortable $true))
     $cases
 }
 
 function Invoke-HarnessSelfTest {
-    param([Parameter(Mandatory)][string]$RepoRoot, [string]$CollisionSample = '', [string[]]$ExtraGuiLock = @())
+    param([Parameter(Mandatory)][string]$RepoRoot, [string]$CollisionSample = '', [string[]]$ExtraGuiLock = @(), [switch]$PortableOnly)
     $null = Get-HarnessGuiLockSet -Extra $ExtraGuiLock # a bad name is a usage error before anything starts
-    $before = Get-HarnessDefaultCfgSnapshot
+    $before = $PortableOnly ? $null : (Get-HarnessDefaultCfgSnapshot) # the full self-test is refused off Windows here
     # A self-test ended hard leaves subst letters pointing at deleted scratch directories: cleaned first (only those
     # pointing at scratch directories of the self-test; any other mapping is left alone), reported on the console
-    foreach ($stale in (Clear-HarnessSelftestSubst)) {
+    foreach ($stale in ($PortableOnly ? @() : (Clear-HarnessSelftestSubst))) {
         Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, $stale.Target, ($stale.Cleared ? '' : ' (could not be cleared)'))
     }
-    $scratch = New-HarnessTempDir -Prefix $script:ScratchPrefix
+    $scratch = New-SelfTestScratch
     $savedRoaming = $env:APPDATA
     $cases = New-CaseList
     $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $fakeRoam = Join-Path $scratch 'Roaming-Fake-AppData'
-        $null = New-Item -ItemType Directory -Path (Join-Path $fakeRoam 'REAPER')
-        $env:APPDATA = $fakeRoam # from here on every "default resource directory" is the fake one; the child inherits it
+        if ($IsWindows) { # elsewhere there is no such variable, and nothing that runs there may need it
+            $fakeRoam = Join-Path $scratch 'Roaming-Fake-AppData'
+            $null = New-Item -ItemType Directory -Path (Join-Path $fakeRoam 'REAPER')
+            $env:APPDATA = $fakeRoam # from here on every "default resource directory" is the fake one; the child inherits it
+        }
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
-        foreach ($group in $groups) {
-            try { foreach ($c in (& $group)) { $cases.Add($c) } }
-            catch { $cases.Add([pscustomobject]@{ Label = "a group of cases threw ($group): $($_.Exception.Message -replace '\s+', ' ') at $($_.InvocationInfo.PositionMessage -replace '\s+', ' ')"; Bad = $false; Passed = $false }) }
-        }
+        foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
     } finally {
         $env:APPDATA = $savedRoaming
         $why = Remove-HarnessTempDir -Path $scratch -WaitSeconds 10
         if ($why) { Write-Host "  the scratch directory was not removed: $why" }
     }
-    $after = Get-HarnessDefaultCfgSnapshot
-    $cmp = Compare-HarnessDefaultCfgSnapshot -Before $before -After $after
-    $cases.Add([pscustomobject]@{ Label = "the real default resource directory is unchanged after the self-test ($($cmp.Count) entries, $($cmp.Unreadable.Count) unreadable)"; Bad = $false; Passed = $cmp.Same })
-    $badCount = 0; $goodCount = 0; $red = 0
-    foreach ($c in $cases) {
-        if ($c.Bad) { $badCount++ } else { $goodCount++ }
-        if (-not $c.Passed) { $red++ }
-        Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $c.Label)
+    if (-not $PortableOnly) {
+        $after = Get-HarnessDefaultCfgSnapshot
+        $cmp = Compare-HarnessDefaultCfgSnapshot -Before $before -After $after
+        $cases.Add([pscustomobject]@{ Label = "the real default resource directory is unchanged after the self-test ($($cmp.Count) entries, $($cmp.Unreadable.Count) unreadable)"; Bad = $false; Passed = $cmp.Same })
     }
-    $notRunCount = Get-NotRunCount $cases
-    Write-Host ('reaper-harness self-test: {0} ({1} negative, {2} positive, {3} failed, {4} not run for real, {5:N0} s)' -f ($red -eq 0 ? 'passed' : 'FAILED'), $badCount, $goodCount, $red, $notRunCount, $sw.Elapsed.TotalSeconds)
-    $warning = Get-NotRunWarning -NotRun $notRunCount -ActionsFlag $env:GITHUB_ACTIONS
+    foreach ($c in $cases) { Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $c.Label) }
+    Write-Host (Get-SummaryLine $cases $PortableOnly ($IsWindows ? 'Windows' : $IsMacOS ? 'macOS' : 'Linux') $sw.Elapsed.TotalSeconds)
+    $warning = Get-NotRunWarning -NotRun (Get-NotRunCount $cases) -ActionsFlag $env:GITHUB_ACTIONS -OnlyPortable $PortableOnly.IsPresent
     if ($warning) { Write-Host $warning }
-    $red -eq 0 ? 0 : 1
+    @($cases | Where-Object { -not $_.Passed }).Count -eq 0 ? 0 : 1
 }
 
 Export-ModuleMember -Function Invoke-HarnessSelfTest, Clear-HarnessSelftestSubst

@@ -58,6 +58,17 @@ node scripts/check-commits.mjs commits --range origin/dev..HEAD --tier fork --ne
   committed) adds the personal strings that must not appear. Without one, pass `--needles ci-optional`: the scan runs
   the generic rules only and says so; the maintainer's CI adds the rest.
 
+The harness's own self-test needs PowerShell 7.4 or later and no REAPER. CI runs both:
+
+```sh
+pwsh run.ps1 -SelfTest                     # everything, on Windows; the dialog cases need a desktop (job self-test-windows)
+pwsh run.ps1 -SelfTest -Portable           # the part that needs no Windows, on any platform (job self-test-linux)
+```
+
+- A change to `src/`, `tests/` or an entry script needs the full one. A new case in a portable group runs on Linux as well;
+  one about something only Windows has goes through `Get-WindowsCase`, which keeps its line there and counts it as not run.
+  Raise the group's number in `PortableGroups` (`tests/SelfTest.psm1`) by the cases that run everywhere.
+
 ## 5. Changes that will be rejected
 
 - **Touching REAPER's default resource directory.** The harness only ever starts REAPER with `-cfgfile` pointing at
@@ -161,7 +172,7 @@ These parts of the process are planned but do not exist yet:
   the maintainer);
 - a release workflow, a build workflow and a formatting check (there is nothing to build: the harness is PowerShell,
   Lua and C# compiled at run time);
-- the Windows self-test job of the harness itself in `ci.yml` (it joins the needs of `harness-gate`).
+- runs on macOS.
 
 ## 8. Maintenance
 
