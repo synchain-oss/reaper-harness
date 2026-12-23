@@ -2,10 +2,10 @@
 #
 # CI (required check: harness-gate). No compiling and no REAPER here: only the repository's own checks.
 #   compliance         script unit tests (every --self-test plus the privacy mutation check), SPDX headers, workflow
-#                      hardening with the pinned actionlint, gitleaks and the privacy scan over the worktree; on pull
-#                      requests gitleaks (through scripts/check-secrets.mjs: its exit code alone proves no scan) and the
-#                      privacy scan over BASE..HEAD; on pushes the same over the pushed commits plus the commit check at
-#                      the push tier
+#                      hardening with the pinned actionlint, no files of the LUNA Builder SDK, gitleaks and the
+#                      privacy scan over the worktree; on pull requests gitleaks (through scripts/check-secrets.mjs: its
+#                      exit code alone proves no scan), the SDK check and the privacy scan over BASE..HEAD; on pushes
+#                      the same over the pushed commits plus the commit check at the push tier
 #   self-test-windows  the tool's own self-test on Windows (pwsh run.ps1 -SelfTest): guards, watchdog, dialog
 #                      handling, locks and the WAV comparer, with stand-ins for REAPER. REAPER is neither installed
 #                      nor started, and the job holds no secret, so it runs the same on fork PRs
@@ -85,11 +85,12 @@ jobs:
       # (scripts/lib/self-tests.test.mjs). The hook tests commit through the real sh shells in temp repositories.
       - name: Script unit tests
         run: node --test "scripts/**/*.test.mjs"
-      - name: Worktree (SPDX, workflows, secrets)
+      - name: Worktree (SPDX, workflows, SDK files, secrets)
         run: |
           set -euo pipefail
           node scripts/check-spdx.mjs
           node scripts/check-workflows.mjs
+          node scripts/check-sdk.mjs
           "$HARNESS_GITLEAKS" dir . --no-banner --redact
       - name: Worktree privacy
         env:
@@ -101,6 +102,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/check-secrets.mjs --commits "$BASE_SHA..$HEAD_SHA"
+      - name: Pull request commits (SDK files)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-sdk.mjs --commits "$BASE_SHA..$HEAD_SHA"
       - name: Pull request commits (privacy)
         if: github.event_name == 'pull_request'
         env:
@@ -115,6 +122,12 @@ jobs:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: node scripts/check-secrets.mjs --commits "$BEFORE..$AFTER"
+      - name: Pushed commits (SDK files)
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: node scripts/check-sdk.mjs --commits "$BEFORE..$AFTER"
       - name: Pushed commits (privacy and commit check, push tier)
         if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
         env:

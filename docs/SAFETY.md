@@ -23,6 +23,29 @@ before its links are resolved. Case is judged by which mistake does no harm. Whe
 not be touched is asked without regard to case on every platform. Whether it stays inside the directory it has to be in
 (extensions, kept files, the values of a launch) is asked with regard to case everywhere but on Windows.
 
+## macOS and LUNA
+
+Neither can be used today. This section says what has to hold first; no self-test case stands behind it yet, except for
+the refusal above and for the last point, which `scripts/check-sdk.mjs` checks.
+
+**macOS** (VST3 first, Audio Units later) is in development. What the rules below ask for holds on every platform. How
+they are kept is partly written for Windows. That includes the default resource directory, drives, file identities and
+link counts, the locks, noticing a REAPER that is already running, finding windows by process ID, the watchdog, and
+reading the module list of the REAPER process. Every guard written for Windows, named here or not, needs an equivalent
+on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
+masking of results and logs and the checks of the configuration are the same everywhere.
+
+**LUNA preview** is planned; there is no command for it. LUNA would be a program you opened yourself, not one the harness
+started, so the preview has to stay within these limits:
+
+- it reaches LUNA only through a command of its own, and only over the SDK connection, by a pinned version of
+  luna-tools; the commands for REAPER never connect to LUNA;
+- it creates and removes only its own scratch session, and refuses when another session is open;
+- it never clicks, closes or ends LUNA and never changes its settings;
+- it is off by default, and its results are files of their own, never part of a REAPER verdict;
+- a realtime export makes sound, so it needs an explicit switch;
+- the LUNA Builder SDK is proprietary and never enters the repository. You would get your own copy from its vendor.
+
 ## Your REAPER configuration is never touched
 
 REAPER does not fail on a `-cfgfile` path that does not exist: it silently falls back to its default resource

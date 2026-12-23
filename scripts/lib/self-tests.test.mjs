@@ -16,6 +16,7 @@ import { selfTestCases as safeRmCases } from "./safe-rm.mjs";
 import { selfTest as privacy } from "../check-privacy.mjs";
 import { selfTest as commits } from "../check-commits.mjs";
 import { selfTest as secrets } from "../check-secrets.mjs";
+import { selfTest as sdk } from "../check-sdk.mjs";
 import { selfTest as spdx } from "../check-spdx.mjs";
 import { selfTest as workflows } from "../check-workflows.mjs";
 import { selfTest as reviewBot } from "../review-bot.mjs";
@@ -26,6 +27,7 @@ const SUITES = {
     "check-privacy": privacy,
     "check-commits": commits,
     "check-secrets": secrets,
+    "check-sdk": sdk,
     "check-spdx": spdx,
     "check-workflows": workflows,
     "review-bot": reviewBot,

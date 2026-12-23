@@ -8,6 +8,9 @@ your own REAPER setup.
 > real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a change to
 > either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
 > line may still change between 0.x versions.
+>
+> **macOS:** in development, runs are refused today. **LUNA preview:** planned, not available yet
+> ([what has to hold first](docs/SAFETY.md#macos-and-luna)).
 
 [中文说明](README.zh-CN.md)
 

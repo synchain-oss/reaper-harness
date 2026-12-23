@@ -5,3 +5,5 @@
 *.rpp-bak
 .DS_Store
 node_modules/
+# The LUNA Builder SDK is proprietary and stays out of the repository; scripts/check-sdk.mjs checks what is committed.
+*[Ll][Uu][Nn][Aa]*[Ss][Dd][Kk]*/
