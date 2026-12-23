@@ -702,7 +702,7 @@ function Invoke-HarnessSuite {
                     if ($gap) { $o = New-HarnessOutcome INCOMPLETE $gap | Add-Member -NotePropertyName Seconds -NotePropertyValue 0 -PassThru }
                     else { $o = Invoke-HarnessScenario -Ctx $ctx -Scenario $s }
                     $row = [ordered]@{ id = $s.id; kind = $s.kind; status = $o.Status; seconds = $o.Seconds; detail = (Hide-HarnessPaths $o.Detail) }
-                    if ($o.PSObject.Properties['Facts']) { $row.facts = Hide-HarnessFacts $o.Facts }
+                    if ($o.PSObject.Properties['Facts']) { $row.facts = ConvertTo-HarnessRowFacts $s.kind $o.Facts }
                     $shown = $o
                     # Once every launch of the scenario has ended, whatever its outcome (a scenario that did not run made no directory)
                     $probeDone = $null
@@ -719,7 +719,7 @@ function Invoke-HarnessSuite {
                         if ($shotDone) {
                             $shown = $shotDone
                             $row.status = $shotDone.Status; $row.detail = Hide-HarnessPaths $shotDone.Detail
-                            if ($null -ne $shotDone.Seen) { $row.facts = Hide-HarnessFacts $shotDone.Seen }
+                            if ($null -ne $shotDone.Seen) { $row.facts = ConvertTo-HarnessRowFacts $s.kind $shotDone.Seen }
                         }
                     }
                     if ($s.kind -ceq 'render' -and $s.keep) {

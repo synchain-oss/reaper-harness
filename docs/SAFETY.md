@@ -518,11 +518,12 @@ learned are the same with or without it.
 
 A path in a recorded title is masked from its start up to the next double quote or the end of the title: a path can hold
 spaces, and a user name is often right after one. It starts at a drive letter, `\\` or `//`, or, for a POSIX path, at `~/`
-or a known top directory such as `/Users/` or `/tmp/` that is not the middle of a relative path; a double quote inside a
-POSIX name does not end it. A file name Lua cut short (`...` and the end of the path) counts as a path too. Everything
-else that reaches a result file or the console (reasons, exception messages, the facts of a row, the names extensions
-give their launches, usage errors) is masked by the same rule for where a path starts, see [RESULTS.md](RESULTS.md). The
-console names the result file without its directory.
+or a known top directory such as `/Users/` or `/tmp/` that is not the middle of a relative path. A double quote inside a
+POSIX name ends it only when a blank, a digit, punctuation or the end comes next and no `/` follows: what is left of such a
+last name stays (`Open /Volumes/Jo "Ann" Doe.wav` becomes `Open <path>" Doe.wav`). A file name Lua cut short (`...` and
+the end of the path) counts as a path too. Everything else that reaches a result file or the console (reasons, exception
+messages, the facts of a row, the names extensions give their launches, usage errors) is masked by the same rule for
+where a path starts, see [RESULTS.md](RESULTS.md). The console names the result file without its directory.
 
 The self-test exercises this with real message boxes. A session without a desktop (a service, for example some CI
 runners) cannot show them: the self-test then states that those cases did not run. The classification in the table

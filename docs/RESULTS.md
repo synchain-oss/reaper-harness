@@ -16,13 +16,14 @@ its line goes with it. A single quote is only taken as the closing one when no `
 (otherwise it was an apostrophe inside a name, and the path goes on).
 
 A POSIX path has no mark like a drive letter, so where one starts is a list: `~/`, `/Users/`, `/Volumes/`, `/private/`,
-`/var/`, `/tmp/`, `/Applications/`, `/Library/`, `/System/`, `/opt/`, `/home/`, `/root/`, `/etc/`, `/usr/`, `/mnt/` and
-`/media/`, in any letter case, with a `file:` before it or not. Right after `.` or `..`, or after a character a folder
-name often ends with (an ASCII letter, a digit, `_ - ) ] } ! + # % ~`), it is the middle of a relative path and stays
-(`renders/tmp/x.wav`, `takes (old)/media/x.wav`), as do `48000/512` and `/tmp` alone. After any other character it counts
-as a start. So a relative path with a folder of such a name after one that ends in another character, a non-ASCII letter
-for one, is cut there in a sentence; where a field holds the path of a source file or of a probe input, relative to the
-configuration, it is written whole. An absolute path under any other directory (`/data/x`) is not recognised.
+`/var/`, `/tmp/`, `/Applications/`, `/Library/`, `/System/`, `/opt/`, `/home/`, `/root/`, `/etc/`, `/usr/`, `/mnt/`,
+`/media/` and `/run/`, in any letter case, with a `file:` before it or not. Right after `.` or `..`, or after a
+character a folder name often ends with (an ASCII letter, a digit, `_ - ) ] } ! + # % ~`), it is the middle of a relative
+path and stays (`renders/tmp/x.wav`, `takes (old)/media/x.wav`), as do `48000/512` and `/tmp` alone. After any other
+character it counts as a start. So a relative path with a folder of such a name after one that ends in another character,
+a non-ASCII letter for one, is cut there in a sentence; where a field holds the path of a source file, of a feed or of a
+probe input, relative to the configuration, it is written whole (a feed written with a `..` in it is `<path>`). An
+absolute path under any other directory (`/data/x`) is not recognised.
 
 A POSIX name can hold a colon and a double quote, so these end such a path only when a blank, a digit, punctuation or
 the end of the text comes next and no `/` follows on that line. A path that starts right after a single or double quote

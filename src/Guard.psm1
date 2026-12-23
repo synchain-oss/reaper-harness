@@ -543,7 +543,7 @@ function Test-HarnessReportEnvName([string]$Variable, [string]$What = 'a report'
 # code (its last character is a letter) it is not. ASCII letters only: a language written without blanks puts a path right
 # after a word. file: before it goes with it. Any other URL is masked by the Windows rule, as it always was: the last
 # letter of its scheme reads as a drive. A word and a colon right before a known directory (error:/tmp/x) are no drive.
-$script:PosixRoot = '/(?:Users|Volumes|private|var|tmp|Applications|Library|System|opt|home|root|etc|usr|mnt|media)/'
+$script:PosixRoot = '/(?:Users|Volumes|private|var|tmp|Applications|Library|System|opt|home|root|etc|usr|mnt|media|run)/'
 $script:PosixStart = '(?:(?:(?<=\x1B\[[0-?]*[ -/]*[@-~])|(?<![A-Za-z0-9_)\]}!+#%~-])(?<!(?<!\.)\.{1,2}))' +
     "(?:~/|(?:file:/*(?:localhost)?)?$($script:PosixRoot))|/+$($script:PosixRoot))"
 $script:WindowsStart = "(?:[A-Za-z]:(?!(?<=[A-Za-z]{2}:)$($script:PosixRoot))[\\/]|\\\\|//)"

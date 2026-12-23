@@ -23,6 +23,7 @@
 #                               claimed as for keeping). Never throws; returns Status, Detail (a collection problem is
 #                               INCOMPLETE, FAIL stays FAIL) and Facts ($null when it stopped on an unexpected error).
 #   ConvertTo-HarnessProbeRowFacts  those facts as the row has them: dir relative to the result directory, masked
+#   ConvertTo-HarnessRowFacts   the facts of a scenario's outcome as its row has them: masked, the feed's file by its key
 #   Save-HarnessShots           after a transport scenario with shots returned (every launch of it has ended), with or
 #                               without keep: each shot taken (a plain file of at most 64 MiB) moves to
 #                               run<k>/<id>.shots/<name>, and its facts get the path (relative to the result directory),
@@ -182,14 +183,16 @@ function Get-HarnessSourceFacts([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory
         })
 }
 
-# The configuration's files in a line (a source, a probe input) are named by their key: relative to the configuration, which
-# was checked before the start, and in `sources` of the result as it is. Masked as text, a folder such as media after a
-# non-ASCII name would read as the start of a POSIX path, and the line would lose which file it was. So after the masking
-# the keys go back in, file by file; one that is no relative path stays masked.
-function Restore-HarnessFileKeys([object[]]$Whole, [object[]]$Shown) {
+# The configuration's files in a line or a row (a source, a probe input, the file of a feed) are named by their key: relative
+# to the configuration, which was checked before the start, and in `sources` of the result as it is. Masked as text, a folder
+# such as media after a non-ASCII name would read as the start of a POSIX path, and the line would lose which file it was. So
+# after the masking the keys go back in, file by file. One that is no relative path is <path>, and so is one with a .. in it:
+# the check before the start lets a feed out of the directory and in again (../../<user>/<directory>/x.wav), and the masking
+# takes what follows a .. for relative.
+function Restore-HarnessFileKeys([object[]]$Whole, [object[]]$Shown, [string]$Field = 'path') {
     for ($i = 0; $i -lt $Whole.Count; $i++) {
-        $key = $Whole[$i] ? $Whole[$i]['path'] : $null
-        if ($key -is [string] -and $key -notmatch '^(?:[A-Za-z]:|[\\/])') { $Shown[$i]['path'] = $key }
+        $key = $Whole[$i] ? $Whole[$i][$Field] : $null
+        if ($key -is [string]) { $Shown[$i][$Field] = ($key -match '^(?:[A-Za-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)') ? '<path>' : $key }
     }
 }
 
@@ -408,6 +411,14 @@ function ConvertTo-HarnessProbeRowFacts($Probe, [string]$Rel) {
     $masked
 }
 
+# The row's copy of a scenario's facts: every string masked but the key of the file a transport scenario feeds. The facts of
+# an extension's kind are its own, whatever they are called: nothing goes back into them (and a list stays a list).
+function ConvertTo-HarnessRowFacts([string]$Kind, $OutcomeFacts) {
+    $masked = Hide-HarnessFacts $OutcomeFacts
+    if ($Kind -ceq 'transport' -and $OutcomeFacts -is [Collections.IDictionary] -and $OutcomeFacts['feed']) { Restore-HarnessFileKeys @(, $OutcomeFacts['feed']) @(, $masked['feed']) 'source' }
+    , $masked
+}
+
 function Save-HarnessShots {
     param([Parameter(Mandatory)]$Keep, [Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)]$Scenario, [int]$Round = 1, [Parameter(Mandatory)][string]$Status, [string]$Detail = '', $Seen = $null)
     $s = $Scenario
@@ -483,4 +494,4 @@ function Save-HarnessShots {
 }
 
 Export-ModuleMember -Function Get-HarnessToolVersion, Get-HarnessGitCommit, New-HarnessKeep, Move-HarnessKeptFile, Get-HarnessKeptFileFacts, Get-HarnessFxFacts, Get-HarnessSourceFacts,
-    Save-HarnessKeptRender, ConvertTo-HarnessKeptFacts, Get-HarnessKeepClaim, Save-HarnessProbeFiles, ConvertTo-HarnessProbeRowFacts, Save-HarnessShots
+    Save-HarnessKeptRender, ConvertTo-HarnessKeptFacts, Get-HarnessKeepClaim, Save-HarnessProbeFiles, ConvertTo-HarnessProbeRowFacts, ConvertTo-HarnessRowFacts, Save-HarnessShots

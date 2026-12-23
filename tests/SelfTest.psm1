@@ -760,7 +760,7 @@ function Get-HostCases {
     & $add 'result text: masking twice changes nothing, and nothing stays empty text' $false ((& $hide (Hide-HarnessPaths "in '$spaced' now") "in '<path>' now") -and (Hide-HarnessPaths $null) -ceq '')
     # POSIX paths. Where one starts is one rule for both functions, so both are asked (texts of at most 40 characters)
     $both = { param($text, $want) (& $hide $text $want) -and (ConvertTo-HarnessSafeTitle $text) -ceq $want }
-    foreach ($top in 'Users', 'Volumes', 'private', 'var', 'tmp', 'Applications', 'Library', 'System', 'opt', 'home', 'root', 'etc', 'usr', 'mnt', 'media') {
+    foreach ($top in 'Users', 'Volumes', 'private', 'var', 'tmp', 'Applications', 'Library', 'System', 'opt', 'home', 'root', 'etc', 'usr', 'mnt', 'media', 'run') {
         & $add "POSIX path: /$top/ starts one, in a result text and in a dialog title; the name after it is gone" $true (& $both "in /$top/Jo Ann/x y.wav" 'in <path>')
     }
     & $add 'POSIX path: ~/ starts one too' $true (& $both 'in ~/Jo Ann/x y.wav' 'in <path>')
@@ -770,10 +770,10 @@ function Get-HostCases {
         & $add "POSIX path: one starts after '$($lead.Trim())' as well (a word of a language written without blanks included)" $true (& $both "$lead/tmp/Jo Ann/x.wav" "$lead<path>")
     }
     foreach ($relText in 'renders/tmp/x.wav', 'RENDERS/tmp/x.wav', 'take1/tmp/x.wav', 'take_/tmp/x.wav', 'take-/tmp/x.wav', './tmp/x.wav', '../var/x.wav', 'old~/x.wav', 'old~/tmp/x.wav',
-        'takes (old)/media/x.wav', 'takes [2]/media/x.wav', '{a}/media/x.wav', 'My Samples!/Library/x.wav', 'C++/Library/x.wav', 'in F#/media/x.wav', '50%/media/x.wav') {
+        'takes (old)/media/x.wav', 'takes [2]/media/x.wav', '{a}/media/x.wav', 'My Samples!/Library/x.wav', 'C++/Library/x.wav', 'in F#/media/x.wav', '50%/media/x.wav', 'dry/run/x', 'dry-run/x', 'take 2/run/x.wav') {
         & $add "POSIX path: '$relText' is a relative path and stays" $false (& $both $relText $relText)
     }
-    foreach ($plain in 'renders/x.wav', 'JS:reaper-harness/harness-feed', 'VST3: Gain (Vendor) - Track 1 [1/2]', 'stopped-unarmed: blocks=0/12 (0 of 12)', 'on 2026/12/22', 'and/or', '48000/512', 'var/x', '/tmp', 'in /tmp: full', '/tmpfiles/x', '/x/y') {
+    foreach ($plain in 'renders/x.wav', 'JS:reaper-harness/harness-feed', 'VST3: Gain (Vendor) - Track 1 [1/2]', 'stopped-unarmed: blocks=0/12 (0 of 12)', 'on 2026/12/22', 'and/or', '48000/512', 'var/x', '/tmp', 'a dry /run', '/runs/x', 'renders/x/run1/y.wav', 'in /tmp: full', '/tmpfiles/x', '/x/y') {
         & $add "POSIX path: '$plain' holds none and stays" $false (& $both $plain $plain)
     }
     & $add 'POSIX path: a URL is no such path: without its scheme it stays, with it it is masked from the // on as before' $false (
@@ -3751,8 +3751,18 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
         $es['round'] -eq 8 -and $es['sources'][0]['file']['path'] -ceq $folderKey -and $es['probe']['variables'][1]['path'] -ceq $folderKey -and $null -eq $es['probe']['variables'][0]['path'] -and
         $es['detail'] -ceq "at $([char]0x7D20)$([char]0x6750)<path>" -and (ConvertTo-HarnessKeptFacts $ks.Record $keep.Rel)['sources'][0]['file']['path'] -ceq $folderKey -and
         (ConvertTo-HarnessProbeRowFacts (& $probeOf $folderKey) 'renders/x')['variables'][1]['path'] -ceq $folderKey)
-    & $add 'keep: a key that is no relative path is masked like any text' $true (
-        @(foreach ($rooted in '/tmp/Jo Ann/in.json', 'D:\Jo Ann\in.json', '\\host\Jo Ann\in.json') { (ConvertTo-HarnessProbeRowFacts (& $probeOf $rooted) 'renders/x')['variables'][1]['path'] }) -join '|' -ceq '<path>|<path>|<path>')
+    # Rooted, or with a .. in it: the check before the start lets a feed out of the directory and in again, past a user name
+    $feedRow = { param($Key, [string]$RowKind = 'transport') (ConvertTo-HarnessRowFacts $RowKind ([ordered]@{ track = 'T'; feed = [ordered]@{ source = $Key; sha256 = $null }; states = @([ordered]@{ problems = @("at $Key") }) })) }
+    foreach ($outKey in '/tmp/Jo Ann/in.json', '/data/Jo Ann/in.json', 'D:\Jo Ann\in.json', '\\host\Jo Ann\in.json', '../../Volumes/Jo Ann/in.json', 'a/../../Jo Ann/in.json', '..\Jo Ann\in.json', 'a\..\..\Jo Ann\in.json', 'Jo Ann/..') {
+        & $add "keep: '$outKey' is no key of a file in the configuration's directory: <path> for a probe input and for a feed" $true (
+            (ConvertTo-HarnessProbeRowFacts (& $probeOf $outKey) 'renders/x')['variables'][1]['path'] -ceq '<path>' -and (& $feedRow $outKey)['feed']['source'] -ceq '<path>')
+    }
+    & $add 'row facts: the file a transport scenario feeds stays whole, dots in a name included, where the same text in a problem is masked; the test signal and no feed stay as they are' $false (
+        (& $feedRow $folderKey)['feed']['source'] -ceq $folderKey -and (& $feedRow $folderKey)['states'][0]['problems'][0] -ceq "at $([char]0x7D20)$([char]0x6750)<path>" -and (& $feedRow 'a..b/..c/x.wav')['feed']['source'] -ceq 'a..b/..c/x.wav' -and
+        (& $feedRow 'test signal')['feed']['source'] -ceq 'test signal' -and $null -eq (ConvertTo-HarnessRowFacts 'transport' ([ordered]@{ feed = $null }))['feed'] -and $null -eq (ConvertTo-HarnessRowFacts 'transport' $null))
+    $oneFact = ConvertTo-HarnessRowFacts 'my-kind' @('D:\Jo Ann\x')
+    & $add "row facts: the facts of an extension's kind are masked as they were, a feed of its own too, and a list of one stays a list" $true (
+        (& $feedRow $folderKey 'my-kind')['feed']['source'] -ceq "$([char]0x7D20)$([char]0x6750)<path>" -and $oneFact -is [array] -and $oneFact.Count -eq 1 -and $oneFact[0] -ceq '<path>')
     # A line a write that failed left unfinished stays as it is, on a line of its own; the next one starts after it
     [IO.File]::AppendAllText($manifest, '{"schema":1,"cut')
     & $mk
@@ -5679,6 +5689,10 @@ function Get-WiringCases([string]$RepoRoot) {
         $hostAt -gt 0 -and $onceFlat.IndexOf($leftAdd) -gt $hostAt -and @([regex]::Matches($onceFlat, 'CaptureLeft')).Count -eq 4 -and $onceFlat.Contains($leftThrow) -and
         $onceFlat.IndexOf($shotDirSet) -gt 0 -and $onceFlat.IndexOf($shotDirSet) -lt $hostAt -and @([regex]::Matches($onceFlat, '\$shotDir\b')).Count -eq 5 -and
         $ctxText -cmatch '\n *CaptureLeft = \[Collections\.Generic\.List\[string\]\]::new\(\) #')
+    # The facts of a scenario go into its row through the one function that puts the key of a feed back: as judged, and with the shots
+    $factCalls = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1')), '\$row\.facts = (\S+ \S+ \$(?:o\.Facts|shotDone\.Seen)|Hide-HarnessFacts \$\S+) \}') | ForEach-Object { $_.Groups[1].Value })
+    & $add "wiring: the facts of a scenario are masked for its row by ConvertTo-HarnessRowFacts, with its kind, at both places ($($factCalls -join ', '))" $true (
+        ($factCalls -join '|') -ceq 'ConvertTo-HarnessRowFacts $s.kind $o.Facts|ConvertTo-HarnessRowFacts $s.kind $shotDone.Seen')
     $shotCallers = @(& $callers @('Save-HarnessShots', 'Get-HarnessCapturePlan', 'Get-HarnessShotFacts') | Sort-Object)
     & $add "wiring: shots are planned by the transport scenario and collection only, judged by the scenario, collected by the suite alone, after the probe files ($($shotCallers -join ', '))" $true (
         ($shotCallers -join ',') -ceq 'Get-HarnessCapturePlan<-Renders.psm1:Save-HarnessShots,Get-HarnessCapturePlan<-Scenarios.psm1:Invoke-HarnessTransportScenario,Get-HarnessShotFacts<-Scenarios.psm1:Invoke-HarnessTransportScenario,Save-HarnessShots<-Suite.psm1:Invoke-HarnessSuite' -and
