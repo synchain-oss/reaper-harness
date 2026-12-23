@@ -312,7 +312,7 @@ function Invoke-HarnessLearn {
         })
     Set-HarnessAudioConfig -Sr $script:LearnRate -Block $script:LearnBlock
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name "_learn-$BatchNo" -Step learn -Label (Get-HarnessLearnRowId $BatchNo $BatchCount) -Job @{ fx = $fx; saveAs = $saveAs; project = $project } `
-        -TimeoutSec ([double]$Ctx.Limits.learnTimeoutSec)
+        -Plugins @($Variants | ForEach-Object { $_.Plugin } | Select-Object -Unique) -TimeoutSec ([double]$Ctx.Limits.learnTimeoutSec)
     $learnCheck = $null
     if (-not $lua.Why) {
         $Saved = (Test-Path -LiteralPath $saveAs) ? (Get-HarnessFxBlocks ([IO.File]::ReadAllText($saveAs))) : $null
@@ -584,7 +584,8 @@ function Get-HarnessClassListing {
 }
 
 # The launch of a class listing (Lua step _classes, labelled classes) and what it showed (Get-HarnessClassListing). The
-# job names the private binary of each plugin being listed (Ctx.Installed, in the order of the configuration).
+# job names the private binary of each plugin being listed (Ctx.Installed, in the order of the configuration). The launch
+# is not told -Plugins: REAPER may leave a plugin out of its list, so which ones it loads is not known beforehand.
 function Invoke-HarnessClassListing {
     param([Parameter(Mandatory)]$Ctx, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
@@ -595,8 +596,18 @@ function Invoke-HarnessClassListing {
     Get-HarnessClassListing -Ctx $Ctx -FromDriver $reported -LaunchWhy ([string]$lua.Why) -Seen ($lua.Run.Modules ?? @{}) -SameFile $same
 }
 
-# Over every launch of the round (Ctx.LaunchLog): any module with a tested binary's file name that is not the
-# private copy makes the round INCOMPLETE. OtherPlugins: count of other .vst3 / .clap binaries seen loaded.
+# Over every launch of the round (Ctx.LaunchLog; a launch that never started is not in it). INCOMPLETE when
+#   - a module with a tested binary's file name is not the private copy (Foreign);
+#   - a launch was given a tested binary to load and its module list was never read (Unscanned): nobody looked. A launch
+#     given none (a dry reference, only JSFX, the hang step) has nothing to look for; one of which it is not known counts
+#     as given every one: Plugins is $null, or has an id that is no plugin of the round (a misspelt one, a REAPER name),
+#     which would otherwise pass for a launch without a tested binary;
+#   - a launch that ended on its own never showed a binary it was given, and showed another .vst3 / .clap binary that is
+#     none of the tested ones: that one may have been loaded in its place.
+# A given binary never shown, with nothing in its place, is only written down (Unseen; the detail then opens with the
+# number of such launches): a short render, or an instances cycle (a tenth of a second), can load and drop a plugin
+# between two polls, so it is no sign of a wrong file, and which file the name leads to was proven when the plugin was
+# learned. OtherPlugins: count of the other binaries seen loaded.
 function Get-HarnessModuleCheck {
     param([Parameter(Mandatory)]$Ctx, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
@@ -604,18 +615,43 @@ function Get-HarnessModuleCheck {
     foreach ($row in $Ctx.Installed.get_Values()) { $expected[$row.BinaryLeaf] = $row.Binary }
     $foreign = [Collections.Generic.SortedSet[string]]::new()
     $others = [Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $scanned = 0
+    $notShown = 0 # launches with an entry in unseen
+    $unscanned = [Collections.Generic.List[string]]::new()
+    $unseen = [Collections.Generic.List[string]]::new()
+    $replaced = [Collections.Generic.List[string]]::new()
     foreach ($launch in $Ctx.LaunchLog) {
-        if ($launch.Modules.get_Count()) {
-            $v = Get-HarnessModuleVerdict -Expected $expected -Seen $launch.Modules -SameFile $same
-            foreach ($k in $v.Binaries.get_Keys()) { if ($v.Binaries[$k] -eq 'Foreign') { $null = $foreign.Add("$k ($($launch.Label))") } }
+        $launchName = @($launch.Scenario, $launch.Label | Where-Object { $_ }) -join ' '
+        $known = $null -ne $launch.Plugins -and -not @($launch.Plugins | Where-Object { -not ($Ctx.Installed.ContainsKey($_) -or $Ctx.Jsfx.ContainsKey($_)) }).Count
+        $given = @($known ? ($launch.Plugins | Where-Object { $Ctx.Installed.ContainsKey($_) } | ForEach-Object { $Ctx.Installed[$_].BinaryLeaf }) : $expected.get_Keys() | Sort-Object -Unique)
+        $strangers = @($launch.PluginModules | Where-Object { $seenPath = $_; -not ($expected.get_Values() | Where-Object { & $same $_ $seenPath }) })
+        foreach ($p in $strangers) { $null = $others.Add($p) }
+        if ($launch.ModuleScans -le 0) { if ($given.Count) { $unscanned.Add($launchName) }; continue }
+        $scanned++
+        $v = Get-HarnessModuleVerdict -Expected $expected -Seen $launch.Modules -SameFile $same
+        foreach ($k in $v.Binaries.get_Keys()) { if ($v.Binaries[$k] -eq 'Foreign') { $null = $foreign.Add("$k ($($launch.Label))") } }
+        if (-not $known -or $launch.Status -cne 'Exited') { continue }
+        $unseenBefore = $unseen.Count
+        foreach ($leaf in $given) {
+            if ($v.Binaries[$leaf] -cne 'Unseen') { continue }
+            $unseen.Add("$leaf ($launchName)")
+            if ($strangers.Count) { $replaced.Add("$leaf ($launchName)") }
         }
-        foreach ($p in $launch.PluginModules) { if (-not ($expected.get_Values() | Where-Object { & $same $_ $p })) { $null = $others.Add($p) } }
+        if ($unseen.Count -gt $unseenBefore) { $notShown++ }
     }
-    $status = $foreign.Count ? 'INCOMPLETE' : 'PASS'
-    $detail = $foreign.Count ? "a tested binary was loaded from outside the private plugins directory: $(@($foreign) -join ', ')" : (
-        $expected.get_Count() ? "no tested binary was loaded from anywhere but the private copy in $($Ctx.LaunchLog.Count) launches" : "no plugin binary to check (only JSFX) in $($Ctx.LaunchLog.Count) launches")
+    $some = { param($Shown) (@($Shown | Select-Object -First 8) -join ', ') + (($Shown.Count -gt 8) ? " and $($Shown.Count - 8) more" : '') }
+    $why = @(
+        if ($foreign.Count) { "a tested binary was loaded from outside the private plugins directory: $(@($foreign) -join ', ')" }
+        if ($unscanned.Count) { "$($unscanned.Count) of $($Ctx.LaunchLog.Count) launches had a tested binary to load and a module list that was never read, so nothing shows which file was loaded: $(& $some $unscanned)" }
+        if ($replaced.Count) { "a tested binary was never seen loaded and another plugin binary was, in the same launch: $(& $some $replaced)" }
+    )
+    $detail = if ($why.Count) {
+        ($why -join '; ') + (($unseen.Count -gt $replaced.Count) ? "; the module list was read and never showed $(& $some @($unseen | Where-Object { $_ -cnotin $replaced }))" : '')
+    } elseif (-not $expected.get_Count()) { "no plugin binary to check (only JSFX) in $($Ctx.LaunchLog.Count) launches" }
+    elseif ($notShown) { "$notShown of $($Ctx.LaunchLog.Count) launches never showed a tested binary they had to load, though their module lists were read: $(& $some $unseen); none was seen loaded from anywhere but the private copy" }
+    else { "no tested binary was loaded from anywhere but the private copy in $($Ctx.LaunchLog.Count) launches" }
     if ($others.Count) { $detail += "; $($others.Count) other plugin binaries were loaded" }
-    New-HarnessOutcome $status $detail ([ordered]@{ launches = $Ctx.LaunchLog.Count; foreign = @($foreign); otherPlugins = $others.Count })
+    New-HarnessOutcome ($why.Count ? 'INCOMPLETE' : 'PASS') $detail ([ordered]@{ launches = $Ctx.LaunchLog.Count; scanned = $scanned; unscanned = $unscanned.ToArray(); foreign = @($foreign); unseen = $unseen.ToArray(); otherPlugins = $others.Count })
 }
 
 Export-ModuleMember -Function Get-HarnessReaperName, Get-HarnessScenarioLearnKeys, Get-HarnessLearnVariants, Get-HarnessLearnBatches, Get-HarnessLearnRowId, Get-HarnessLearnTrackNames, Split-HarnessFxIdent,

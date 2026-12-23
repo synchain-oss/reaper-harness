@@ -643,7 +643,7 @@ function Invoke-HarnessSuite {
             $rows = [Collections.Generic.List[object]]::new()
             $learnHalt = '' # why nothing that needs learning runs
             # What the end of the round works with if the rows below never get that far
-            $mods = New-HarnessOutcome INCOMPLETE 'the module check did not run' ([ordered]@{ launches = 0; foreign = @(); otherPlugins = 0 })
+            $mods = New-HarnessOutcome INCOMPLETE 'the module check did not run' ([ordered]@{ launches = 0; scanned = 0; unscanned = @(); foreign = @(); unseen = @(); otherPlugins = 0 })
             $brokenRound = $false
             try {
                 # One row per learn batch. A batch whose launch failed leaves its entries unlearned and the next batch still
@@ -787,7 +787,10 @@ function Invoke-HarnessSuite {
                 reaperProcessesLeft = $ownLeft.Count
                 stillRunning = $notEnded
                 retries = @($ctx.Retries | ForEach-Object { [ordered]@{ label = $_.Label; reason = $_.Reason } })
-                moduleCheck = [ordered]@{ status = $mods.Status; detail = (Hide-HarnessPaths $mods.Detail); launches = $mods.Facts.launches; foreign = @($mods.Facts.foreign); otherPlugins = $mods.Facts.otherPlugins }
+                moduleCheck = [ordered]@{
+                    status = $mods.Status; detail = (Hide-HarnessPaths $mods.Detail); launches = $mods.Facts.launches; scanned = $mods.Facts.scanned
+                    unscanned = @($mods.Facts.unscanned | ForEach-Object { Hide-HarnessPaths $_ }); foreign = @($mods.Facts.foreign); unseen = @($mods.Facts.unseen | ForEach-Object { Hide-HarnessPaths $_ }); otherPlugins = $mods.Facts.otherPlugins
+                }
                 scenarios = $rows.ToArray()
             }
             # Keep the exact count for rerun reduction. The JSON writer only writes dictionary keys.

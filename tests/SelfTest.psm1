@@ -790,6 +790,61 @@ function Get-HostCases {
     & $add 'module proof: a tested binary never seen is Unseen (not proven), never Proven' $true ($r.Verdict -eq 'Unseen' -and $r.Binaries['B.vst3'] -eq 'Unseen')
     & $add 'module proof: nothing seen at all is Unseen' $true ((& $mv @{}).Verdict -eq 'Unseen')
     & $add 'module proof: nothing expected proves nothing: Unseen, not Proven' $true ((Get-HarnessModuleVerdict -Expected @{} -Seen @{ 'A.vst3' = @($exp['A.vst3']) } -SameFile $same).Verdict -eq 'Unseen')
+    # The module check of a round: every launch that had a tested binary to load must have had its module list read
+    $installedRows = @{ a = [pscustomobject]@{ BinaryLeaf = 'A.vst3'; Binary = $exp['A.vst3'] }; b = [pscustomobject]@{ BinaryLeaf = 'B.vst3'; Binary = $exp['B.vst3'] } }
+    $launchRow = {
+        param([string]$OfScenario, [string]$Label, $PluginIds, [int]$Scans, [string[]]$FilesSeen = @(), [string]$Status = 'Exited')
+        $lists = @{}
+        foreach ($leaf in $exp.get_Keys()) { $lists[$leaf] = @($FilesSeen | Where-Object { $_ -clike "*\$leaf" }) }
+        [pscustomobject]@{ Scenario = $OfScenario; Label = $Label; Status = $Status; Plugins = $PluginIds; ModuleScans = $Scans; Modules = $lists; PluginModules = $FilesSeen }
+    }
+    $check = { param([object[]]$LogRows, [hashtable]$Rows = $installedRows) Get-HarnessModuleCheck -Ctx @{ Installed = $Rows; Jsfx = @{ js = 'a row' }; LaunchLog = $LogRows } -SameFile $same }
+    $learned = & $launchRow '' 'learn' @('a', 'b', 'js') 9 @($exp['A.vst3'], $exp['B.vst3'])
+    $rendered = & $launchRow 'one' 'render' @('a') 4 @($exp['A.vst3'])
+    $r = & $check @($learned, (& $launchRow 'one' 'reference' @() 0), $rendered, (& $launchRow 'two' 'render' @('js') 0), (& $launchRow 'neg-killed' 'hang' @() 0 @() 'Killed'))
+    & $add "module check: launches with no tested binary to load (a dry reference, only JSFX, the hang step) need no module list, and a launch needs to show only its own binaries: PASS ($($r.Detail))" $false (
+        $r.Status -ceq 'PASS' -and $r.Detail -ceq 'no tested binary was loaded from anywhere but the private copy in 5 launches' -and $r.Facts.launches -eq 5 -and $r.Facts.scanned -eq 2 -and @($r.Facts.unscanned).Count -eq 0 -and @($r.Facts.unseen).Count -eq 0)
+    $r = & $check @($learned, $rendered, (& $launchRow 'two' 'render' @('js', 'b') 0), (& $launchRow 'three' 'device' @('a') 0))
+    & $add "module check: a launch with a tested binary whose module list was never read is INCOMPLETE and named, whatever the others showed ($($r.Detail))" $true (
+        $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '2 of 4 launches *never read*: two render, three device' -and $r.Facts.launches -eq 4 -and $r.Facts.scanned -eq 2 -and ($r.Facts.unscanned -join '|') -ceq 'two render|three device')
+    $r = & $check @($learned, (& $launchRow 'mine' 'my-step' $null 0))
+    & $add 'module check: a step that did not say which plugins it loads counts as one that had them all: never read is INCOMPLETE' $true ($r.Status -ceq 'INCOMPLETE' -and ($r.Facts.unscanned -join '|') -ceq 'mine my-step')
+    # An extension can misspell an id, or give a REAPER name or an empty text for one: that must not read as "no tested binary"
+    $strayRows = @(foreach ($strayIds in @('aa'), @('VST3: Comp (Vendor)'), @(''), @('js', 'aa')) { & $check @($learned, (& $launchRow 'mine' 'my-step' $strayIds 0)) })
+    & $add "module check: an id that is no plugin of the round makes it not known what the step loads: never read is INCOMPLETE ($(@($strayRows | ForEach-Object { $_.Status }) -join ', '))" $true (
+        $strayRows.Count -eq 4 -and @($strayRows | Where-Object { $_.Status -cne 'INCOMPLETE' -or ($_.Facts.unscanned -join '|') -cne 'mine my-step' }).Count -eq 0)
+    $r = & $check @($learned, (& $launchRow 'mine' 'my-step' $null 3), (& $launchRow 'mine' 'other-step' @('a', 'bb') 3))
+    & $add 'module check: when its list was read, nothing is missing from it: which plugins it loads is not known' $false ($r.Status -ceq 'PASS' -and @($r.Facts.unseen).Count -eq 0)
+    $r = & $check @((& $launchRow '' 'learn' @('js') 0), (& $launchRow 'mine' 'my-step' $null 0)) @{}
+    & $add 'module check: with no plugin binary at all (only JSFX) no module list is asked for: PASS' $false ($r.Status -ceq 'PASS' -and $r.Detail -ceq 'no plugin binary to check (only JSFX) in 2 launches' -and $r.Facts.scanned -eq 0 -and @($r.Facts.unscanned).Count -eq 0)
+    $r = & $check @()
+    & $add 'module check: a round that started nothing (guard cases, a busy lock) has no launch to answer for: PASS' $false ($r.Status -ceq 'PASS' -and $r.Facts.launches -eq 0)
+    $r = & $check @($learned, $rendered, (& $launchRow 'short' 'render' @('a', 'b') 1 @($exp['A.vst3'])), (& $launchRow 'brief' 'render' @('a', 'b') 1))
+    & $add "module check: a binary its launch never showed, with nothing in its place, is not judged (a plugin can come and go between two polls), but the detail opens with it and claims no more than was seen ($($r.Detail))" $false (
+        $r.Status -ceq 'PASS' -and ($r.Facts.unseen -join '|') -ceq 'B.vst3 (short render)|A.vst3 (brief render)|B.vst3 (brief render)' -and
+        $r.Detail -ceq '2 of 4 launches never showed a tested binary they had to load, though their module lists were read: B.vst3 (short render), A.vst3 (brief render), B.vst3 (brief render); none was seen loaded from anywhere but the private copy')
+    $r = & $check @($learned, (& $launchRow 'short' 'render' @('a') 1), (& $launchRow 'two' 'render' @('b') 0))
+    & $add 'module check: with a reason to be INCOMPLETE that comes first, and what was never shown after it' $true ($r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '1 of 3 launches *never read*: two render; the module list was read and never showed A.vst3 (short render)')
+    $r = & $check @($learned, (& $launchRow 'stuck' 'render' @('a') 3 @() 'Modal'))
+    & $add 'module check: a launch that was ended may not have got as far as loading its plugins: nothing is missing' $false ($r.Status -ceq 'PASS' -and @($r.Facts.unseen).Count -eq 0)
+    $twin = 'P:\plugins\A Twin.vst3\Contents\x86_64-win\A Twin.vst3'
+    $r = & $check @($learned, (& $launchRow 'swapped' 'render' @('a') 5 @($twin)))
+    & $add "module check: a binary never shown while another plugin binary was loaded in that launch is INCOMPLETE: the other may have taken its place ($($r.Detail))" $true (
+        $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike '*another plugin binary*: A.vst3 (swapped render); 1 other plugin binaries were loaded' -and ($r.Facts.unseen -join '|') -ceq 'A.vst3 (swapped render)' -and $r.Facts.otherPlugins -eq 1)
+    $r = & $check @($learned, (& $launchRow 'beside' 'render' @('a') 5 @($exp['A.vst3'], $twin)))
+    & $add 'module check: another plugin binary beside the private copy is counted, not judged' $false ($r.Status -ceq 'PASS' -and $r.Facts.otherPlugins -eq 1)
+    $r = & $check @((& $launchRow 'one' 'render' @('a') 5 @('S:\VST3\A.vst3')), (& $launchRow 'two' 'render' @('b') 0))
+    & $add 'module check: a file of the same name from elsewhere is INCOMPLETE as before, and a list never read is named next to it' $true (
+        $r.Status -ceq 'INCOMPLETE' -and $r.Detail -clike 'a tested binary was loaded from outside the private plugins directory: A.vst3 (render); *never read*: two render*' -and ($r.Facts.foreign -join '|') -ceq 'A.vst3 (render)')
+    $r = & $check @(foreach ($n in 1..11) { & $launchRow "s$n" 'render' @('a') 0 })
+    & $add 'module check: the detail names the first eight launches and says how many more, the facts have them all' $true ($r.Detail -clike '*: s1 render, *, s8 render and 3 more' -and @($r.Facts.unscanned).Count -eq 11)
+    # A read that was refused (another user's process, one that is starting or exiting)
+    if (-not ('HarnessRefusedModules' -as [type])) {
+        Add-Type -TypeDefinition 'public class HarnessRefusedModules { public bool HasExited { get { return false; } } public void Refresh() { } public object Modules { get { throw new System.InvalidOperationException("access denied"); } } }'
+    }
+    & $add 'module list: a refused read is no list ($null), not an empty one' $true ($null -eq (Get-HarnessProcessModulePaths ([HarnessRefusedModules]::new())))
+    $ownList = Get-HarnessProcessModulePaths ([Diagnostics.Process]::GetCurrentProcess())
+    & $add 'module list: the list of a running process has its executable' $false (@($ownList | Where-Object { Test-HarnessSameFile $_ ([Environment]::ProcessPath) }).Count -eq 1)
     & $add 'same file: an identity that cannot be read is never the same file' $true (-not (Test-HarnessSameFile 'Q:\does\not\exist.vst3' 'Q:\does\not\exist-either.vst3'))
     $badA = Join-Path ([IO.Path]::GetTempPath()) 'bad|one.vst3'; $badB = Join-Path ([IO.Path]::GetTempPath()) 'bad|two.vst3'
     & $add 'same file: two paths whose identities both fail to read (the same error) are not the same file' $true ((Get-HarnessFileIdentity $badA) -like 'ERROR:*' -and (Get-HarnessFileIdentity $badA) -ceq (Get-HarnessFileIdentity $badB) -and -not (Test-HarnessSameFile $badA $badB))
@@ -1947,6 +2002,14 @@ function Get-ProjectCases([string]$Tmp, [string]$RepoRoot) {
         $b1.Count -eq 1 -and $b1[0].Name -ceq 'VST3: Fixture Gain (Fixture Audio)' -and $b1[0].Uid -ceq '1234567890' -and $b1[0].Cid -ceq '5A1B2C3D4E5F60718293A4B5C6D7E8F9' -and $b1[0].Bypass -and
         $b1[0].Lines.Count -eq 6 -and $b1[0].Lines[-1] -ceq '>' -and @($fb['learn-2']).Count -eq 0)
     & $add 'saved project: a block that is not closed is an error' $true ($(try { $null = Get-HarnessFxBlocks "<TRACK`n NAME x`n <VST `"a`" b 0 `"`" 1{0123456789ABCDEF0123456789ABCDEF} `"`"`n AAAA`n"; $false } catch { $true }))
+    # What a render is given to load, for the module check: the installed plugins whose class ID is in its project
+    $heldCtx = @{ Installed = @{ gain = @{ Info = @{ Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9' } }; bus = @{ Info = @{ Cid = '0123456789ABCDEF0123456789ABCDEF' } } } }
+    $heldFile = Join-Path $Tmp 'held.rpp'
+    $heldIn = { param([string]$ProjectText) [IO.File]::WriteAllText($heldFile, $ProjectText); $idsHeld = & (Get-Command Invoke-HarnessRender).Module { param($c, $f) Get-HarnessProjectPlugins $c $f } $heldCtx $heldFile; ($null -eq $idsHeld) ? 'not known' : "[$($idsHeld -join ',')]" }
+    & $add 'project: the plugins it holds are the installed ones whose class ID is in it, in any case; a project without FX or with a JSFX only holds none' $false (
+        (& $heldIn $text) -ceq '[bus]' -and (& $heldIn '<VST "x" x.vst3 0 "" 7{5a1b2c3d4e5f60718293a4b5c6d7e8f9} ""') -ceq '[gain]' -and (& $heldIn '<JS "x/y.jsfx" ""') -ceq '[]')
+    [IO.File]::Delete($heldFile)
+    & $add 'project: which plugins a project holds is not known when it cannot be read, which is not the same as none' $true ($null -eq (& (Get-Command Invoke-HarnessRender).Module { param($c, $f) Get-HarnessProjectPlugins $c $f } $heldCtx $heldFile))
     $luaText = ConvertTo-HarnessLuaTable ([ordered]@{ p = "a\b`"c`nd"; n = 0.5; list = @(1, 'x'); flag = $true; none = $null })
     & $add 'Lua job: backslashes, quotes and line breaks are escaped; keys sorted; numbers invariant' $false ($luaText -ceq "return {[`"flag`"]=true,[`"list`"]={1,`"x`"},[`"n`"]=0.5,[`"none`"]=nil,[`"p`"]=`"a\\b\`"c\nd`"}`n")
     $back = ConvertFrom-FakeLua $luaText
@@ -4101,16 +4164,22 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'selection: a configuration without a transport scenario does not get the built-in transport negative' $true ('neg-transport-probe' -cnotin @($pickedNo.Negative | ForEach-Object { $_.id }) -and @($pickedNo.Negative).Count -eq 11)
     # The licence reminder retry, with the guarded launch replaced by a list of outcomes
     $queue = [Collections.Generic.Queue[object]]::new()
-    $calls = @{ N = 0 }
-    $fakeLaunch = { $calls.N++; $queue.Dequeue() }.GetNewClosure() # the named arguments of the call land in $args
+    $calls = @{ N = 0; Plugins = [Collections.Generic.List[string]]::new() }
+    # The named arguments of the call land in $args: the name, then its value
+    $fakeLaunch = {
+        $calls.N++
+        for ($k = 0; $k -lt $args.Count - 1; $k++) { if ($args[$k] -is [string] -and $args[$k] -ceq '-Plugins') { $calls.Plugins.Add(@($args[$k + 1]) -join ',') } }
+        $queue.Dequeue()
+    }.GetNewClosure()
     $swap = { param([scriptblock]$Replacement) & (@(Get-Module Scenarios)[0]) { param($b) $was = ${function:Invoke-HarnessLaunchOnce}; Set-Item function:script:Invoke-HarnessLaunchOnce $b; $was } $Replacement }
     $res = { param([string]$Status, [string]$Modal = '', [bool]$Still = $false) [pscustomobject]@{ Status = $Status; Modal = $Modal; StillRunning = $Still } }
     $retry = {
         param([object[]]$Results, [string[]]$Outputs = @())
         $queue.Clear(); foreach ($x in $Results) { $queue.Enqueue($x) }; $calls.N = 0
         $ctx = [pscustomobject]@{ Retries = [Collections.Generic.List[object]]::new() }
-        $run = Invoke-HarnessLaunch -Ctx $ctx -HostArgs @{} -Label 'step-x' -Outputs $Outputs
-        [pscustomobject]@{ Run = $run; Calls = $calls.N; Retries = @($ctx.Retries) }
+        $calls.Plugins.Clear()
+        $run = Invoke-HarnessLaunch -Ctx $ctx -HostArgs @{} -Label 'step-x' -Outputs $Outputs -Plugins 'gain', 'delay'
+        [pscustomobject]@{ Run = $run; Calls = $calls.N; Retries = @($ctx.Retries); Plugins = @($calls.Plugins) }
     }
     $was = & $swap $fakeLaunch
     try {
@@ -4118,6 +4187,7 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
         $a = & $retry @((& $res Modal license-nag), (& $res Exited)) @($leftOver, (Join-Path $Tmp 'retry-none.wav'))
         & $add 'retry: a launch ended by the licence reminder is started once more, after its outputs are deleted, and the retry is listed' $false (
             $a.Run.Status -ceq 'Exited' -and $a.Calls -eq 2 -and $a.Retries.Count -eq 1 -and $a.Retries[0].Label -ceq 'step-x' -and $a.Retries[0].Reason -ceq 'license-nag' -and -not (Test-Path -LiteralPath $leftOver))
+        & $add "retry: both launches are logged with the plugins the step was given, so the module check asks for the list of the second one too ($($a.Plugins -join ' | '))" $true (($a.Plugins -join '|') -ceq 'gain,delay|gain,delay')
         $b = & $retry @((& $res Modal license-nag), (& $res Modal license-nag))
         & $add 'retry: only once: a second reminder ends the launch as stuck (Modal license-nag)' $true ($b.Run.Status -ceq 'Modal' -and $b.Run.Modal -ceq 'license-nag' -and $b.Calls -eq 2 -and $b.Retries.Count -eq 1)
         $c = & $retry @((& $res Modal license-nag $true), (& $res Exited))
@@ -5389,6 +5459,24 @@ function Get-WiringCases([string]$RepoRoot) {
     $ownHash = @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1' | Where-Object { $_.Name -cne 'Rpp.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch 'HashData\([^\r\n]*Get-HarnessBlockText\b' } | ForEach-Object { $_.Name })
     & $add "wiring: a kept render's manifest and a listing take the block hash from one helper, Get-HarnessBlockTextSha ($($shaCallers -join ', '))" $false (
         ($shaCallers -join ',') -ceq 'Get-HarnessBlockTextSha<-Learn.psm1:Get-HarnessParamListing,Get-HarnessBlockTextSha<-Renders.psm1:Get-HarnessFxFacts' -and $ownHash.Count -eq 0)
+    # Every launch the tool starts says which plugins it loads, for the module check (the class listing cannot know): a
+    # wrong list, such as an empty one, would let a launch nobody looked into pass
+    $pluginsGiven = @(foreach ($f in (Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1')) {
+            $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($c in $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in 'Invoke-HarnessLuaStep', 'Invoke-HarnessLaunch', 'Invoke-HarnessLaunchOnce' }, $true)) {
+                $fn = $c.Parent
+                while ($fn -and $fn -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $fn = $fn.Parent }
+                $els = $c.CommandElements
+                $told = 'nothing'
+                for ($k = 0; $k -lt $els.Count - 1; $k++) { if ($els[$k] -is [System.Management.Automation.Language.CommandParameterAst] -and $els[$k].ParameterName -eq 'Plugins') { $told = $els[$k + 1].Extent.Text } }
+                "$($fn ? $fn.Name : 'top'): $told"
+            }
+        })
+    $pluginsWant = 'Invoke-HarnessClassListing: nothing', 'Invoke-HarnessDeviceScenario: $Layout.Plugins', 'Invoke-HarnessHangScenario: @()', 'Invoke-HarnessInstancesScenario: $s.plugins', 'Invoke-HarnessLaunch: $Plugins', 'Invoke-HarnessLaunch: $Plugins',
+        'Invoke-HarnessLearn: @($Variants | ForEach-Object { $_.Plugin } | Select-Object -Unique)', 'Invoke-HarnessLuaStep: $Plugins', 'Invoke-HarnessRender: (Get-HarnessProjectPlugins $Ctx $Project)', 'Invoke-HarnessReportRender: $Layout.Plugins',
+        'Invoke-HarnessSaveReopenScenario: $Layout.Plugins', 'Invoke-HarnessTransportScenario: $Layout.Plugins'
+    $pluginsOff = @(Compare-Object $pluginsWant $pluginsGiven -CaseSensitive | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" })
+    & $add "wiring: every launch and driver step gives the plugins of its layout, scenario or project as -Plugins, a retry the same ones; only the class listing gives none ($($pluginsOff -join ', '))" $false ($pluginsOff.Count -eq 0)
     $scriptStarts = & $callers @('Invoke-HarnessLuaStep', 'Invoke-HarnessLaunch', 'Invoke-HarnessLaunchOnce', 'Invoke-HarnessHost', 'Invoke-HarnessLearn')
     & $add "wiring: run.ps1, doctor.ps1 and report.ps1 start no REAPER and no step themselves ($(@($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor|report)\.ps1:' }) -join ', '))" $false (
         @($scriptStarts | Where-Object { $_ -cmatch '<-(run|doctor|report)\.ps1:' }).Count -eq 0)

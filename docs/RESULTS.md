@@ -71,7 +71,7 @@ A scenario run's `selection` has these fields.
 | `reaperProcessesLeft` | integer | processes this round started that are still there after it, recognised by process ID and start time (must be 0); a `reaper.exe` of somebody else is not counted |
 | `stillRunning` | boolean | a process of this round could not be ended by the watchdog: its GUI locks stay held and nothing was started after it (must be false) |
 | `retries` | object[] | launches done once more because the evaluation licence reminder ended them ([SAFETY.md](SAFETY.md#dialogs)): `label` (the scenario and step), `reason` (`license-nag`); empty when there were none |
-| `moduleCheck` | object | `status`, `detail`, `launches`, `foreign` (tested binaries seen from elsewhere, with the launch), `otherPlugins` (count of other `.vst3` / `.clap` modules seen) |
+| `moduleCheck` | object | `status` (PASS or INCOMPLETE, see [SAFETY.md](SAFETY.md#a-launch-nobody-looked-into)), `detail`, `launches`, `scanned` (how many of them had their module list read at least once; 0 with JSFX only, when no list is asked for), `unscanned` (the launches that had a tested binary to load and whose list was never read, as `<scenario> <launch>`, for example `chain-offline-48000 render` or `learn`; any entry makes the check INCOMPLETE), `foreign` (tested binaries seen from elsewhere, with the launch), `unseen` (binaries a launch that ended on its own had to load and its list never showed, as `<binary> (<scenario> <launch>)`: INCOMPLETE only when that launch showed another plugin binary; with a PASS the `detail` opens with the number of such launches), `otherPlugins` (count of other `.vst3` / `.clap` modules seen). `launches` minus `scanned` can be more than `unscanned` has: the rest had no tested binary to load. Results of v0.2.1 and before have no `scanned`, `unscanned` and `unseen` |
 | `scenarios` | object[] | the rows, in run order |
 | `stoppedBecause` | string | only when no further round ran: the default resource directory changed, could not be listed in full, a process could not be ended, or the round stopped on an unexpected error |
 
@@ -272,7 +272,7 @@ Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-r
     "counts": { "PASS": 19, "FAIL": 0, "INCOMPLETE": 0, "SKIPPED": 0 },
     "defaultCfgDir": { "unchanged": true, "entries": 118, "changed": [], "unreadable": [] }, "reaperProcessesLeft": 0, "stillRunning": false,
     "moduleCheck": { "status": "PASS", "detail": "no tested binary was loaded from anywhere but the private copy in 31 launches",
-                     "launches": 31, "foreign": [], "otherPlugins": 0 },
+                     "launches": 31, "scanned": 31, "unscanned": [], "foreign": [], "unseen": [], "otherPlugins": 0 },
     "scenarios": [
       { "id": "learn", "kind": "learn", "status": "PASS", "seconds": 6.1,
         "detail": "2 plugin variants learned; every tested binary loaded from the private copy (module list and fx_ident)",

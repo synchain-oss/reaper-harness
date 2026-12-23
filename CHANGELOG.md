@@ -4,6 +4,26 @@ What each version of reaper-harness changed. Before 1.0 the command line may cha
 configuration file and the result file are versioned on their own by their `schema` number: a change to either format
 stays backward compatible or raises that number, and the entry of that version says how to migrate.
 
+## Unreleased
+
+Configuration `schema: 1`, result file `schema: 1`: the result file only gains fields. A round that was PASS can now be
+INCOMPLETE (exit code 2), see Fixed.
+
+### Added
+
+- `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
+  read, which launches with a tested binary did not, and which binaries a list never showed
+  ([RESULTS.md](docs/RESULTS.md)).
+- `LuaStep` of the extension API takes an optional `-Plugins`, the ids of the plugins a step loads. Extensions need no
+  change as long as the module lists can be read ([EXTENDING.md](docs/EXTENDING.md#run)).
+
+### Fixed
+
+- The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
+  list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
+  another, untested plugin binary instead
+  ([SAFETY.md](docs/SAFETY.md#a-launch-nobody-looked-into)).
+
 ## v0.2.1 (2026-12-03)
 
 The third preview release, with #31 to #33 and #36. Configuration `schema: 1`, result file `schema: 1`, as in v0.2.0:
