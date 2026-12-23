@@ -5808,7 +5808,7 @@ function Get-CaptureCases([string]$Tmp, [string]$RepoRoot) {
 
 # ---------------------------------------------------------------- wiring
 # What a condition comes to off Windows, whatever else is in it: $true, $false, or $null when that depends on the rest.
-# Anything else about $IsWindows than -not, -and and -or counts as $false: rather a case too many under suspicion.
+# 'unsure' when $IsWindows is in it in another way than under -not, -and and -or; the opposite of that is no surer.
 function Get-TruthOffWindows([System.Management.Automation.Language.Ast]$Condition) {
     $at = $Condition
     while ($true) {
@@ -5819,29 +5819,33 @@ function Get-TruthOffWindows([System.Management.Automation.Language.Ast]$Conditi
     }
     $isIt = { param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'IsWindows' }
     if (-not $at.Find($isIt, $true)) { return $null }
+    if (& $isIt $at) { return $false }
     if ($at -is [System.Management.Automation.Language.UnaryExpressionAst] -and "$($at.TokenKind)" -in 'Not', 'Exclaim') {
         $negated = Get-TruthOffWindows $at.Child
-        return $null -eq $negated ? $null : -not $negated
+        return $negated -is [bool] ? -not $negated : $negated
     }
     if ($at -is [System.Management.Automation.Language.BinaryExpressionAst] -and "$($at.Operator)" -in 'And', 'Or') {
         $sides = @((Get-TruthOffWindows $at.Left), (Get-TruthOffWindows $at.Right))
         $decides = "$($at.Operator)" -eq 'Or' # one side of this value settles it
-        if (@($sides | Where-Object { $null -ne $_ -and $_ -eq $decides }).Count) { return $decides }
+        if (@($sides | Where-Object { $_ -is [bool] -and $_ -eq $decides }).Count) { return $decides }
+        if (@($sides | Where-Object { $_ -is [string] }).Count) { return 'unsure' }
         return @($sides | Where-Object { $null -eq $_ }).Count ? $null : -not $decides
     }
-    $false
+    'unsure'
 }
 
 # The lines on which an if about $IsWindows adds a case on Windows only: elsewhere nobody would see that it is missing.
-# Such a case goes through Get-WindowsCase. One added off Windows only is fine.
+# Such a case goes through Get-WindowsCase. One added off Windows only is fine. Where the condition leaves it unsure, its
+# branch and the ones after it count as Windows only: rather a case too many under suspicion.
 function Find-WindowsOnlyCases([System.Management.Automation.Language.Ast]$GroupTree) {
     foreach ($choice in $GroupTree.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] }, $true)) {
-        $restIsWindows = $false # after a branch that is always taken off Windows the others are left to Windows
+        $restIsWindows = $false # after a branch that is always taken off Windows, or may be, the others are left to Windows
         $bodies = @(
             foreach ($clause in $choice.Clauses) {
                 $truth = Get-TruthOffWindows $clause.Item1
-                if ($restIsWindows -or $truth -eq $false) { $clause.Item2 }
-                if ($truth) { $restIsWindows = $true }
+                $unsure = $truth -is [string]
+                if ($restIsWindows -or $unsure -or $truth -eq $false) { $clause.Item2 }
+                if ($unsure -or $truth -eq $true) { $restIsWindows = $true }
             }
             if ($restIsWindows -and $choice.ElseClause) { $choice.ElseClause }
         )
@@ -6352,11 +6356,14 @@ function Get-WiringCases([string]$RepoRoot) {
         (& $linesOf "if (`$IsWindows) {`n & `$add 'a' `$true `$true }") -ceq '2' -and (& $linesOf "if (-not `$IsWindows) { `$b = 1 }`nelse { `$cases.Add(`$b) }") -ceq '2' -and
         (& $linesOf "if (-not `$IsWindows) { & `$add 'a' `$true `$true }; if (`$IsWindows) { `$b = 1 } else { & `$add 'c' `$true `$true }; & `$add 'd' `$true `$true; `$cases.Add((Get-WindowsCase 'e' `$true { `$true }))") -ceq '')
     $flaggedIn = { param([string[]]$Heads) @(foreach ($head in $Heads) { "$((& $linesOf "$head {`n & `$add 'a' `$true `$true }") -ceq '2')" }) -join ',' }
-    & $add 'wiring: that check sees through brackets, both spellings of not, -and with something else, elseif, and is wary of other comparisons' $true ('True,True,True,True,True,True,True' -ceq (& $flaggedIn @(
+    & $add 'wiring: that check sees through brackets, both spellings of not, -and with something else, elseif, and is wary of other comparisons' $true ('True,True,True,True,True,True,True,True,True,True,True' -ceq (& $flaggedIn @(
                 'if (($IsWindows))', 'if ($made -and $IsWindows)', 'if (-not (-not $IsWindows))', 'if (!$IsWindows) { $b = 1 } else', 'if (-not $IsWindows -or $made) { $b = 1 } elseif ($made)',
-                'if ($made) { $b = 1 } elseif ($IsWindows -and $made)', 'if ($IsWindows -eq $true)')))
-    & $add 'wiring: that check leaves alone what can be added off Windows as well' $false ('False,False,False,False,False' -ceq (& $flaggedIn @(
-                'if ($made)', 'if ($IsWindows -or $made)', 'if (-not $IsWindows -and $made)', 'if (-not $IsWindows -and $made) { $b = 1 } else', 'if ($made) { $b = 1 } else')))
+                'if ($made) { $b = 1 } elseif ($IsWindows -and $made)', 'if ($IsWindows -eq $true)',
+                'if ($IsWindows -eq $false) { $b = 1 } else', 'if (-not ($IsWindows -eq $false))', 'if (-not ($IsWindows -eq $true)) { $b = 1 } else',
+                'if ($made -and ($IsWindows -eq $true))')))
+    & $add 'wiring: that check leaves alone what can be added off Windows as well' $false ('False,False,False,False,False,False,False,False' -ceq (& $flaggedIn @(
+                'if ($made)', 'if ($IsWindows -or $made)', 'if (-not $IsWindows -and $made)', 'if (-not $IsWindows -and $made) { $b = 1 } else', 'if ($made) { $b = 1 } else',
+                'if (!$IsWindows)', 'if (-not ($made -and -not $IsWindows)) { $b = 1 } else', 'if (-not $IsWindows -or ($IsWindows -eq $made))')))
     # Every source file starts with the licence identifier
     $noSpdx = @(Get-ChildItem -LiteralPath $RepoRoot -Recurse -File -Include '*.ps1', '*.psm1', '*.lua' | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and -not (@(Get-Content -LiteralPath $_.FullName -TotalCount 5) -match 'SPDX-License-Identifier: MIT') } | ForEach-Object { $_.Name })
     & $add "licence: every script names its SPDX licence in its first lines ($($noSpdx -join ', '))" $false ($noSpdx.Count -eq 0)
