@@ -1,8 +1,9 @@
 # Usage
 
-Windows only, PowerShell 7.4 or later, an installed REAPER 7 (x64) and a REAPER licence under REAPER's own terms.
-The harness drives REAPER in a real desktop session; run it on a machine you are logged in to, not over SSH or as a
-scheduled task, and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs anywhere.
+Windows only, PowerShell 7.4 or later, an installed REAPER 7 (x64) and a REAPER licence under REAPER's own terms. The
+scripts start on Linux and macOS too, but refuse to run REAPER there ([SAFETY.md](SAFETY.md#windows-only)). The harness
+drives REAPER in a real desktop session; run it on a machine you are logged in to, not over SSH or as a scheduled task,
+and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs on any Windows machine.
 
 ## 1. Create a private configuration directory
 
@@ -37,7 +38,8 @@ pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir 
 preflight as `run.ps1` and never starts REAPER: REAPER found (`-ReaperExe`, default
 `%ProgramFiles%\REAPER (x64)\reaper.exe`), every plugin there with a Windows binary and a known class (from a
 readable `moduleinfo.json` or its `class`, [CONFIG.md](CONFIG.md#class)), every resource there and fit to go beside
-it, no other `reaper.exe` running, no skip marker present.
+it, no other `reaper.exe` running, no skip marker present. Where `ProgramFiles` is not set there is no default, and
+`-ReaperExe` has to be given (exit 64 without it, for `run.ps1` too).
 
 ### Listing parameters
 
@@ -271,7 +273,7 @@ audio criteria and at least `min` files were collected; what the files say is fo
 | 1 | FAIL, also when the result file could not be written |
 | 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error, or the result file of anything but a FAIL could not be written; this is never a PASS |
 | 3 | SKIPPED: the suite did not run (the reasons are printed and in the result file) |
-| 64 | refused by a guard, or a usage error (including any problem in the configuration); nothing was started |
+| 64 | refused by a guard (a run on a platform other than Windows too), or a usage error (including any problem in the configuration); nothing was started |
 
 A listing (`-List params`) exits like a run: 0 when every plugin was listed cleanly, 1 when a swept name is not a
 parameter of the plugin or learning failed, 2 when a plugin could not be listed or read cleanly.

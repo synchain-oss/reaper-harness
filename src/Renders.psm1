@@ -115,7 +115,7 @@ function Invoke-HarnessHeldRetry([Parameter(Mandatory)][scriptblock]$Action) {
 # A real path that cannot be read (links that lead round in a circle, nested too deep) proves nothing: refused too.
 function Move-HarnessKeptFile([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To, [Parameter(Mandatory)][string]$ResultDir, [switch]$Retry) {
     $leaf = Split-Path -Leaf $To
-    try { $inside = (Test-HarnessUnder $To $ResultDir) -and (Test-HarnessUnder (Resolve-HarnessRealPath $To) (Resolve-HarnessRealPath $ResultDir)) }
+    try { $inside = (Test-HarnessUnder $To $ResultDir -Required) -and (Test-HarnessUnder (Resolve-HarnessRealPath $To) (Resolve-HarnessRealPath $ResultDir) -Required) }
     catch { return "$leaf cannot be shown to be under the result directory: $($_.Exception.Message -replace '\s+', ' ')" }
     if (-not $inside) { return "$leaf would not be under the result directory" }
     if (Test-Path -LiteralPath $To) { return "$leaf is there already and is never overwritten" }
@@ -200,7 +200,7 @@ function Restore-HarnessFileKeys([object[]]$Whole, [object[]]$Shown, [string]$Fi
 # junctions resolved, before anything is made there, and it is claimed by creating its manifest, which a run started in
 # the same second finds there. Never throws: whatever goes wrong is the reason, for every scenario of the run.
 function Get-HarnessKeepRefusal([Parameter(Mandatory)]$Keep) {
-    try { $inside = Test-HarnessUnder (Resolve-HarnessRealPath $Keep.Dir) (Resolve-HarnessRealPath $Keep.ResultDir) }
+    try { $inside = Test-HarnessUnder (Resolve-HarnessRealPath $Keep.Dir) (Resolve-HarnessRealPath $Keep.ResultDir) -Required }
     catch { return "$($Keep.Rel) cannot be shown to be under the result directory: $($_.Exception.Message -replace '\s+', ' ')" }
     if (-not $inside) { return "$($Keep.Rel) would not be under the result directory" }
     try { $null = New-Item -ItemType Directory -Force -Path $Keep.Dir; [IO.FileStream]::new($Keep.Manifest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read).Dispose(); '' }

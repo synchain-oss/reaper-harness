@@ -42,6 +42,14 @@ Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
 
 $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
 
+# Where the installer of REAPER puts it, the default of -ReaperExe. The entry scripts ask for it in their body, never in
+# param(): ProgramFiles is a variable of Windows, and a default that throws there ends the script before it can say why.
+function Get-HarnessDefaultReaperExe {
+    Assert-HarnessPlatform # asking for -ReaperExe where no REAPER is started would only mislead
+    if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { Stop-Usage '-ReaperExe is required: ProgramFiles is not set in the environment, so there is no default path to reaper.exe' }
+    Join-Path $env:ProgramFiles 'REAPER (x64)/reaper.exe'
+}
+
 # Reasons to skip the whole suite. Skip markers come first and end the check at once: someone is using the machine.
 # PluginIds: only these plugins are checked ($null: every one; a listing checks the plugins it lists, so a bundle it
 # was not asked about does not skip it). AnyClass: a plugin refused only for want of a configured class is not a reason
@@ -113,9 +121,13 @@ function Get-HarnessWorstStatus([string[]]$StatusList) {
 function Get-HarnessCfgChangesSeen {
     param([string[]]$Changed = @(), [string[]]$Unreadable = @())
     if ('.' -cin $Unreadable) { return }
+    # Off Windows case counts, and a backslash in a name is no separator: 'A/x' and 'a\x' are not below 'a', and a change
+    # taken for something that could not be read would no longer be a FAIL
+    $anyCase = Test-HarnessWindows
+    $case = $anyCase ? [StringComparison]::OrdinalIgnoreCase : [StringComparison]::Ordinal
     $Changed | Where-Object {
         $rel = $_ -replace '^(?:added|removed|changed):', ''
-        @($Unreadable | Where-Object { $rel -ieq $_ -or $rel.StartsWith("$_\", [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0
+        @($Unreadable | Where-Object { ($anyCase ? ($rel -ieq $_) : $rel.Equals($_)) -or $rel.StartsWith("$_$([IO.Path]::DirectorySeparatorChar)", $case) }).Count -eq 0
     }
 }
 
@@ -387,11 +399,11 @@ function Get-HarnessRerunKey([string]$ConfigPath) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
-$script:RerunSubdir = 'Data\reaper-harness\rerun'
+$script:RerunSubdir = 'Data/reaper-harness/rerun'
 
 function Get-HarnessRerunPath([string]$key) {
     $path = Get-HarnessPinnedCfgDir
-    foreach ($part in (($script:RerunSubdir -split '\\') + "$key.json")) {
+    foreach ($part in (($script:RerunSubdir -split '/') + "$key.json")) {
         $path = Join-Path $path $part
         $attributes = try { [IO.File]::GetAttributes($path) }
         catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
@@ -841,5 +853,5 @@ function Complete-HarnessRun {
     $exitCodes[$Outcome.verdict]
 }
 
-Export-ModuleMember -Function Save-HarnessRerunState, Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
+Export-ModuleMember -Function Save-HarnessRerunState, Get-HarnessDefaultReaperExe, Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
     Invoke-HarnessGuardNegative, Invoke-HarnessNegativeRow, Select-HarnessScenarios, Test-HarnessNeedsLearn, Get-HarnessLearnGap, Invoke-HarnessSuite, Write-HarnessResult, Complete-HarnessRun

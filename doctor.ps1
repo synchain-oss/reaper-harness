@@ -20,7 +20,8 @@ param(
     [string]$Config = '',
     [string]$PluginDir = '',
     [string[]]$SkipMarker = @(),
-    [string]$ReaperExe = (Join-Path $env:ProgramFiles 'REAPER (x64)\reaper.exe')
+    # Not given: Get-HarnessDefaultReaperExe, asked where it is needed. A default that throws in here would end the script with 1
+    [string]$ReaperExe = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,7 @@ try {
     Write-Host '[OK] configuration directory (outside the default resource directory, with sentinel and reaper.ini)'
     $problems = [Collections.Generic.List[string]]::new()
     if ($conf -and $PluginDir) {
+        if (-not $PSBoundParameters.ContainsKey('ReaperExe')) { $ReaperExe = Get-HarnessDefaultReaperExe }
         $pre = Get-HarnessPreflight -ReaperExe $ReaperExe -PluginDir $PluginDir -Config $conf -SkipMarkers $SkipMarker -ExtensionPreflight $ext.Preflight
         foreach ($r in $pre.Reasons) { $problems.Add((Hide-HarnessPaths $r)) }
         if (-not $pre.Reasons.Count) {

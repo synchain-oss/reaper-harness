@@ -36,7 +36,7 @@ function Resolve-HarnessExtensionPath {
     $full = [IO.Path]::GetFullPath((Join-Path $ConfigDir $Relative))
     $realDir = Resolve-HarnessRealPath $ConfigDir
     $real = Resolve-HarnessRealPath $full
-    if (-not (Test-HarnessUnder $full $ConfigDir) -or -not (Test-HarnessUnder $real $realDir)) {
+    if (-not (Test-HarnessUnder $full $ConfigDir -Required) -or -not (Test-HarnessUnder $real $realDir -Required)) {
         Stop-Usage "$What path '$Relative' leaves the directory of the configuration file"
     }
     if (-not (Test-Path -LiteralPath $real -PathType Leaf)) { Stop-Usage "$What file not found: $Relative" }

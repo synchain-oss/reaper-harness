@@ -32,7 +32,7 @@ $script:MaxSeconds = 600 # the same cap as signal.seconds
 # A path that is not relative stays as it is written (Resolve-HarnessExtensionPath refuses it)
 function Get-HarnessSourceKey([Parameter(Mandatory)][string]$ConfigDir, [Parameter(Mandatory)][string]$Relative) {
     if ([IO.Path]::IsPathRooted($Relative) -or $Relative -match '^[A-Za-z]:') { return $Relative }
-    [IO.Path]::GetRelativePath($ConfigDir, [IO.Path]::GetFullPath((Join-Path $ConfigDir $Relative))) -replace '\\', '/'
+    [IO.Path]::GetRelativePath($ConfigDir, [IO.Path]::GetFullPath((Join-Path $ConfigDir $Relative))).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
 }
 
 # Frames / rate is not always enough: 13 / 44100 * 44100 is 12.999999999999998, and a length REAPER turns into samples

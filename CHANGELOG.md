@@ -17,6 +17,13 @@ INCOMPLETE (exit code 2), see Fixed.
 - `LuaStep` of the extension API takes an optional `-Plugins`, the ids of the plugins a step loads. Extensions need no
   change as long as the module lists can be read ([EXTENDING.md](docs/EXTENDING.md#run)).
 
+### Changed
+
+- `run.ps1` and `doctor.ps1` start on Linux and macOS, and there refuse with a clear message (exit 64) whatever starts
+  REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
+  ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there.
+- Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
+
 ### Fixed
 
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
@@ -26,6 +33,8 @@ INCOMPLETE (exit code 2), see Fixed.
 - macOS and Linux paths are masked in result files, console text and dialog titles, as Windows paths were. They were
   written as they stood, with the user name in them. Where a path is recognised, and what is not, is in
   [RESULTS.md](docs/RESULTS.md).
+- Without `ProgramFiles` in the environment, `run.ps1` and `doctor.ps1` say that `-ReaperExe` is missing (exit 64)
+  instead of failing before they start; with `-ReaperExe`, or when it is not needed, they run.
 
 ## v0.2.1 (2026-12-03)
 

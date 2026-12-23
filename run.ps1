@@ -26,7 +26,8 @@ param(
     [string]$CfgDir = '',
     [string]$PluginDir = '',
     [string]$ResultDir = '',
-    [string]$ReaperExe = (Join-Path $env:ProgramFiles 'REAPER (x64)\reaper.exe'),
+    # Not given: Get-HarnessDefaultReaperExe, asked below. A default that throws in here would end the script with 1
+    [string]$ReaperExe = '',
     [string[]]$SkipMarker = @(),
     [string[]]$ExtraGuiLock = @(),
     [string]$Only = '',
@@ -53,7 +54,7 @@ $ErrorActionPreference = 'Stop'
 if ($SelfTest) {
     Import-Module (Join-Path $PSScriptRoot 'tests/SelfTest.psm1') -ErrorAction Stop
     try { exit (Invoke-HarnessSelfTest -RepoRoot $PSScriptRoot -CollisionSample $CollisionSample -ExtraGuiLock $ExtraGuiLock) }
-    catch { if ($_.Exception.Message -like 'USAGE:*') { Write-Host $_.Exception.Message; exit 64 }; throw }
+    catch { if ($_.Exception.Message -like 'REFUSED:*' -or $_.Exception.Message -like 'USAGE:*') { Write-Host $_.Exception.Message; exit 64 }; throw }
 }
 if ($WriteSchema) {
     Import-Module (Join-Path $PSScriptRoot 'src/Config.psm1') -ErrorAction Stop
@@ -70,6 +71,7 @@ Import-Module (Join-Path $PSScriptRoot 'src/Scenarios.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'src/Suite.psm1') -ErrorAction Stop
 
 try {
+    if (-not $PSBoundParameters.ContainsKey('ReaperExe')) { $ReaperExe = Get-HarnessDefaultReaperExe }
     $listRequest = Test-HarnessListRequest -Bound $PSBoundParameters # $null without -List
     $baseDir = (Get-Location -PSProvider FileSystem).ProviderPath
     $params = @{
