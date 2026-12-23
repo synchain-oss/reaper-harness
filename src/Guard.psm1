@@ -14,6 +14,7 @@
 #                               read-only listing (size and write time) of %APPDATA%\REAPER, compared before and after
 #   Get-HarnessFileIdentity     file identity of a directory (volume serial + file ID): however a path is spelled,
 #                               the same directory has the same identity
+#   Get-HarnessPathPattern      where a local path starts in a text and how far it goes, for whatever masks paths
 #   Find-HarnessVariableCaseCollisions / Find-HarnessControlChars / Test-HarnessScriptLint
 #                               variable names must not differ only by case (PowerShell variable names are case
 #                               insensitive, $c overwrites $C); scripts must not contain invisible control characters
@@ -533,6 +534,36 @@ function Test-HarnessReportEnvName([string]$Variable, [string]$What = 'a report'
     $null
 }
 
+# Where a local path starts in a text: one rule for everything that masks paths (Hide-HarnessPaths in Scenarios.psm1, the
+# dialog titles in Host.psm1). A Windows path starts at a drive letter, \\ or //, wherever that stands. A POSIX path has no
+# such mark, and "any /" would take renders/x.wav, 48000/512 and "and/or" with it. So it starts at ~/ or at a directory
+# macOS and Linux keep users, volumes, temporary files and programs in, with a / after it (/tmp alone names nothing of this
+# machine), and only where a path can start. After a character that ends a folder name (a letter, a digit, _ - ) ] } ! + # % ~)
+# or after . and .. it is the middle of a relative path (renders/tmp/x, takes (old)/media/x); after an ellipsis or a colour
+# code (its last character is a letter) it is not. ASCII letters only: a language written without blanks puts a path right
+# after a word. file: before it goes with it. Any other URL is masked by the Windows rule, as it always was: the last
+# letter of its scheme reads as a drive. A word and a colon right before a known directory (error:/tmp/x) are no drive.
+$script:PosixRoot = '/(?:Users|Volumes|private|var|tmp|Applications|Library|System|opt|home|root|etc|usr|mnt|media)/'
+$script:PosixStart = '(?:(?:(?<=\x1B\[[0-?]*[ -/]*[@-~])|(?<![A-Za-z0-9_)\]}!+#%~-])(?<!(?<!\.)\.{1,2}))' +
+    "(?:~/|(?:file:/*(?:localhost)?)?$($script:PosixRoot))|/+$($script:PosixRoot))"
+$script:WindowsStart = "(?:[A-Za-z]:(?!(?<=[A-Za-z]{2}:)$($script:PosixRoot))[\\/]|\\\\|//)"
+# A POSIX name can hold any character but /, so a colon or a double quote only ends such a path where a message can go on
+# after it (a blank, a digit, punctuation or the end comes next) and no / follows on the line: a name is not cut in two.
+# Nor does it end a path that starts right after a quote while the same quote still follows on the line: that one closes it.
+$script:PosixEndAfter = '(?=[\s\d.,;:)\]]|$)(?![^/\r\n]*/)'
+# Lua names a file whose path is longer than 59 bytes by '...' and the last 56 of them, so a user name can stand there with
+# no start of a path before it: '...ne Doe/x/driver.lua:12: message'.
+$script:LuaCutPath = '\.{3}[^\r\n]{0,51}?[\\/][^\r\n]{0,51}?\.lua(?=:\d)'
+
+# The pattern of a whole path. WindowsBody: what one character of a Windows path matches after its start. PosixEnds: the
+# characters that can end a POSIX path (inside a character class); the end of the line always does. Case does not count
+# with -replace, as on a Mac.
+function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Parameter(Mandatory)][string]$PosixEnds) {
+    $quoted = "(?<=(?<quote>['`"]))$($script:PosixStart)(?:(?![$PosixEnds]$($script:PosixEndAfter)(?![^\r\n]*?\k<quote>))[^\r\n])*"
+    $plain = "$($script:PosixStart)(?:(?![$PosixEnds]$($script:PosixEndAfter))[^\r\n])*"
+    "(?:$quoted|$plain|$($script:WindowsStart)(?:$WindowsBody)*|$($script:LuaCutPath))"
+}
+
 Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Resolve-HarnessRealPath, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
     Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
-    Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint
+    Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

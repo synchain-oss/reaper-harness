@@ -182,6 +182,17 @@ function Get-HarnessSourceFacts([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory
         })
 }
 
+# The configuration's files in a line (a source, a probe input) are named by their key: relative to the configuration, which
+# was checked before the start, and in `sources` of the result as it is. Masked as text, a folder such as media after a
+# non-ASCII name would read as the start of a POSIX path, and the line would lose which file it was. So after the masking
+# the keys go back in, file by file; one that is no relative path stays masked.
+function Restore-HarnessFileKeys([object[]]$Whole, [object[]]$Shown) {
+    for ($i = 0; $i -lt $Whole.Count; $i++) {
+        $key = $Whole[$i] ? $Whole[$i]['path'] : $null
+        if ($key -is [string] -and $key -notmatch '^(?:[A-Za-z]:|[\\/])') { $Shown[$i]['path'] = $key }
+    }
+}
+
 # Why nothing of this run can be kept ('' when it can): renders/<stamp> must be under the result directory, links and
 # junctions resolved, before anything is made there, and it is claimed by creating its manifest, which a run started in
 # the same second finds there. Never throws: whatever goes wrong is the reason, for every scenario of the run.
@@ -271,7 +282,10 @@ function Save-HarnessKeptRender {
             comparison = $cmp; probe = $Probe; sources = (Get-HarnessSourceFacts $Ctx $scenarioLayout); fx = $fxFacts
         }
         foreach ($k in $Keep.Run.get_Keys()) { $record[$k] = $Keep.Run[$k] }
-        $record = Hide-HarnessFacts $record # every string of the line, keys too: details carry exception texts, names come from plugins
+        $given = $record
+        $record = Hide-HarnessFacts $given # every string of the line, keys too: details carry exception texts, names come from plugins
+        Restore-HarnessFileKeys @(foreach ($x in $given.sources) { , $x['file'] }) @(foreach ($x in $record.sources) { , $x['file'] })
+        if ($Probe) { Restore-HarnessFileKeys @($given.probe['variables']) @($record.probe['variables']) }
         if (-not $Keep.Refused) {
             try {
                 $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-HarnessJsonText -Value $record) + "`n")
@@ -383,12 +397,15 @@ function Save-HarnessProbeFiles {
     }
 }
 
-# The row's copy of the probe facts: dir relative to the result directory, like facts.kept, every string masked.
+# The row's copy of the probe facts: dir relative to the result directory, like facts.kept, every string masked but the
+# keys of the input files.
 function ConvertTo-HarnessProbeRowFacts($Probe, [string]$Rel) {
     if ($null -eq $Probe) { return $null }
     $copy = ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $Probe)
     if ($copy['dir']) { $copy['dir'] = "$Rel/$($copy['dir'])" }
-    Hide-HarnessFacts $copy
+    $masked = Hide-HarnessFacts $copy
+    Restore-HarnessFileKeys @($copy['variables']) @($masked['variables'])
+    $masked
 }
 
 function Save-HarnessShots {

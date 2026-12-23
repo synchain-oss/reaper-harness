@@ -41,23 +41,26 @@ function New-HarnessOutcome([string]$Status, [string]$Detail = '', $Facts = $nul
     [pscustomobject]$o
 }
 
-# Paths in any text that leaves the machine (result json, console) are masked, from a drive letter, \\ or // on. A path
-# can hold spaces, apostrophes, semicolons and commas (a user name, for one), so none of those ends it; what does is a
-# character no Windows file name can have (a double quote, < > | ? *, a colon that is not followed by a slash) or the end
-# of the line. So whatever follows an unquoted path on its line goes with it: a sentence cut short is the price, a user
-# name in a result file is not. A path in single quotes, the way .NET and PowerShell write them, ends at the last single
-# quote of that stretch that a blank, a punctuation mark or the end of the text follows, and the sentence around it stays,
-# unless a \ or / still comes after it on that line: then that quote was an apostrophe followed by a blank inside a name
-# ('D:\Jane O' Neil\x.wav' goes on past it), and the whole stretch is masked like an unquoted path, the rest of the line
-# with it. Any other single quote is an apostrophe in a name: with no closing quote the path is masked like an unquoted
-# one. What cannot be told apart: an apostrophe followed by a blank in the last part of a path, with no separator after
-# it on the line ('D:\a\Jane O' Neil.wav'), reads as the closing quote, and the end of that file name stays in the text.
-$script:PathStart = '(?:[A-Za-z]:[\\/]|\\\\|//)'
-$script:PathBody = '(?:[^"<>|?*:\r\n]|:[\\/])*'
-$script:QuoteEnd = '(?=[\s.,;:)\]]|$)(?![^\r\n]*[\\/])'
+# Paths in any text that leaves the machine (result json, console) are masked. Where one starts is in one place, for a
+# Windows and for a POSIX path: Get-HarnessPathPattern (Guard.psm1). A path can hold spaces, apostrophes, semicolons and
+# commas (a user name, for one), so none of those ends it; what does is a character no Windows file name can have (a double
+# quote, < > | ? *, a colon that is not followed by a slash) or the end of the line. A POSIX name can have all of those: only
+# a colon or a double quote ends such a path, and only where a message can go on after it (see that function). So whatever
+# follows an unquoted path on its line goes with it: a sentence cut short is the price, a user name in a result file is not.
+# A path in single quotes, the way .NET and PowerShell write them, ends at the last single quote of that stretch that a
+# blank, a punctuation mark or the end of the text follows, and the sentence around it stays, unless a \ or / still comes
+# after it on that line: then that quote was an apostrophe followed by a blank inside a name ('D:\Jane O' Neil\x.wav' goes
+# on past it), and the whole stretch is masked like an unquoted path, the rest of the line with it. Any other single quote
+# is an apostrophe in a name: with no closing quote the path is masked like an unquoted one. What cannot be told apart: an
+# apostrophe followed by a blank in the last part of a path, with no separator after it on the line
+# ('D:\a\Jane O' Neil.wav'), reads as the closing quote, and the end of that file name stays in the text. So does the end of
+# a last part of an unquoted POSIX path with a colon or a double quote before a blank or a digit (/tmp/take 10:30.wav); in
+# quotes it does not, the closing quote tells where the name ends.
+$script:AnyPath = Get-HarnessPathPattern -WindowsBody '[^"<>|?*:\r\n]|:[\\/]' -PosixEnds '":'
+$script:QuoteEnd = '(?=[\s.,;:)\]]|$)(?![^\\/\r\n]*[\\/])'
 function Hide-HarnessPaths([AllowNull()][string]$Text) {
     if (-not $Text) { return '' }
-    $Text -replace "'$($script:PathStart)$($script:PathBody)'$($script:QuoteEnd)", "'<path>'" -replace "$($script:PathStart)$($script:PathBody)", '<path>'
+    $Text -replace "'$($script:AnyPath)'$($script:QuoteEnd)", "'<path>'" -replace $script:AnyPath, '<path>'
 }
 
 # The same for the facts of an outcome, which an extension fills with whatever it likes: every string at any depth, keys
@@ -190,8 +193,10 @@ function Invoke-HarnessLaunch {
             if (Test-Path -LiteralPath $f -PathType Container) { if (@(Get-ChildItem -LiteralPath $f -Force).Count) { return & $skip "the first launch wrote into $leaf" }; continue }
             if (Test-Path -LiteralPath $f) { try { Remove-Item -LiteralPath $f -Force } catch { return & $skip "$leaf of the first launch could not be deleted" } }
         }
-        $Ctx.Retries.Add([pscustomobject]@{ Label = $Label; Reason = 'license-nag' })
-        Write-Host "  [retry] $Label`: the evaluation licence reminder ended the launch; starting it once more"
+        # The label goes into the result and onto the console, and an extension names its launches as it likes
+        $shownLabel = Hide-HarnessPaths $Label
+        $Ctx.Retries.Add([pscustomobject]@{ Label = $shownLabel; Reason = 'license-nag' })
+        Write-Host "  [retry] $shownLabel`: the evaluation licence reminder ended the launch; starting it once more"
         $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label -Plugins $Plugins
     }
     $Run

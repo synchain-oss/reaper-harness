@@ -516,10 +516,13 @@ configuration directory and checked by the name REAPER shows and by its path the
 A [parameter listing](#listing-parameters) is read in the learn launch, after the project is saved; the blocks
 learned are the same with or without it.
 
-A path in a recorded title is masked from its drive letter, `\\` or `//` up to the next double quote or the end of the
-title: a path can hold spaces, and a user name is often right after one. Everything else that reaches a result file or
-the console (reasons, exception messages, the facts of a row, usage errors) is masked the same way, see
-[RESULTS.md](RESULTS.md). The console names the result file without its directory.
+A path in a recorded title is masked from its start up to the next double quote or the end of the title: a path can hold
+spaces, and a user name is often right after one. It starts at a drive letter, `\\` or `//`, or, for a POSIX path, at `~/`
+or a known top directory such as `/Users/` or `/tmp/` that is not the middle of a relative path; a double quote inside a
+POSIX name does not end it. A file name Lua cut short (`...` and the end of the path) counts as a path too. Everything
+else that reaches a result file or the console (reasons, exception messages, the facts of a row, the names extensions
+give their launches, usage errors) is masked by the same rule for where a path starts, see [RESULTS.md](RESULTS.md). The
+console names the result file without its directory.
 
 The self-test exercises this with real message boxes. A session without a desktop (a service, for example some CI
 runners) cannot show them: the self-test then states that those cases did not run. The classification in the table
@@ -628,8 +631,8 @@ process, and it never reads or writes the default REAPER resource directory. It 
   root must be free of links and junctions. The baseline guard looks for a `.git` file or directory in the root
   and its ancestors, including on the resolved volume path. If it cannot prove the root is outside every working
   tree, it refuses the report.
-- No local path is written to the report. Text of the result is shown with drive and UNC paths replaced by `<path>`,
-  line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
+- No local path is written to the report. Text of the result is shown with drive, UNC and POSIX paths replaced by
+  `<path>`, line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
   baseline keys are `<scenario id>/<file>`, never a path.
 - The exit code never favours: it is the worst of the result's own verdict, every scenario of the report (one with no
   row is INCOMPLETE; so is any status that is not PASS, FAIL or INCOMPLETE, SKIPPED included) and a failed baseline

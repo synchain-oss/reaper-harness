@@ -23,6 +23,9 @@ INCOMPLETE (exit code 2), see Fixed.
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead
   ([SAFETY.md](docs/SAFETY.md#a-launch-nobody-looked-into)).
+- macOS and Linux paths are masked in result files, console text and dialog titles, as Windows paths were. They were
+  written as they stood, with the user name in them. Where a path is recognised, and what is not, is in
+  [RESULTS.md](docs/RESULTS.md).
 
 ## v0.2.1 (2026-12-03)
 

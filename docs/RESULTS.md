@@ -9,11 +9,27 @@ stays a FAIL (exit 1), anything else has no record and so no conclusion (exit 2)
 `report.ps1` reads such a file (`tool` `reaper-harness`, `schema` 1, not a listing) and writes a short Markdown
 report of it ([USAGE.md](USAGE.md#acceptance-report)).
 
-Local paths never appear in a result file: drive paths and UNC paths in any text, the `facts` of a row included, are
-replaced by `<path>`. A path can hold spaces, apostrophes, semicolons and commas, so what ends it is a closing quote,
-a character no file name can have, or the end of the line; whatever follows an unquoted path on its line goes with it.
-A single quote is only taken as the closing one when no `\` or `/` comes after it on that line (otherwise it was an
-apostrophe inside a name, and the path goes on).
+Local paths never appear in a result file: drive paths, UNC paths and POSIX paths in any text, the `facts` of a row
+included, are replaced by `<path>`. A path can hold spaces, apostrophes, semicolons and commas, so what ends it is a
+closing quote, a character no Windows file name can have, or the end of the line; whatever follows an unquoted path on
+its line goes with it. A single quote is only taken as the closing one when no `\` or `/` comes after it on that line
+(otherwise it was an apostrophe inside a name, and the path goes on).
+
+A POSIX path has no mark like a drive letter, so where one starts is a list: `~/`, `/Users/`, `/Volumes/`, `/private/`,
+`/var/`, `/tmp/`, `/Applications/`, `/Library/`, `/System/`, `/opt/`, `/home/`, `/root/`, `/etc/`, `/usr/`, `/mnt/` and
+`/media/`, in any letter case, with a `file:` before it or not. Right after `.` or `..`, or after a character a folder
+name often ends with (an ASCII letter, a digit, `_ - ) ] } ! + # % ~`), it is the middle of a relative path and stays
+(`renders/tmp/x.wav`, `takes (old)/media/x.wav`), as do `48000/512` and `/tmp` alone. After any other character it counts
+as a start. So a relative path with a folder of such a name after one that ends in another character, a non-ASCII letter
+for one, is cut there in a sentence; where a field holds the path of a source file or of a probe input, relative to the
+configuration, it is written whole. An absolute path under any other directory (`/data/x`) is not recognised.
+
+A POSIX name can hold a colon and a double quote, so these end such a path only when a blank, a digit, punctuation or
+the end of the text comes next and no `/` follows on that line. A path that starts right after a single or double quote
+goes on past them to the last such quote on the line. Any other URL is masked like a drive path, whatever it names:
+`https://example.com/x` becomes `http<path>`. A Lua error names a long file by `...` and the last 56 bytes of its path;
+that is masked too, up to the line number.
+
 Plugin hashes are cut to their first 12 hex digits. Two kinds of hash are written in full, because they identify data
 of the user's own and not an installed product: those of the files a run was given (source files, the configuration
 file) and those of the files and project text a run made (kept renders and their sample data, the plugin block of a
@@ -141,9 +157,10 @@ A line maps back to its condition by `baseScenario` and `variant`, with `render`
 of a matrix; the values the variant asked for are in `fx[].params`, the settings of the dry variant in `fx[].bypass`.
 
 Every string of a line is masked like the rest of a result file (a reason can hold an exception text with a path in
-it, a name comes from the plugin). A line a write that failed left unfinished (a full disk) stays as it is, and the
-next line starts on a line of its own after it; the row of that scenario says its line could not be written. Read the
-manifest line by line and treat a line that does not parse as missing.
+it, a name comes from the plugin), except the paths of source files and probe inputs, which are relative to the
+configuration and written whole, as in `sources` of the result. A line a write that failed left unfinished (a full disk)
+stays as it is, and the next line starts on a line of its own after it; the row of that scenario says its line could not
+be written. Read the manifest line by line and treat a line that does not parse as missing.
 
 ### The hash of the sample data
 
