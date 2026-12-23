@@ -112,7 +112,7 @@ export function loadSdk(dir) {
     } catch {
         readable = false; // the message of the error would name the folder or a file in it
     }
-    if (!readable || !(sdk.long.size || sdk.passages.size)) throw new Error("the local copy of the SDK (HARNESS_LUNA_SDK, git config harness.lunaSdk) cannot be read or holds no text to compare with (unpack an archive)");
+    if (!readable || !(sdk.long.size >= SHARED || sdk.passages.size)) throw new Error("the local copy of the SDK (HARNESS_LUNA_SDK, git config harness.lunaSdk) cannot be read or holds no text to compare with (unpack an archive)");
     return sdk;
 }
 
@@ -263,7 +263,8 @@ export function selfTest() {
         put("none/node_modules/x/a.txt", lines("package", 8).join("\n"));
         put("none/.git/config", "x\n");
         put("packed/a.zip", Buffer.concat([Buffer.from("PK\x03\x04"), binary, binary]));
-        put("packed/b.txt", "22\n");
+        put("packed/b.txt", lines("packed", SHARED - 1).join("\n"));
+        put("enough/a.txt", lines("enough", SHARED).join("\n"));
         const load = (dir) => {
             try {
                 return loadSdk(dir);
@@ -289,6 +290,7 @@ export function selfTest() {
         t("copy: an open-source package next to it", false, same(lines("package", 8).join("\n")));
         t("copy: a folder with nothing to compare is no local copy", true, load(path.join(copy, "none")) === null);
         t("copy: neither is one with an archive nobody unpacked", true, load(path.join(copy, "packed")) === null);
+        t("copy: a few long lines are enough to compare with", false, load(path.join(copy, "enough")) === null);
         // Two links, one of them a loop; a junction needs no rights on Windows, elsewhere the type is ignored
         fs.symlinkSync(copy, path.join(linked, "all"), "junction");
         fs.symlinkSync(linked, path.join(linked, "loop"), "junction");
