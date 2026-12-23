@@ -26,7 +26,7 @@ param(
     [string]$CfgDir = '',
     [string]$PluginDir = '',
     [string]$ResultDir = '',
-    # Not given: Get-HarnessDefaultReaperExe, asked below. A default that throws in here would end the script with 1
+    # Not given: Get-HarnessReaperExe has the default, asked below. A default that throws in here would end the script with 1
     [string]$ReaperExe = '',
     [string[]]$SkipMarker = @(),
     [string[]]$ExtraGuiLock = @(),
@@ -71,7 +71,7 @@ Import-Module (Join-Path $PSScriptRoot 'src/Scenarios.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'src/Suite.psm1') -ErrorAction Stop
 
 try {
-    if (-not $PSBoundParameters.ContainsKey('ReaperExe')) { $ReaperExe = Get-HarnessDefaultReaperExe }
+    $ReaperExe = Get-HarnessReaperExe -Bound $PSBoundParameters
     $listRequest = Test-HarnessListRequest -Bound $PSBoundParameters # $null without -List
     $baseDir = (Get-Location -PSProvider FileSystem).ProviderPath
     $params = @{

@@ -50,6 +50,14 @@ function Get-HarnessDefaultReaperExe {
     Join-Path $env:ProgramFiles 'REAPER (x64)/reaper.exe'
 }
 
+# The -ReaperExe of an entry script from the options it was given: the default without one. An empty one (a variable of a
+# wrapper script that was never set) is a usage error, not a wish for the default: which REAPER runs is never a guess.
+function Get-HarnessReaperExe([Parameter(Mandatory)][Collections.IDictionary]$Bound) {
+    if (-not $Bound.ContainsKey('ReaperExe')) { return Get-HarnessDefaultReaperExe }
+    if ([string]::IsNullOrWhiteSpace($Bound['ReaperExe'])) { Stop-Usage '-ReaperExe needs the path of reaper.exe: it was given an empty value' }
+    [string]$Bound['ReaperExe']
+}
+
 # Reasons to skip the whole suite. Skip markers come first and end the check at once: someone is using the machine.
 # PluginIds: only these plugins are checked ($null: every one; a listing checks the plugins it lists, so a bundle it
 # was not asked about does not skip it). AnyClass: a plugin refused only for want of a configured class is not a reason
@@ -853,5 +861,5 @@ function Complete-HarnessRun {
     $exitCodes[$Outcome.verdict]
 }
 
-Export-ModuleMember -Function Save-HarnessRerunState, Get-HarnessDefaultReaperExe, Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
+Export-ModuleMember -Function Save-HarnessRerunState, Get-HarnessDefaultReaperExe, Get-HarnessReaperExe, Get-HarnessPreflight, Test-HarnessListRequest, Get-HarnessDefaultLabel, Get-HarnessWorstStatus, Get-HarnessCfgChangesSeen, Get-HarnessRunVerdict, Get-HarnessRoundStop, Get-HarnessNegativeVerdict,
     Invoke-HarnessGuardNegative, Invoke-HarnessNegativeRow, Select-HarnessScenarios, Test-HarnessNeedsLearn, Get-HarnessLearnGap, Invoke-HarnessSuite, Write-HarnessResult, Complete-HarnessRun

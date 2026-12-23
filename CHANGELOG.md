@@ -21,11 +21,13 @@ INCOMPLETE (exit code 2), see Fixed.
 
 - `run.ps1` and `doctor.ps1` start on Linux and macOS, and there refuse with a clear message (exit 64) whatever starts
   REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
-  ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there.
+  ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there. `report.ps1` refuses
+  there the same way (exit 64; before, an unexpected error, exit 2).
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
 
 ### Fixed
 
+- An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` took it for an unexpected error (exit 2).
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead

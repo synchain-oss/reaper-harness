@@ -845,6 +845,9 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
     $entry = { param([string]$ScriptLeaf, [string[]]$Options) Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments (@('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot $ScriptLeaf)) + $Options) }
+    & $add '-ReaperExe: a path that is given is taken as it is, and an empty one is a usage error, never the default' $true (
+        (Get-HarnessReaperExe @{ ReaperExe = 'D:\R\reaper.exe' }) -ceq 'D:\R\reaper.exe' -and (Test-Usage { Get-HarnessReaperExe @{ ReaperExe = '' } } '*-ReaperExe needs the path*') -and
+        (Test-Usage { Get-HarnessReaperExe @{ ReaperExe = ' ' } } '*-ReaperExe needs the path*'))
     $savedFiles = $env:ProgramFiles
     try {
         $env:ProgramFiles = $Tmp
@@ -877,6 +880,9 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
         $endsWith = { param([string]$ThrownText) $global:LASTEXITCODE = 0; $shownText = try { & $tryFile $ThrownText 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; '' }; "$LASTEXITCODE $shownText".Trim() }
         & $add 'entry point: run.ps1 -SelfTest ends with 64 and the reason when the self-test is refused or given a bad option, and throws anything else' $true (
             (& $endsWith 'REFUSED: a') -ceq '64 REFUSED: a' -and (& $endsWith 'USAGE: b') -ceq '64 USAGE: b' -and (& $endsWith 'boom') -ceq '1')
+        $viaEmpty = & $within 'run.ps1' @{ Config = 'none.json'; CfgDir = $newCfg; PluginDir = $Tmp; ResultDir = $newResults; ReaperExe = '' }
+        & $add "entry point: run.ps1 with an empty -ReaperExe exits 64 and says so, nothing is made (exit $($viaEmpty.Exit): $($viaEmpty.Out.Trim()))" $true (
+            $viaEmpty.Exit -eq 64 -and $viaEmpty.Out -clike 'USAGE: -ReaperExe needs the path*' -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
         if ($IsWindows) {
             $fixtures = Join-Path $RepoRoot 'tests/fixtures'
             $viaPreflight = & $within 'doctor.ps1' @{ CfgDir = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cfg')).Dir; Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins') }
@@ -885,8 +891,9 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
             $viaExe = & $entry 'run.ps1' @('-Config', 'none.json', '-CfgDir', $newCfg, '-PluginDir', $Tmp, '-ResultDir', $newResults, '-ReaperExe', '/bin/true')
             $viaInit = & $entry 'doctor.ps1' @('-CfgDir', $newCfg, '-Init')
             $viaTest = & $entry 'run.ps1' @('-SelfTest')
-            & $add 'entry point: a run with -ReaperExe, doctor.ps1 -Init and the self-test exit 64 off Windows, nothing is made' $true (
-                @($viaExe, $viaInit, $viaTest | Where-Object { $_.Exit -ne 64 -or $_.Out -clike "REFUSED: $noRun" -eq $false }).Count -eq 0 -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
+            $viaReport = & $entry 'report.ps1' @('-Result', (Join-Path $newResults 'r.json'))
+            & $add 'entry point: a run with -ReaperExe, doctor.ps1 -Init, report.ps1 and the self-test exit 64 off Windows, nothing is made' $true (
+                @($viaExe, $viaInit, $viaTest, $viaReport | Where-Object { $_.Exit -ne 64 -or $_.Out -clike "REFUSED: $noRun" -eq $false }).Count -eq 0 -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
         }
     } finally { $env:ProgramFiles = $savedFiles }
 
