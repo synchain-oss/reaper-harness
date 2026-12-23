@@ -2614,6 +2614,21 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
         $u.Added -eq 1 -and $u.Replaced -eq 1 -and $u.Removed -eq 1 -and $u.Text -ceq "[vstcache]`r`nShell.dll=3333333333333333`r`nNew.dll=4444444444444444`r`nOld.vst3=0807060504030201,{x},Old`r`nGone.dll=2222`r`n[other]`r`nOld.vst3=keep`r`n")
     & $add 'shield: a second pass over its own output changes nothing' $false ((Update-HarnessScanCacheText -Text $u.Text -Items $items -Keep @('Mine.vst3')).Text -ceq $u.Text)
     & $add 'shield: a cache without a [vstcache] section gets one' $false ((Update-HarnessScanCacheText -Text '' -Items @($items[2])).Text -ceq "[vstcache]`nNew.dll=4444444444444444`n")
+    # The current directory is below the root the ini lists: taking the one for the other would leave plugins without a shield
+    $scanCfg = Join-Path $Tmp 'scan-root'
+    $null = [IO.Directory]::CreateDirectory($scanCfg)
+    $scanRoot = [IO.Path]::GetPathRoot($scanCfg)
+    $scanOther = Join-Path $scanRoot 'reaper-harness-other'
+    $scanSep = [IO.Path]::DirectorySeparatorChar
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`nvstpath64=$scanRoot;$($scanRoot.TrimEnd($scanSep));$scanOther$scanSep$scanSep;$scanOther`n")
+    $cameFrom = [Environment]::CurrentDirectory
+    try {
+        [Environment]::CurrentDirectory = $scanCfg
+        $rootDirs = Invoke-WithModuleStub 'Get-HarnessForeignScanDirs' 'Get-HarnessPinnedCfgDir' { $scanCfg }.GetNewClosure() { Get-HarnessForeignScanDirs }
+    } finally { [Environment]::CurrentDirectory = $cameFrom }
+    & $add 'scan directories: the root of a drive in vstpath64 is that root, with or without its separator, and never the current directory there' $true (
+        @($rootDirs | Where-Object { $_ -ceq $scanRoot }).Count -eq 1 -and @($rootDirs | Where-Object { $_ -ieq $scanCfg }).Count -eq 0)
+    & $add 'scan directories: any other directory is listed once, without the separators at its end' $false (@($rootDirs | Where-Object { $_ -like "$scanOther*" }).Count -eq 1 -and $scanOther -cin $rootDirs)
     # Plugin path order
     $pv = { param($cur) Get-HarnessPluginPathValue -Current $cur -Private 'P:\cfg\plugins' }
     & $add 'plugin path: the private plugins directory is last, after both system VST3 directories (written even when missing)' $false ((& $pv '') -ceq '%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
