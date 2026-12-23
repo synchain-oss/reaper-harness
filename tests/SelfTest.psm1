@@ -822,7 +822,23 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'platform: the refusals wrote nothing' $true (-not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults) -and (Get-TreeFingerprint $home1) -ceq $before)
     & $add 'platform: a path with a backslash is refused off Windows, where the system and PowerShell read it as two places' $true (& $elsewhere { Test-Refused { Resolve-HarnessRealPath "$home1\b.ini" } '*backslash*' })
     $nothingLeft = try { Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = ($IsWindows ? '\\\\' : '/') } $home1 } catch { "threw: $($_.Exception.Message)" }
-    & $add "work path: one of separators only, of which nothing is left, is refused like any other outside ($nothingLeft)" $true ($nothingLeft -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
+    & $add "work path: one of separators only is refused like any other outside ($nothingLeft)" $true ($nothingLeft -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
+    # 'C:' without its separator is the current directory of C, so the root has to keep it: with that directory inside the
+    # work directory, C:\ would pass for a path inside, and -CfgDir D:\ would be another directory than the one named
+    $wasIn = [Environment]::CurrentDirectory
+    $top = [IO.Path]::GetPathRoot($home1)
+    try {
+        [Environment]::CurrentDirectory = $home1
+        $topWhy = Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = $top } $home1
+        $topKept = Remove-HarnessEndSeparator $top
+        if ($IsWindows) { [Environment]::CurrentDirectory = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cwd')).Dir }
+        $topDir = $IsWindows ? (Test-Refused { Assert-HarnessCfgDir $top }) : $true
+    } finally { [Environment]::CurrentDirectory = $wasIn }
+    & $add "work path: the root of the drive is refused when the current directory is inside the work directory ($topWhy)" $true ($topWhy -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
+    & $add '-CfgDir: the root of a drive is refused as itself, also when the current directory there is a configuration directory' $true $topDir
+    & $add 'separators at the end: the root of a drive keeps its own, any other directory loses it, and everything is under the root' $false (
+        $topKept -ceq $top -and (Remove-HarnessEndSeparator ($home1 + [IO.Path]::DirectorySeparatorChar)) -ceq $home1 -and
+        (Test-HarnessUnder $home1 $top -Required) -and -not (Test-HarnessUnder $top $home1 -Required))
     $lent = New-HarnessTempDir -Prefix 'reaper-harness-paths-'
     $lentCase = $lent.Substring(0, $lent.Length - 32) + $lent.Substring($lent.Length - 32).ToUpperInvariant() # the prefix is checked on its own
     if ($IsWindows) {
@@ -887,6 +903,8 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
             $fixtures = Join-Path $RepoRoot 'tests/fixtures'
             $viaPreflight = & $within 'doctor.ps1' @{ CfgDir = (New-HarnessCfgDir (Join-Path $Tmp 'paths-cfg')).Dir; Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins') }
             & $add "entry point: the preflight of doctor.ps1 without ProgramFiles exits 64 with the same reason (exit $($viaPreflight.Exit))" $true ($viaPreflight.Exit -eq 64 -and $viaPreflight.Out -clike "*`n$wanted")
+            $viaPreEmpty = & $within 'doctor.ps1' @{ CfgDir = (Join-Path $Tmp 'paths-cfg'); Config = (Join-Path $fixtures 'config.json'); PluginDir = (Join-Path $fixtures 'plugins'); ReaperExe = '' }
+            & $add "entry point: so does the preflight of doctor.ps1 with an empty -ReaperExe (exit $($viaPreEmpty.Exit))" $true ($viaPreEmpty.Exit -eq 64 -and $viaPreEmpty.Out -clike "*`nUSAGE: -ReaperExe needs the path*")
         } else {
             $viaExe = & $entry 'run.ps1' @('-Config', 'none.json', '-CfgDir', $newCfg, '-PluginDir', $Tmp, '-ResultDir', $newResults, '-ReaperExe', '/bin/true')
             $viaInit = & $entry 'doctor.ps1' @('-CfgDir', $newCfg, '-Init')

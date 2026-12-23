@@ -222,8 +222,8 @@ function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [st
 # the end), or ''. Pure. The values of the environment and the shot files of a launch are held to it.
 function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
     if (-not [IO.Path]::IsPathFullyQualified($Value)) { return 'not a full path' }
-    $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Value)) # nothing is left of '/', the root of other platforms
-    if (-not $full -or -not (Test-HarnessUnder $full $Inside -Required) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
+    $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Value))
+    if (-not (Test-HarnessUnder $full $Inside -Required) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
     ''
 }
 

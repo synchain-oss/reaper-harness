@@ -27,7 +27,11 @@ INCOMPLETE (exit code 2), see Fixed.
 
 ### Fixed
 
-- An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` took it for an unexpected error (exit 2).
+- An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
+  error (exit 2).
+- The root of a drive (`D:\`) is no longer taken for the current directory of that drive. When the tool was started from
+  inside the work directory, a launch could be handed the root as a path inside it; as `-CfgDir`, the current directory
+  was checked and used instead.
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead

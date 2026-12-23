@@ -134,13 +134,17 @@ function Resolve-HarnessRealPath([string]$Path, [int]$Depth = 0) {
     $cur
 }
 
-# A path without the separators at its end: both slash kinds on Windows, elsewhere '/' alone, since a backslash is a
-# character of a name there. Every module takes the separators from here or from .NET and none writes one of its own.
-function Remove-HarnessEndSeparator([string]$Path) { $Path.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) }
+# A full path without the separator at its end: both slash kinds on Windows, elsewhere '/' alone, since a backslash is a
+# character of a name there. A root keeps it: 'C:' is not the root of C but the current directory there. Every module
+# takes the separators from here or from .NET and none writes one of its own.
+function Remove-HarnessEndSeparator([string]$Path) { [IO.Path]::TrimEndingDirectorySeparator($Path) }
 
 # The full path of a directory with one separator at its end: what every path below it starts with, and a name that only
 # begins like it does not.
-function Get-HarnessDirPrefix([string]$Folder) { (Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Folder))) + [IO.Path]::DirectorySeparatorChar }
+function Get-HarnessDirPrefix([string]$Folder) {
+    $whole = [IO.Path]::GetFullPath($Folder)
+    [IO.Path]::EndsInDirectorySeparator($whole) ? $whole : $whole + [IO.Path]::DirectorySeparatorChar
+}
 
 # $Path equals $Root or is below it. Without -Required the caller asks about a directory that must not be touched (the
 # default resource directory, the baseline for -Out): a match too many only refuses too much, so case never counts, on
