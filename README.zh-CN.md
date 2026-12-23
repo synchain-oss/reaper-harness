@@ -6,6 +6,9 @@
 > **状态：** v0.2.1，第三个预览版（[CHANGELOG.md](CHANGELOG.md)）。只支持 Windows x64 和 VST3 效果器；真机只在 REAPER 7.82
 > 上测过。配置文件和结果文件都带 `schema: 1`：两种格式的改动要么向后兼容，要么升这个数字，并在 CHANGELOG 里写明怎么迁移。
 > 0.x 版本之间命令行参数仍可能变。
+>
+> **macOS：** 开发中，现在拒绝运行。**LUNA preview：** 已计划，还不能用
+> （[要先满足什么](docs/SAFETY.md#macos-and-luna)）。
 
 [English](README.md)
 

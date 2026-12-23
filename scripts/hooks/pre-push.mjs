@@ -12,6 +12,8 @@
 //      new paths).
 //   4. gitleaks over the same commits, its version equal to .gitleaks-version (HARNESS_GITLEAKS or
 //      git config harness.gitleaks).
+//   5. No file of the LUNA Builder SDK in the same commits (check-sdk.mjs), compared with the developer's own copy when
+//      HARNESS_LUNA_SDK or git config harness.lunaSdk names one.
 //   node scripts/hooks/pre-push.mjs <remote name> <URL>   (ref update lines on stdin)
 //   node scripts/hooks/pre-push.mjs --self-test
 
@@ -20,9 +22,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { MAINTAINER, checkBranch, checkMessage } from "../check-commits.mjs";
 import { formatFinding, scanCommits } from "../check-privacy.mjs";
+import { localSdk, scanSdkCommits } from "../check-sdk.mjs";
 import { scanRange } from "../check-secrets.mjs";
 import { FAKE_NEEDLE, loadPersonalNeedles, mask, redact, scan } from "../lib/privacy-needles.mjs";
 import * as kit from "../lib/check-kit.mjs";
+import { cleanupTempDir, makeTempDir } from "../lib/safe-rm.mjs";
 import { HOOKS } from "./commit-msg.mjs";
 
 const { ROOT, caseResult, git, j, localSetting, tempRepo } = kit;
@@ -116,6 +120,7 @@ export function prePush({ updates, remote, url, cwd, env, needles, login = () =>
         }
         errors.push(...scanCommits(revArgs, cwd, needles, { messages: false }).map(formatFinding));
         errors.push(...gitleaksCheck(revArgs, cwd, env));
+        errors.push(...scanSdkCommits(revArgs, cwd, localSdk(cwd, env)));
     }
     if (updates.length) errors.push(...checkRemote(url, login));
     return errors;
@@ -172,6 +177,7 @@ export function selfTest() {
     const remote = tempRepo({ bare: true });
     const repo = tempRepo();
     const nf = `${repo.dir}-needles.txt`;
+    const sdkCopy = makeTempDir("harness-selftest-sdk-");
     fs.writeFileSync(nf, `${FAKE_NEEDLE}\n`);
     const env = { ...repo.env, HARNESS_NODE: process.execPath, HARNESS_PRIVACY_LOCAL: nf, HARNESS_GITLEAKS: gitleaks };
     const push = (label, bad, refspec, extra = [], more = {}) => {
@@ -213,6 +219,12 @@ export function selfTest() {
         bad("a committer who is not the maintainer", "docs/f.md", "x\n", `docs(test): someone else${signed}`, other, [`--author=${MAINTAINER}`]);
         const leak = j("gh", "p_", "Zr8XcV2nQ7tLm4Kp9Ws6Yb3Hd5Fg1Jq0Ae2T");
         bad("gitleaks catches a credential", "src/g.txt", `auth = "${leak}"\n`, `docs(test): credential${signed}`);
+        bad("a folder named like the LUNA Builder SDK", "vendor/luna-builder-sdk/a.txt", "x\n", `docs(test): folder${signed}`);
+        const page = Array.from({ length: 9 }, (_, i) => `a long sentence number ${i} that only the copy of the SDK has`).join("\n");
+        fs.writeFileSync(path.join(sdkCopy, "a.txt"), page);
+        commit("docs/copied.md", page, `docs(test): copied${signed}`);
+        push("text of the local copy of the SDK", true, "HEAD:refs/heads/feat/ok", [], { HARNESS_LUNA_SDK: sdkCopy });
+        repo.git(["reset", "-q", "--hard", "HEAD~1"]);
         commit("docs/gone.md", "clean\n", `docs(test): to delete${signed}`);
         push("a commit to delete", false, "HEAD:refs/heads/feat/ok");
         repo.git(["rm", "-q", "docs/gone.md"]);
@@ -248,6 +260,7 @@ export function selfTest() {
     } finally {
         repo.cleanup();
         remote.cleanup();
+        cleanupTempDir(sdkCopy);
         fs.rmSync(nf, { force: true });
     }
     return caseResult(cases);

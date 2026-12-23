@@ -12,8 +12,8 @@
 #   pwsh scripts/maintainer/lib/mutation-check.ps1 [-Only <text in the label or file>] [-Id 5,9] [-FromId 120]   (ids as listed by -List) [-Parallel 3] [-TimeoutSeconds 900] [-ResultFile <path>] [-List] [-Check]
 # A run= name is a script (push, pr-open, pr-comment, pr-merge, new-worktree, new-line), maint (maint.mjs --self-test), shared (the
 # shared-module and source-hygiene rules of self-test.ps1), pre-push (scripts/hooks/pre-push.mjs --self-test), check-secrets
-# (scripts/check-secrets.mjs --self-test), check-commits (scripts/check-commits.mjs --self-test) or privacy
-# (scripts/check-privacy.mjs --self-test). A file outside this directory is named relative to it (../hooks/pre-push.mjs,
+# (scripts/check-secrets.mjs --self-test), check-commits (scripts/check-commits.mjs --self-test), check-sdk
+# (scripts/check-sdk.mjs --self-test) or privacy (scripts/check-privacy.mjs --self-test). A file outside this directory is named relative to it (../hooks/pre-push.mjs,
 # ../../.github/workflows/ci.yml) and needs a run=.
 # A mutation is killed only when a named case of one of its self-tests turns red ("self-test failed: <case>"). A self-test that
 # exits red without naming a case is a CRASH: the script fell over, which says nothing about the criterion, so it is not a kill.
@@ -103,12 +103,12 @@ $worker = {
         New-Item -ItemType Directory -Force -Path $copy | Out-Null
         Copy-Item -Path (Join-Path $SourceDir '*') -Destination $copy -Recurse -Force
         # the files of the repository that the wrappers and the real tools read: the check scripts and their libraries (scripts/ without
-        # this directory), the tool pins, the PR template and the workflow whose scans the self-tests read
+        # this directory), the tool pins, the PR template, the licence and the workflow whose scans the self-tests read
         $repoRoot = Split-Path -Parent (Split-Path -Parent $SourceDir)
         foreach ($entry in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'scripts') -Force | Where-Object { $_.Name -ne 'maintainer' })) {
             Copy-Item -LiteralPath $entry.FullName -Destination (Join-Path $dir 'scripts') -Recurse -Force
         }
-        foreach ($relative in @('.node-version', '.gitleaks-version', '.github/pull_request_template.md', '.github/workflows/ci.yml')) {
+        foreach ($relative in @('.node-version', '.gitleaks-version', 'LICENSE', '.github/pull_request_template.md', '.github/workflows/ci.yml')) {
             $to = Join-Path $dir $relative
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
             Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination $to -Force
@@ -153,6 +153,7 @@ $worker = {
                 'pre-push' { & $runChild $NodePath @((Join-Path $dir 'scripts/hooks/pre-push.mjs'), '--self-test') }
                 'check-secrets' { & $runChild $NodePath @((Join-Path $dir 'scripts/check-secrets.mjs'), '--self-test') }
                 'check-commits' { & $runChild $NodePath @((Join-Path $dir 'scripts/check-commits.mjs'), '--self-test') }
+                'check-sdk' { & $runChild $NodePath @((Join-Path $dir 'scripts/check-sdk.mjs'), '--self-test') }
                 'privacy' { & $runChild $NodePath @((Join-Path $dir 'scripts/check-privacy.mjs'), '--self-test') }
                 'shared' { & $runChild $powershell @('-NoProfile', '-File', (Join-Path $copy 'self-test.ps1'), '-Only', 'none') }
                 default { & $runChild $powershell @('-NoProfile', '-File', (Join-Path $copy "$name.ps1"), '-SelfTest') }
@@ -203,7 +204,7 @@ $workRoot = Join-Path ([IO.Path]::GetTempPath()) "harness-mutation-$([guid]::New
 New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
 try {
     # the unmutated copy first: a red baseline would make every "killed" meaningless
-    $baselineEntry = [pscustomobject]@{ Id = 0; File = 'self-test.ps1'; Label = 'baseline (no change)'; Run = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree', 'new-line', 'maint', 'shared', 'pre-push', 'check-secrets', 'check-commits', 'privacy'); Find = @(); Replace = @() }
+    $baselineEntry = [pscustomobject]@{ Id = 0; File = 'self-test.ps1'; Label = 'baseline (no change)'; Run = @('push', 'pr-open', 'pr-comment', 'pr-merge', 'new-worktree', 'new-line', 'maint', 'shared', 'pre-push', 'check-secrets', 'check-commits', 'check-sdk', 'privacy'); Find = @(); Replace = @() }
     $baseline = if ($Check) { [pscustomobject]@{ Status = 'SURVIVED'; Detail = '' } } else { & $worker $baselineEntry $maintainerDir $nodeCommand $workRoot $false $TimeoutSeconds }
     & $record $baseline
     # a script block cannot cross into the parallel runspaces as a variable; its text can
