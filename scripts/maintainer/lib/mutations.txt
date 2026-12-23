@@ -1916,6 +1916,88 @@
 < return r.ok ? [] : r.message.trim().split("\n").map((l) => `  ${l}`);
 > return !r.finding ? [] : r.message.trim().split("\n").map((l) => `  ${l}`);
 
+@@ ../hooks/pre-push.mjs | hook: files of the LUNA Builder SDK never stop a push
+% run=pre-push
+< errors.push(...scanSdkCommits(revArgs, cwd, sdk));
+
+@@ ../hooks/pre-push.mjs | hook: the local copy of the SDK is not compared with
+% run=pre-push
+< scanSdkCommits(revArgs, cwd, sdk)
+> scanSdkCommits(revArgs, cwd)
+
+@@ ../hooks/pre-push.mjs | hook: a push does not say that only signs were looked for
+% run=pre-push
+< if (!sdk) note(
+> if (false) note(
+
+@@ ../check-sdk.mjs | SDK: names not looked at
+% run=check-sdk
+< if (PRODUCT.test(named) || VENDOR.test(named) ||
+> if (
+
+@@ ../check-sdk.mjs | SDK: only names of folders looked at
+% run=check-sdk
+< const named = /\.md$/i.test(rel) ? path.posix.dirname(rel) : rel;
+> const named = path.posix.dirname(rel);
+
+@@ ../check-sdk.mjs | SDK: package manifests not looked at
+% run=check-sdk
+< if ([...text.matchAll(FIELD)].some(names)) found.push("sdk-package");
+
+@@ ../check-sdk.mjs | SDK: copyright notices not looked at
+% run=check-sdk
+< if (views.some(hasNotice)) found.push("sdk-notice");
+
+@@ ../check-sdk.mjs | SDK: files a commit changes not looked at
+% run=check-sdk
+< --diff-filter=AMT
+> --diff-filter=AT
+
+@@ ../check-sdk.mjs | SDK: files that take the place of a link not looked at
+% run=check-sdk
+< --diff-filter=AMT
+> --diff-filter=AM
+
+@@ ../check-sdk.mjs | SDK: content git cannot read counts as none
+% run=check-sdk
+< git(["cat-file", "blob", blob], { cwd, raw: true })
+> git(["cat-file", "blob", blob], { cwd, raw: true, allowFail: true })
+
+@@ ../check-sdk.mjs | SDK: a local copy that cannot be read counts as none
+% run=check-sdk
+< if (!readable || !(sdk.long.size >= SHARED || sdk.passages.size)) throw new Error(
+> if (!readable || !(sdk.long.size >= SHARED || sdk.passages.size)) console.log(
+
+@@ ../check-sdk.mjs | SDK: a local copy without text to compare with is taken
+% run=check-sdk
+< if (!readable || !(sdk.long.size >= SHARED || sdk.passages.size)) throw new Error(
+> if (!readable) throw new Error(
+
+@@ ../check-sdk.mjs | SDK: a local copy with fewer long lines than a finding needs is taken
+% run=check-sdk
+< !(sdk.long.size >= SHARED || sdk.passages.size)
+> !(sdk.long.size || sdk.passages.size)
+
+@@ ../check-sdk.mjs | SDK: same files of the local copy not looked at
+% run=check-sdk
+< if (same || passage ||
+> if (passage ||
+
+@@ ../check-sdk.mjs | SDK: long lines of the local copy not looked at
+% run=check-sdk
+< if (same || passage || [...long].filter((l) => sdk.long.has(l)).length >= SHARED)
+> if (same || passage)
+
+@@ ../check-sdk.mjs | SDK: any line of the local copy counts as a long one
+% run=check-sdk
+< lines.filter((l) => l.length >= 40 && l.replace(/[^\p{L}]/gu, "").length >= 20)
+> lines
+
+@@ ../check-sdk.mjs | SDK: passages of the local copy not looked at
+% run=check-sdk
+< if (same || passage ||
+> if (same ||
+
 @@ push.ps1 | secret scan result ignored
 < if ($scan.Code -ne 0) { throw "Secret scan
 > if ($false) { throw "Secret scan

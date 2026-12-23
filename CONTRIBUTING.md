@@ -5,6 +5,10 @@ next to their everyday REAPER setup and installed plugins, so its safety rules m
 and pull requests in English or Chinese are welcome; the maintainer answers in the language you use. The rules below
 are authoritative in English.
 
+Scope: macOS (VST3 first, Audio Units later) is in development, and runs are refused there today. A LUNA preview is
+planned and not available yet. The rules for both are in [docs/SAFETY.md](docs/SAFETY.md#macos-and-luna); please open an
+issue before you work on either.
+
 ## 1. Code of conduct
 
 The project follows the code of conduct of the synchain-oss organisation
@@ -44,6 +48,7 @@ All repository checks run on Node 22 (the exact version is in `.node-version`) w
 node --test "scripts/**/*.test.mjs"        # every self-test, plus the mutation check of the privacy rules
 node scripts/check-spdx.mjs                # SPDX header on every source file
 node scripts/check-workflows.mjs           # workflow hardening; runs actionlint when HARNESS_ACTIONLINT points at it
+node scripts/check-sdk.mjs                 # no files of the LUNA Builder SDK
 node scripts/check-privacy.mjs --needles-file <your needle file>     # or --needles ci-optional
 node scripts/check-commits.mjs commits --range origin/dev..HEAD --tier fork --needles ci-optional
 ```
@@ -57,6 +62,10 @@ node scripts/check-commits.mjs commits --range origin/dev..HEAD --tier fork --ne
   names, internal planning numbers and AI attribution. A needle file of your own (one string per line, never
   committed) adds the personal strings that must not appear. Without one, pass `--needles ci-optional`: the scan runs
   the generic rules only and says so; the maintainer's CI adds the rest.
+- The SDK check (`check-sdk.mjs`) looks for paths named like the LUNA Builder SDK, for package manifests and for copyright
+  notices. If you have the SDK on your machine, keep it outside the repository and name its folder in `HARNESS_LUNA_SDK`
+  or `git config harness.lunaSdk`: only then are files without such a sign compared with it too. A false positive has no
+  exemption: rename the file for `sdk-name`, reword the text for the other rules.
 
 ## 5. Changes that will be rejected
 
@@ -68,6 +77,10 @@ node scripts/check-commits.mjs commits --range origin/dev..HEAD --tier fork --ne
 - **Weakening the verdicts.** INCOMPLETE is never PASS; built-in and configured negative cases must turn red for the
   expected reason.
 - **Personal data in results or logs.** No local paths, user names, host names or lists of installed plugins.
+- **Opening runs on another platform without its guards.** Every guard written for Windows needs an equivalent there that
+  has self-test cases and was proven on a real machine first.
+- **Anything of the LUNA Builder SDK.** It is proprietary: no file of it, no copied code or documentation, no names of its
+  files. Get your own copy from its vendor.
 - **Unhardened workflows.** No `pull_request_target` or `workflow_run`; remote actions pinned to a 40-character SHA;
   untrusted text only through `env:`.
 
@@ -161,7 +174,7 @@ These parts of the process are planned but do not exist yet:
   the maintainer);
 - a release workflow, a build workflow and a formatting check (there is nothing to build: the harness is PowerShell,
   Lua and C# compiled at run time);
-- the Windows self-test job of the harness itself in `ci.yml` (it joins the needs of `harness-gate`).
+- runs on macOS, and the LUNA preview.
 
 ## 8. Maintenance
 

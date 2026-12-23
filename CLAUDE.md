@@ -5,6 +5,7 @@
 ## §0 基本约定
 
 - 项目：在 Windows 上用 REAPER 无人值守测试 VST3 插件的通用工具（MIT）。插件项目只提供一份 JSON 配置；工具在私有的 REAPER 配置目录里生成工程，经 Lua 脚本驱动 REAPER（Dummy 音频设备）渲染，用 PowerShell 里的 C# 对拍器逐样本比较，给出结局。它跑在使用者自己的桌面会话里，旁边就是使用者日常用的 REAPER 与已装插件：安全不变量（§4）比任何功能都重要。
+- 范围（维护者 2026-12-22 定）：现在只在 Windows 上运行 REAPER。以后也支持 macOS，并加一个 LUNA preview（顺序：macOS 先 VST3 后 AU）；两者今天都不能用：Windows 以外一律拒绝启动 REAPER（退出码 64），LUNA 还没有任何命令。对外只写「macOS 开发中，现在拒绝运行」「LUNA preview 已计划，还不能用」，不许诺、不写日期。各自的规则见 §4。
 - 我方提交身份只有 `DLsnows <noreply@synchain.ca>`；对外联络只有 `contact@synchain.ca`。
 - 对外回复用对方的语言；内部沟通用中文。
 - 语言政策：`README.md` 英文，`README.zh-CN.md` 是它的全量中文镜像（两份同改）；`docs/` 英文；代码注释与程序输出（结局说明、错误、用法）英文；本文件、PR 标题与正文、评论中文。
@@ -67,11 +68,12 @@
   node --test "scripts/**/*.test.mjs"
   node scripts/check-spdx.mjs
   node scripts/check-workflows.mjs
+  node scripts/check-sdk.mjs
   node scripts/check-privacy.mjs
   <gitleaks> dir . --no-banner --redact
   ```
 
-- hooks 在 `scripts/hooks/`：`commit-msg`（身份、恰好一个签名、零 AI 署名、隐私）与 `pre-push`（只推 `feat/*`、只快进、提交身份与隐私、gitleaks、gh 登录核对）。我方提交的标题行与签名行不得含不可见字符（`branch-gate` 同样判红，外部贡献和合并提交不受此条约束）。启用方式只用本仓的 git config，不改全局：
+- hooks 在 `scripts/hooks/`：`commit-msg`（身份、恰好一个签名、零 AI 署名、隐私）与 `pre-push`（只推 `feat/*`、只快进、提交身份与隐私、gitleaks、不含 LUNA Builder SDK 的文件、gh 登录核对）。我方提交的标题行与签名行不得含不可见字符（`branch-gate` 同样判红，外部贡献和合并提交不受此条约束）。启用方式只用本仓的 git config，不改全局：
 
   ```sh
   git config core.hooksPath scripts/hooks
@@ -79,10 +81,12 @@
   git config harness.privacyLocal <个人针表文件，一行一条，不进仓库>
   git config harness.gitleaks <钉版 gitleaks，版本等于 .gitleaks-version>
   git config harness.actionlint <钉版 actionlint，版本等于 .actionlint-version>
+  git config harness.lunaSdk <本机的 LUNA Builder SDK 目录；只有机器上有它的人要设，在仓库之外>
   ```
 
-  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；不经该脚本直接推送长期分支（手设开关新建主支线也算）、推 tag 都不在例外内。
+  同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT`、`HARNESS_LUNA_SDK` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；不经该脚本直接推送长期分支（手设开关新建主支线也算）、推 tag 都不在例外内。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
+- `scripts/check-sdk.mjs` 防止 LUNA Builder SDK 入库（工作区、`pre-push`、CI 的提交范围）：到处都查名字、包清单与版权声明这几种迹象；设了 `harness.lunaSdk` 时另与本机那份比对（同一文件、连续几行、相同的长行），没有迹象的文件只有这一步能发现，所以机器上有 SDK 的人必须设。没有豁免表：名字误报（`sdk-name`）就改名，其余几条看的是内容，要改写那段文字；已经推送的，按坏 commit 换新分支重做。
 - CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的 Windows 自测 job 接进 `harness-gate` 的 needs。
 
 ## §4 工具的安全不变量
@@ -96,6 +100,24 @@
 5. **结果文件与日志不泄露个人信息**：路径一律脱敏成相对私有目录、工作目录或结果目录的形式；插件只记包名与文件 sha256 前缀；REAPER 的插件扫描缓存永不进结果、日志与仓库。
 6. **PowerShell**：每个脚本与模块都有 `Set-StrictMode -Version Latest` 与 `$ErrorActionPreference = 'Stop'`；变量名不得只靠大小写区分；原生命令之后检查 `$LASTEXITCODE`；不用 `Invoke-Expression`，不把配置或文件内容拼进命令行；外部输入先校验再用。
 7. **配置与结果格式**：都带 `schema` 版本；改格式要么向后兼容、要么升版本并写迁移；配置的未知键、类型不对、引用不存在一律在启动 REAPER 之前以 64 拒绝。
+
+### 哪些不变量与平台有关
+
+- 七条的**要求**在每个平台上都成立，换平台不是放宽的理由。
+- 第 5、6、7 条和第 4 条的结局词汇，做法也不分平台。
+- 第 1、2、3 条的**做法**是为 Windows 写的，每一道护栏都算，包括：默认资源目录的位置、盘符与磁盘类型、文件身份与链接数、发现使用者已在运行的 REAPER、按 PID 找窗口与对话框、互斥体、看门狗。第 4 条里「加载的是私有副本」的证明也是（读 REAPER 进程的模块清单）。
+- 所以 Windows 以外一律拒绝启动 REAPER，没有开关。放开 macOS 之前，上一条说的每一道护栏（没点名的也算）都要先有等价的做法：有坏样例与正例的自测，并在真 Mac 上验证过、记进 `docs/validation/`。缺一项就继续拒绝。放开的 PR 同改 `docs/SAFETY.md`。
+
+### LUNA preview（已计划，还没有代码）
+
+LUNA 是使用者自己打开的程序，不是工具启动的，第 2 条本来不许碰它。只开下面这个窄口子，写它的第一个 PR 就要全部守住并配自测；第 4 到 7 条对它同样成立：
+
+- 只经它自己的单独命令去连，只走 SDK 连接，由钉死版本的 luna-tools 操作。`run.ps1`、`doctor.ps1`、`report.ps1` 和扩展都不连 LUNA。
+- 只创建和删除自己的临时工程。已有别的工程开着就拒绝，不替人存盘或关闭。
+- 绝不点击、关闭或结束 LUNA，不改它的任何设置。
+- 默认不运行。结果是单独的文件，绝不进 REAPER 的结局。
+- 实时导出会出声，必须由使用者用显式的开关打开；没有开关就不做。
+- LUNA Builder SDK 是专有的，绝不进仓库：它的文件、抄来的代码与文档都不行，也不写出它的文件名（检查见 §3）。
 
 ## §5 标签
 
