@@ -224,6 +224,9 @@ $fakeModules = { param($proc) $sampled.N++; @($elsewhere, (Join-Path $pinned.Dir
 $run = Invoke-HarnessHost -ReaperExe 'stand-in' -Lock $standInLock -TimeoutSec 30 -KillAfterSec 1.5 -WatchModules 'X.vst3' -ModuleSampler $fakeModules -Launcher (New-StandIn 'Start-Sleep -Seconds 60' @{})
 Write-Case 'modules: the watched binary is collected by file name with its full path; every loaded .vst3 / .clap is listed, other DLLs are not' $false (
     $sampled.N -gt 0 -and $run.ModuleScans -eq $sampled.N -and @($run.Modules['X.vst3']).Count -eq 1 -and @($run.PluginModules).Count -eq 2 -and -not (@($run.PluginModules) -match 'kernel32'))
+$emptied = @{ N = 0 }
+$run = Invoke-HarnessHost -ReaperExe 'stand-in' -Lock $standInLock -TimeoutSec 30 -KillAfterSec 1.5 -WatchModules 'X.vst3' -ModuleSampler { param($proc) $emptied.N++; if ($emptied.N % 2) { , @() } }.GetNewClosure() -Launcher (New-StandIn 'Start-Sleep -Seconds 60' @{})
+Write-Case "modules: a poll that got no list or an empty one has read nothing: it does not count as a scan ($($emptied.N) polls, $($run.ModuleScans) scans)" $true ($emptied.N -ge 2 -and $run.ModuleScans -eq 0)
 # ---- what may start at all: the lock, checked here and not left to callers; there is no way around it with a Launcher
 $refusedLock = {
     param($Candidate)
@@ -1034,6 +1037,9 @@ $notPass = @($rowsOut | Where-Object { $_.status -ne 'PASS' } | ForEach-Object {
 Write-Case "end to end: every row of the fixture configuration passes against the stand-in ($($notPass -join ' | '))" $false ($r.verdict -eq 'PASS' -and $notPass.Count -eq 0 -and $rowsOut.Count -eq 37)
 Write-Case 'end to end: learn ran once, first, and proved the private copy; the module check over all launches passed' $false (
     $rowsOut[0].id -eq 'learn' -and $rowsOut[0].status -eq 'PASS' -and $rowsOut[0].facts.modules -eq 'Proven' -and $r.runs[0].moduleCheck.status -eq 'PASS' -and @($seenArgs | Where-Object { $_ -notmatch 'renderproject' }).Count -ge 5)
+$mods = $r.runs[0].moduleCheck
+Write-Case "end to end: the module check says how many launches there were and that the list of each was read, none missing ($($mods.launches) launches, $($mods.scanned) scanned)" $false (
+    $mods.launches -eq $r.launches -and $mods.scanned -eq $mods.launches -and @($mods.unscanned).Count -eq 0 -and @($mods.unseen).Count -eq 0)
 Write-Case 'end to end: every launch is counted and the default resource directory is unchanged' $false ($r.launches -eq $seenArgs.Count -and $r.runs[0].launches -eq $seenArgs.Count -and $r.runs[0].defaultCfgDir.unchanged -and $r.runs[0].reaperProcessesLeft -eq 0 -and $r.runs[0].stillRunning -eq $false)
 # Every path went through the host as one argument, in a work directory with a space and an apostrophe in its name
 $rendered = @($seenArgs | Where-Object { $_ -match '-renderproject' }).Count
@@ -3322,6 +3328,18 @@ Write-Case "end to end: a binary from outside the private copy in the first of t
     (& $rowOf $r 'vary-g025').detail -ceq 'not run: learning saw a tested binary loaded from outside the private copy (see the learn.1 row)' -and $seenArgs.Count -eq $launchesBefore + 1)
 $r = Invoke-HarnessSuite @e2e -Only '^chain-offline-48000$' -NoNegative -SelfTestHooks @{ Launcher = $hooks.Launcher; ModuleSampler = { param($proc) @() } }
 Write-Case 'end to end: a tested binary never seen loaded makes learn INCOMPLETE (the private copy is not proven)' $true ($r.verdict -eq 'INCOMPLETE' -and $r.runs[0].scenarios[0].detail -like '*not proven*')
+$mods = $r.runs[0].moduleCheck
+Write-Case "end to end: a module list never read makes the module check INCOMPLETE too, naming the launch ($($mods.detail))" $true ($mods.status -ceq 'INCOMPLETE' -and $mods.launches -eq 1 -and $mods.scanned -eq 0 -and ($mods.unscanned -join '|') -ceq 'learn')
+# The list is read in the learn launch and never again: every row is green, and nobody saw what the later launches loaded
+$launchesBefore = $seenArgs.Count
+$listNow = $hooks.ModuleSampler
+$learnOnly = { param($proc) if ($seenArgs.Count -eq $launchesBefore + 1) { & $listNow $proc } }.GetNewClosure()
+$r = Invoke-HarnessSuite @e2e -Only '^(chain-offline-48000|bus-device|bus-reopen|instances|monitor-stopped-off-64|neg-killed)$' -SelfTestHooks @{ Launcher = $hooks.Launcher; ModuleSampler = $learnOnly }
+$mods = $r.runs[0].moduleCheck
+Write-Case "end to end: rows all PASS, but the module list of the launches after learn was never read: the round is INCOMPLETE and names each launch with a tested plugin, not the dry reference nor the hang step ($(& $rowIds $r); $($mods.detail))" $true (
+    @($r.runs[0].scenarios | Where-Object { $_.status -cne 'PASS' }).Count -eq 0 -and @($r.runs[0].scenarios).Count -eq 7 -and $r.verdict -ceq 'INCOMPLETE' -and $mods.status -ceq 'INCOMPLETE' -and
+    $mods.launches -eq $r.launches -and $mods.scanned -eq 1 -and
+    ($mods.unscanned -join '|') -ceq 'chain-offline-48000 render|bus-device device|bus-reopen savereopen|bus-reopen render|bus-reopen render|instances instances|monitor-stopped-off-64 transport')
 # A state block of another plugin: a usage error before REAPER is ever started
 $badCfg = Join-Path $Work 'cfg-state'
 Copy-Item -LiteralPath (Join-Path $RepoRoot 'tests/fixtures') -Destination $badCfg -Recurse

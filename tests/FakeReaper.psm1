@@ -48,7 +48,8 @@
 #       every launch shows every configured binary)
 #       PdcUnread: no latency is read (pdc= stays empty), in the learn step and in device, savereopen and transport
 #       LearnNoResult (n): the n-th learn launch since Set-FakeReaper writes no result
-#       LearnNoModules (n): the module list of the n-th learn launch since Set-FakeReaper shows no binary at all
+#       LearnNoModules (n): the module list of the n-th learn launch since Set-FakeReaper shows no plugin binary at all
+#       (every module list has the executable, like the one of a real process)
 #       Params (REAPER name -> a list of @{ Name; Value }): the parameters of that plugin in order, with their defaults;
 #       names may repeat (it sets and reads the first of a name, as the driver does) and it saves them as index=value
 #       pairs. Without it a plugin takes any name it is given and saves name=value pairs. HostParams: those plugins end
@@ -125,7 +126,8 @@ function Get-FakeReaperLauncher { { param($psi) Invoke-FakeLaunch $psi } }
 function Get-FakeModuleSampler {
     {
         param($proc)
-        if ($null -ne $script:JobBinaries -and $script:Spec['LearnNoModules'] -eq $script:LearnLaunches) { return , @() }
+        [IO.Path]::Combine($script:Spec.CfgDir, 'reaper.exe')
+        if ($null -ne $script:JobBinaries -and $script:Spec['LearnNoModules'] -eq $script:LearnLaunches) { return }
         ($script:Spec['OwnModules'] -and $null -ne $script:JobBinaries) ? @($script:JobBinaries) : @(Get-FakeBinaries)
     }
 }

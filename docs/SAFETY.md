@@ -383,7 +383,8 @@ proves which file was loaded, in two independent ways:
   file identity). Each learn launch is judged on its own: another file with the name of any tested binary
   (`Foreign`) makes its learn row and the round INCOMPLETE and stops learning; a binary of a plugin of that launch
   never seen (`Unseen`) makes its learn row INCOMPLETE ("the private copy is not proven"). The first learn launch
-  holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too.
+  holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too, and its
+  list must have been read ([below](#a-launch-nobody-looked-into)).
 - **`fx_ident`.** After adding each plugin the Lua driver reads `fx_ident`, which for VST3 is the full path of the
   binary followed by the class ID. It must be the private binary, and the class ID must equal the one of the class in
   use: from `moduleinfo.json`, or the configured `class` of a plugin without it ([CONFIG.md](CONFIG.md#class)).
@@ -410,6 +411,36 @@ a name Windows reads as an entry of the private plugins directory itself, never 
 Each install first removes the resources an earlier install copied (their names are kept in the private
 configuration directory, `Data\reaper-harness\resources.txt`), so a plugin is never tested with a resource beside it
 that its configuration does not list; nothing else of the private plugins directory is removed.
+
+### A launch nobody looked into
+
+"No tested binary was loaded from anywhere but the private copy" needs somebody to have looked. So the round's module
+check is INCOMPLETE, and names the launches, when a launch that had a tested binary to load ended without its module
+list having been read once:
+
+- A read counts when it returned a list. A read that was refused, one that came back empty (the list of a running
+  process always has its executable) and a poll after the process had exited do not count.
+- What a launch has to load is known before it starts: the class IDs in the project of a render, the plugins of the
+  layout or the scenario for a driver step. A step of an extension that does not say so, or that names an id which is
+  no plugin of the configuration ([EXTENDING.md](EXTENDING.md#run)), counts as one that loads every tested binary.
+- A launch with no tested binary to load (a dry reference, a project with JSFX only, the hang step of the built-in
+  negative cases) needs no list. A launch that was blocked, found the locks busy or met a skip marker started nothing
+  and is not counted; its row is INCOMPLETE already.
+- How the launch ended makes no difference: also one that a dialog or the watchdog ended had to be looked into.
+
+The list is read on every poll, the first about 250 ms after the start; the shortest render rows on record took 2.5 to
+3.4 s ([validation record](validation/2026-11-19-param-variants.md#7-timing)), so a launch without a single read is one
+where reading does not work, not one that was too quick.
+
+A binary that a launch had to load and that its list, though read, never showed is a different matter. It is written
+down (`unseen`), the detail then opens with how many launches that was, and it does not change the status by itself: a
+short render, or a cycle of an `instances` scenario (a tenth of a second), can load and drop a plugin between two
+polls, so its absence says nothing about which file it was, and the learn launch, which waits for its plugins and is
+INCOMPLETE for one it never saw, has proven which file that name leads to. In two full rounds of
+[examples/scvb](../examples/scvb/reaper-harness.json) on REAPER 7.82, 99 launches each, every launch showed the plugins
+it had to load, so an entry in `unseen` is unusual, and a PASS with one says less than one without. But when such a
+launch ended on its own and its list showed another `.vst3` or `.clap` binary, one that is none of the tested ones,
+that file may have been loaded in place of the private copy, and the module check is INCOMPLETE.
 
 ## Keeping other plugins out
 
@@ -561,6 +592,8 @@ not list is INCOMPLETE, never taken to have no class.
   whose feed played nothing in its window, a state of which the driver got no clean reading, and a row whose block probes or feed are not the tool's own copies (by
   `fx_ident`), whose probe is not first in the chain, or whose feed could not open its file or never ran although a
   state arms the track.
+- A launch that had a tested binary to load and whose module list was never read makes the round `INCOMPLETE` through
+  its module check, also when every row is `PASS` ([A launch nobody looked into](#a-launch-nobody-looked-into)).
 - With no plugin binaries expected, the proof of which binaries were loaded is `Unseen`, not proven. A configuration
   needs at least one plugin (the schema refuses an empty `plugins`), but every one of them can be a JSFX shipped with
   the tool, and then there is no binary to prove: learning does not ask the module list at all, its facts say

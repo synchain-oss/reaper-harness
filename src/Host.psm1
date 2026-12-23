@@ -227,7 +227,8 @@ function Stop-HostRefuse([string]$Why) { throw [System.InvalidOperationException
 # WatchFiles: label -> path; when a file appears the process handle and memory counters are sampled once (the Lua
 # driver uses this to mark the start and end of a loop).
 # WatchModules: binary leaf names; on every poll the full paths of loaded modules with these names are collected
-# (Modules: leaf -> paths seen, ModuleScans: how many polls could read the module list). PluginModules: every
+# (Modules: leaf -> paths seen, ModuleScans: how many polls read the module list: one that got no list, or an empty one,
+# does not count, since the list of a running process always has its executable). PluginModules: every
 # loaded .vst3 / .clap binary seen during those polls, watched or not (shows whether any other plugin was loaded).
 # Launcher is for the self-test only: it receives the prepared ProcessStartInfo and returns the started Process.
 # Sampler and ModuleSampler are for the self-test only too: they replace Get-HarnessProcessSample and
@@ -308,8 +309,8 @@ function Invoke-HarnessHost {
             if ($KillAfterSec -gt 0 -and $now -ge $KillAfterSec) { $status = 'Killed'; break }
             if ($now -ge $TimeoutSec) { $status = 'Timeout'; break }
             if ($WatchModules.Count) {
-                $paths = $ModuleSampler ? (& $ModuleSampler $proc) : (Get-HarnessProcessModulePaths $proc)
-                if ($null -ne $paths) {
+                $paths = @(($ModuleSampler ? (& $ModuleSampler $proc) : (Get-HarnessProcessModulePaths $proc)) | Where-Object { $_ })
+                if ($paths.Count) {
                     $modScans++
                     foreach ($modPath in $paths) {
                         $leaf = [IO.Path]::GetFileName($modPath)
