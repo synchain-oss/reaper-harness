@@ -46,6 +46,10 @@ INCOMPLETE (exit code 2), see Fixed.
   [RESULTS.md](docs/RESULTS.md).
 - Without `ProgramFiles` in the environment, `run.ps1` and `doctor.ps1` say that `-ReaperExe` is missing (exit 64)
   instead of failing before they start; with `-ReaperExe`, or when it is not needed, they run.
+- The SCVB example no longer fails now and then on `routing-repeat`. It asked for vocal stems that are identical in two
+  renders, but how many blocks a track passes through before the output plugin takes over differs from render to render.
+  The residual of these stems is now reported; the master is judged as before
+  ([INTEGRATING.md](docs/INTEGRATING.md)).
 
 ## v0.2.1 (2026-12-03)
 

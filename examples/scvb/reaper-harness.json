@@ -87,7 +87,7 @@
     { "id": "routing-blocks", "kind": "render", "layout": "routing", "matrix": { "sr": [44100, 48000], "block": [64, 1024] }, "maxDiffDb": 12, "rmsChangeDb": { "L": [-0.5, 0.5], "R": [-0.5, 0.5] },
       "stems": [ { "track": "Vox 1", "rmsChangeDb": { "L": [-400, -6], "R": [-400, -6] } }, { "track": "Vox 2", "rmsChangeDb": { "L": [-400, -6], "R": [-400, -6] } }, { "track": "Vox 3", "rmsChangeDb": { "L": [-400, -6], "R": [-400, -6] } } ] },
     { "id": "routing-repeat", "kind": "render", "layout": "routing", "compare": "repeat", "maxDiffDb": 12, "rmsChangeDb": { "L": [-0.5, 0.5], "R": [-0.5, 0.5] },
-      "stems": [ { "track": "Vox 1", "maxDiffDb": -400 }, { "track": "Vox 2", "maxDiffDb": -400 }, { "track": "Vox 3", "maxDiffDb": -400 } ] },
+      "stems": [ { "track": "Vox 1", "maxDiffDb": "report" }, { "track": "Vox 2", "maxDiffDb": "report" }, { "track": "Vox 3", "maxDiffDb": "report" } ] },
     { "id": "routing-bypass", "kind": "render", "layout": "routing", "bypass": true, "stems": ["Vox 1", "Vox 2", "Vox 3"] },
     { "id": "routing-device", "kind": "device", "layout": "routing" },
     { "id": "routing-reopen", "kind": "savereopen", "layout": "routing", "bypass": true, "cycles": 3 }

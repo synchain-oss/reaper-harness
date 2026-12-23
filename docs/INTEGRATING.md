@@ -207,8 +207,11 @@ bit-identical; that is right only for a plugin documented to pass audio through 
     is the whole track, since the track is silent by design.
   - Two renders of this layout are not always bit-identical in their master (see the validation notes), so the
     repeat render `routing-repeat` is judged by the same master levels as the comparison with dry. Its vocal stems
-    give `"maxDiffDb": -400`, the lowest value the tool takes (any difference above 10^-20 fails): a stem takes the
-    scenario's `maxDiffDb` otherwise, and the vocal tracks are expected to come out the same in both renders.
+    give `"maxDiffDb": "report"` ([reported residuals](CONFIG.md#reported-residuals)): measured and written down, not
+    judged. An input passes its track through until the output plugin has taken over, then the stem is silent, and how
+    many blocks that takes differs from render to render: 1 to 6 blocks of 512 frames at 48 kHz in ten rounds that had
+    asked for identical stems. The two renders differed only there. The line of the row says at which second the
+    difference is largest: later than the first tenth of a second would be news.
   - The render with every FX bypassed must be bit-identical to dry, master and stems. `routing-reopen` saves and
     reopens the project with every FX bypassed (`"bypass": true`): every state must still be saved back unchanged,
     and the reopened render, which then does not depend on the handover, must be bit-identical. `device` checks that
