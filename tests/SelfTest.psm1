@@ -758,6 +758,66 @@ function Get-HostCases {
     & $add 'result text: device path prefixes and file URLs leave nothing of the path' $true ((Hide-HarnessPaths ('\\.\' + $spaced)) -cnotmatch 'John|Smith' -and (Hide-HarnessPaths ('\\?\' + $spaced)) -cnotmatch 'John|Smith' -and (Hide-HarnessPaths ('file:///' + ($spaced -replace '\\', '/'))) -cnotmatch 'John|Smith')
     & $add 'result text: a text without a path stays as it is' $false (& $hide 'identical=no lag=1 maxdiff=-6.0 head=0 50/50 a: b VST3: Fixture Gain (Vendor)' 'identical=no lag=1 maxdiff=-6.0 head=0 50/50 a: b VST3: Fixture Gain (Vendor)')
     & $add 'result text: masking twice changes nothing, and nothing stays empty text' $false ((& $hide (Hide-HarnessPaths "in '$spaced' now") "in '<path>' now") -and (Hide-HarnessPaths $null) -ceq '')
+    # POSIX paths. Where one starts is one rule for both functions, so both are asked (texts of at most 40 characters)
+    $both = { param($text, $want) (& $hide $text $want) -and (ConvertTo-HarnessSafeTitle $text) -ceq $want }
+    foreach ($top in 'Users', 'Volumes', 'private', 'var', 'tmp', 'Applications', 'Library', 'System', 'opt', 'home', 'root', 'etc', 'usr', 'mnt', 'media', 'run') {
+        & $add "POSIX path: /$top/ starts one, in a result text and in a dialog title; the name after it is gone" $true (& $both "in /$top/Jo Ann/x y.wav" 'in <path>')
+    }
+    & $add 'POSIX path: ~/ starts one too' $true (& $both 'in ~/Jo Ann/x y.wav' 'in <path>')
+    & $add 'POSIX path: file:// before it goes with it, with a host name of this machine or without' $true ((& $both 'in file:///Users/runner/x%20y.wav' 'in <path>') -and (& $both 'in file://localhost/tmp/x y.wav' 'in <path>'))
+    & $add 'POSIX path: letter case does not count, as on a Mac' $true (& $both 'in /users/Jo Ann/x.wav' 'in <path>')
+    foreach ($lead in '', "`t", '(', '[', '{', '=', ',', ';', '|', '>', '"', '`', [string][char]0x6253) {
+        & $add "POSIX path: one starts after '$($lead.Trim())' as well (a word of a language written without blanks included)" $true (& $both "$lead/tmp/Jo Ann/x.wav" "$lead<path>")
+    }
+    foreach ($relText in 'renders/tmp/x.wav', 'RENDERS/tmp/x.wav', 'take1/tmp/x.wav', 'take_/tmp/x.wav', 'take-/tmp/x.wav', './tmp/x.wav', '../var/x.wav', 'old~/x.wav', 'old~/tmp/x.wav',
+        'takes (old)/media/x.wav', 'takes [2]/media/x.wav', '{a}/media/x.wav', 'My Samples!/Library/x.wav', 'C++/Library/x.wav', 'in F#/media/x.wav', '50%/media/x.wav', 'dry/run/x', 'dry-run/x', 'take 2/run/x.wav') {
+        & $add "POSIX path: '$relText' is a relative path and stays" $false (& $both $relText $relText)
+    }
+    foreach ($plain in 'renders/x.wav', 'JS:reaper-harness/harness-feed', 'VST3: Gain (Vendor) - Track 1 [1/2]', 'stopped-unarmed: blocks=0/12 (0 of 12)', 'on 2026/12/22', 'and/or', '48000/512', 'var/x', '/tmp', 'a dry /run', '/runs/x', 'renders/x/run1/y.wav', 'in /tmp: full', '/tmpfiles/x', '/x/y') {
+        & $add "POSIX path: '$plain' holds none and stays" $false (& $both $plain $plain)
+    }
+    & $add 'POSIX path: a URL is no such path: without its scheme it stays, with it it is masked from the // on as before' $false (
+        (& $both 'see example.com/home/x' 'see example.com/home/x') -and (& $both 'see https://example.com/home/x' 'see http<path>') -and (& $hide 'see https://example.com:80/home/x' 'see http<path>:80/home/x'))
+    & $add 'POSIX path: a single-quoted one is masked to its closing quote, the sentence stays' $true (
+        (& $hide "Could not find file '/Users/runner/My Music/a.wav'." "Could not find file '<path>'.") -and (& $hide "the path '/Volumes/Jo's Disk/a.wav' is denied" "the path '<path>' is denied") -and
+        (& $hide "'/tmp/a b' isn't there" "'<path>' isn't there"))
+    & $add 'POSIX path: an apostrophe and a blank inside a name, or another path later on the line: nothing of either is left' $true (
+        (& $hide "'/Volumes/Jo' Ann/x.wav: boom" "'<path>: boom") -and (& $hide "'/tmp/a b' then /tmp/c d" "'<path>") -and (& $hide "'/tmp/a b' then D:\c d" "'<path>"))
+    & $add 'POSIX path: a double-quoted one is masked up to its closing quote, the rest stays' $true ((& $both 'open "/tmp/Jo Ann/x.rpp" now' 'open "<path>" now') -and (& $hide '("/tmp/a b")' '("<path>")') -and
+        (& $hide '["/tmp/a b"]' '["<path>"]') -and (& $hide '"/tmp/a b", then' '"<path>", then') -and (& $hide '"/tmp/a b"; then' '"<path>"; then') -and (& $hide '"/tmp/a b": boom' '"<path>": boom') -and (& $hide '"/tmp/a b".' '"<path>".'))
+    & $add 'POSIX path: a colon before a blank, a line number or the end ends it, and the message stays' $true (
+        (& $hide '/Users/runner/my ext/a b.lua:12: attempt to index' '<path>:12: attempt to index') -and (& $hide '/tmp/a b.wav: No such file' '<path>: No such file') -and (& $hide 'in /tmp/a b:' 'in <path>:'))
+    & $add 'POSIX path: a colon or a double quote inside a name does not end it: nothing of the name is left' $true (
+        (& $hide '/Volumes/Take 2: Jo Ann/x.wav: boom' '<path>: boom') -and (& $hide '/tmp/Jo:Ann.wav' '<path>') -and (& $both '/Volumes/Take "2" Jo/x.wav' '<path>') -and (& $both '/tmp/Take "Jo.wav' '<path>'))
+    & $add 'POSIX path: a colon does not end one in a dialog title, as it does not end a drive path there' $true ((ConvertTo-HarnessSafeTitle 'Error in /tmp/Take 2: Jo Ann') -ceq 'Error in <path>')
+    & $add 'POSIX path: in single quotes a colon or a double quote in the last name does not end it, the closing quote does' $true (
+        (& $hide "Could not find file '/tmp/Take 2: Jo Ann.wav'." "Could not find file '<path>'.") -and (& $hide "Could not find file '/tmp/10:30 Jo Ann.wav'." "Could not find file '<path>'.") -and
+        (& $hide "Could not find file '/tmp/The `"Jo`" Ann.wav'." "Could not find file '<path>'.") -and (& $hide "Cannot find path '/Volumes/Backup: Jo Ann' because it does not exist." "Cannot find path '<path>' because it does not exist."))
+    & $add 'POSIX path: the same when the closing quote is not taken as one (another quote right after it): it goes too, no name stays' $true (& $hide "`"no file '/tmp/Take 2: Jo Ann.wav'`"" "`"no file '<path>`"")
+    & $add 'POSIX path: in double quotes a colon or a double quote in the last name does not end it either' $true (
+        (& $both 'no "/tmp/Take 2: Jo Ann.wav" there' 'no "<path>" there') -and (& $both 'no "/tmp/The "Jo" Ann.wav" there' 'no "<path>" there'))
+    & $add 'POSIX path: an ellipsis before it does not make it a relative one' $true ((& $both 'see .../tmp/Jo Ann/x.wav' 'see ...<path>') -and (& $both '.../Volumes/Jo Ann/x.wav' '...<path>'))
+    $escChar = [string][char]27
+    & $add 'POSIX path: a colour code before it does not hide it, the way PowerShell writes a script error' $true (
+        (& $hide "$escChar[31;1mException: $escChar[0m/tmp/jo ann/ext.ps1:2$escChar[0m" "$escChar[31;1mException: $escChar[0m<path>:2$escChar[0m") -and (& $both "$escChar[K/tmp/Jo Ann/x" "$escChar[K<path>"))
+    & $add 'POSIX path: a word and a colon glued to it are no drive letter: its whole name goes, the word stays' $true (
+        (& $both 'error:/Volumes/What? Jo Ann/x.wav' 'error:<path>') -and (& $both 'error:/tmp/The "JJ" Jo Ann/x.wav' 'error:<path>'))
+    & $add 'POSIX path: file: with one slash goes with it, and a doubled or tripled slash is part of it' $true (
+        (& $both 'file:/tmp/The "JJ" Jo Ann/x.wav' '<path>') -and (& $hide '//Volumes/Take 2: Jo Ann/x.wav' '<path>') -and (& $hide '///Volumes/Take 2: Jo Ann/x.wav' '<path>') -and (& $hide 'a//tmp/Take 2: Jo Ann/x.wav' 'a<path>'))
+    & $add 'POSIX path: a drive with a directory of such a name stays a Windows path, which a colon or a question mark ends' $true ((& $hide 'in D:/tmp/a b: at 48000/512' 'in <path>: at 48000/512') -and (& $hide 'D:/media/a b?c/d' '<path>?c/d'))
+    # Lua keeps '...' and the last 56 bytes of a long file name: no drive letter and no directory from the list is left of it
+    & $add 'Lua error: a file name Lua cut short is masked from its ... on, whatever is left of the path, and the message stays' $true (
+        (& $hide 'the driver: ...Doe/Library/Caches/harness/reaper-harness/lua/driver.lua:1: no such step: x' 'the driver: <path>:1: no such step: x') -and
+        (& $hide '.../Jo Ann/ci/reaper-harness-main/some/checkout/lua/driver.lua:1: boom' '<path>:1: boom') -and (& $hide '...ne Doe\src\tools\more\reaper-harness-main\lua\driver.lua:12: boom' '<path>:12: boom') -and
+        (& $hide 'in function <...ne Doe\src\tools\more\reaper-harness-main\lua\driver.lua:10>' 'in function <<path>:10>'))
+    foreach ($plain in 'driver.lua:9: boom', '...driver.lua:9: boom', 'wait... renders/x.wav: 1/2', 'loading ... lua/driver.lua', "wait...`nlua/driver.lua:9: boom", "... $('x' * 60) lua/driver.lua:9: boom") {
+        & $add "Lua error: '$($plain -replace '\s+', ' ')' holds no file name cut short and stays" $false (& $hide $plain $plain)
+    }
+    & $add 'POSIX path: < > | ? * are ordinary characters of a name' $true (& $hide '/tmp/a<b>c|d?e*Jo.wav' '<path>')
+    & $add 'POSIX path: a / later on the line takes the message with it (a sentence cut short, not a name left)' $true (& $hide '/tmp/a.wav: at 48000/512' '<path>')
+    & $add 'POSIX path: the end of the line ends it, the next line stays' $true ((& $hide "/tmp/a b`nand/or" "<path>`nand/or") -and (& $hide "/tmp/a b`r`nand/or" "<path>`r`nand/or"))
+    & $add 'POSIX path: one of each kind on a line are both masked' $true ((& $hide 'D:\a b: /tmp/c d' '<path>: <path>') -and (& $hide '/tmp/a b: D:\c d' '<path>: <path>'))
+    & $add 'POSIX path: masking twice changes nothing' $false (& $hide (Hide-HarnessPaths "'/tmp/a b' or `"/tmp/a b`": boom") (Hide-HarnessPaths "'/tmp/a b' or `"/tmp/a b`": boom"))
     # What an extension puts into the facts of an outcome goes into the result file
     $factsIn = [ordered]@{ n = 3; ok = $true; none = $null; text = "at $spaced"; deep = [ordered]@{ list = @('a', 'D:\my files\b', [ordered]@{ x = '\\host\my share\c' }) }; obj = [pscustomobject]@{ p = 'E:/my files/d' }; 'D:\key with space\k' = 1; one = @('D:\my files\e'); empty = @() }
     $factsOut = Hide-HarnessFacts $factsIn
@@ -3676,13 +3736,40 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     & $add "keep: a local path in a detail or in a name a plugin reported is masked in the manifest line and in the row's copy of it ($($em['detail']); $($em['fx'][0]['name']))" $true (
         $em['round'] -eq 4 -and $lm -cnotmatch '[A-Za-z]:[\\/]' -and $rowCopy -cnotmatch '[A-Za-z]:[\\/]' -and $em['detail'] -ceq "ok; it threw: Could not find a part of the path '<path>'." -and $em['fx'][0]['name'] -clike 'VST3: G (<path>*' -and
         $km.Record['detail'] -ceq $em['detail'])
+    # The files of the configuration are named by their key, as in `sources` of the result: a folder called media after a
+    # name that is not ASCII reads as the start of a POSIX path in a text, but a key is relative by its own check
+    & $mk
+    $folderKey = "$([char]0x7D20)$([char]0x6750)/media/kick.wav"
+    $tone = $cfg.Layouts['one'].Tracks[0]
+    $toneFile = $tone.PSObject.Properties['File'] ? $tone.File : ''
+    $tone | Add-Member -NotePropertyName File -NotePropertyValue $folderKey -Force
+    $probeOf = { param($Key) [ordered]@{ variables = @([ordered]@{ name = 'NO_FILE'; path = $null }, [ordered]@{ name = 'EXAMPLE'; path = $Key }); dir = $null } }
+    try { $ks = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 8 -Status 'PASS' -Detail "at $folderKey" -Probe (& $probeOf $folderKey) }
+    finally { $tone.File = $toneFile }
+    $es = ConvertFrom-HarnessJson @([IO.File]::ReadAllLines($manifest))[-1]
+    & $add "keep: the key of a source file and of a probe input stays whole in the manifest line and in the row's copy, also where the same text in a detail is masked ($($es['sources'][0]['file']['path']); $($es['detail']))" $false (
+        $es['round'] -eq 8 -and $es['sources'][0]['file']['path'] -ceq $folderKey -and $es['probe']['variables'][1]['path'] -ceq $folderKey -and $null -eq $es['probe']['variables'][0]['path'] -and
+        $es['detail'] -ceq "at $([char]0x7D20)$([char]0x6750)<path>" -and (ConvertTo-HarnessKeptFacts $ks.Record $keep.Rel)['sources'][0]['file']['path'] -ceq $folderKey -and
+        (ConvertTo-HarnessProbeRowFacts (& $probeOf $folderKey) 'renders/x')['variables'][1]['path'] -ceq $folderKey)
+    # Rooted, or with a .. in it: the check before the start lets a feed out of the directory and in again, past a user name
+    $feedRow = { param($Key, [string]$RowKind = 'transport') (ConvertTo-HarnessRowFacts $RowKind ([ordered]@{ track = 'T'; feed = [ordered]@{ source = $Key; sha256 = $null }; states = @([ordered]@{ problems = @("at $Key") }) })) }
+    foreach ($outKey in '/tmp/Jo Ann/in.json', '/data/Jo Ann/in.json', 'D:\Jo Ann\in.json', '\\host\Jo Ann\in.json', '../../Volumes/Jo Ann/in.json', 'a/../../Jo Ann/in.json', '..\Jo Ann\in.json', 'a\..\..\Jo Ann\in.json', 'Jo Ann/..') {
+        & $add "keep: '$outKey' is no key of a file in the configuration's directory: <path> for a probe input and for a feed" $true (
+            (ConvertTo-HarnessProbeRowFacts (& $probeOf $outKey) 'renders/x')['variables'][1]['path'] -ceq '<path>' -and (& $feedRow $outKey)['feed']['source'] -ceq '<path>')
+    }
+    & $add 'row facts: the file a transport scenario feeds stays whole, dots in a name included, where the same text in a problem is masked; the test signal and no feed stay as they are' $false (
+        (& $feedRow $folderKey)['feed']['source'] -ceq $folderKey -and (& $feedRow $folderKey)['states'][0]['problems'][0] -ceq "at $([char]0x7D20)$([char]0x6750)<path>" -and (& $feedRow 'a..b/..c/x.wav')['feed']['source'] -ceq 'a..b/..c/x.wav' -and
+        (& $feedRow 'test signal')['feed']['source'] -ceq 'test signal' -and $null -eq (ConvertTo-HarnessRowFacts 'transport' ([ordered]@{ feed = $null }))['feed'] -and $null -eq (ConvertTo-HarnessRowFacts 'transport' $null))
+    $oneFact = ConvertTo-HarnessRowFacts 'my-kind' @('D:\Jo Ann\x')
+    & $add "row facts: the facts of an extension's kind are masked as they were, a feed of its own too, and a list of one stays a list" $true (
+        (& $feedRow $folderKey 'my-kind')['feed']['source'] -ceq "$([char]0x7D20)$([char]0x6750)<path>" -and $oneFact -is [array] -and $oneFact.Count -eq 1 -and $oneFact[0] -ceq '<path>')
     # A line a write that failed left unfinished stays as it is, on a line of its own; the next one starts after it
     [IO.File]::AppendAllText($manifest, '{"schema":1,"cut')
     & $mk
     $kn = Save-HarnessKeptRender -Keep $keep -Ctx $ctx -Scenario $sc -Round 5 -Status 'PASS' -Detail 'ok'
     $ln = @([IO.File]::ReadAllLines($manifest))
     & $add 'keep: a line an earlier write left unfinished stays on a line of its own, and the next line starts after it' $false (
-        $kn.Status -ceq 'PASS' -and $ln.Count -eq 7 -and $ln[5] -ceq '{"schema":1,"cut' -and $(try { (ConvertFrom-HarnessJson $ln[6])['round'] -eq 5 } catch { $false }))
+        $kn.Status -ceq 'PASS' -and $ln.Count -eq 8 -and $ln[6] -ceq '{"schema":1,"cut' -and $(try { (ConvertFrom-HarnessJson $ln[7])['round'] -eq 5 } catch { $false }))
     # What was kept but cannot be described makes a PASS INCOMPLETE (above); a FAIL stays FAIL, and says so
     & $mk
     $holdingSix = { param([string]$Path) if ($Path -clike '*run6?gone-256.wav') { throw 'the file is in use by another process' }; (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -4182,11 +4269,11 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
     $swap = { param([scriptblock]$Replacement) & (@(Get-Module Scenarios)[0]) { param($b) $was = ${function:Invoke-HarnessLaunchOnce}; Set-Item function:script:Invoke-HarnessLaunchOnce $b; $was } $Replacement }
     $res = { param([string]$Status, [string]$Modal = '', [bool]$Still = $false) [pscustomobject]@{ Status = $Status; Modal = $Modal; StillRunning = $Still } }
     $retry = {
-        param([object[]]$Results, [string[]]$Outputs = @())
+        param([object[]]$Results, [string[]]$Outputs = @(), [string]$LaunchName = 'step-x')
         $queue.Clear(); foreach ($x in $Results) { $queue.Enqueue($x) }; $calls.N = 0
         $ctx = [pscustomobject]@{ Retries = [Collections.Generic.List[object]]::new() }
         $calls.Plugins.Clear()
-        $run = Invoke-HarnessLaunch -Ctx $ctx -HostArgs @{} -Label 'step-x' -Outputs $Outputs -Plugins 'gain', 'delay'
+        $run = Invoke-HarnessLaunch -Ctx $ctx -HostArgs @{} -Label $LaunchName -Outputs $Outputs -Plugins 'gain', 'delay'
         [pscustomobject]@{ Run = $run; Calls = $calls.N; Retries = @($ctx.Retries); Plugins = @($calls.Plugins) }
     }
     $was = & $swap $fakeLaunch
@@ -4198,6 +4285,10 @@ function Get-TransportCases([string]$Tmp, [string]$RepoRoot) {
         & $add "retry: both launches are logged with the plugins the step was given, so the module check asks for the list of the second one too ($($a.Plugins -join ' | '))" $true (($a.Plugins -join '|') -ceq 'gain,delay|gain,delay')
         $b = & $retry @((& $res Modal license-nag), (& $res Modal license-nag))
         & $add 'retry: only once: a second reminder ends the launch as stuck (Modal license-nag)' $true ($b.Run.Status -ceq 'Modal' -and $b.Run.Modal -ceq 'license-nag' -and $b.Calls -eq 2 -and $b.Retries.Count -eq 1)
+        $named = @(& $retry -Results @((& $res Modal license-nag), (& $res Exited)) -LaunchName 'load /Volumes/Jo Ann/x' 6>&1) # the console line, then the retry
+        $pathNamed = $named[-1]
+        & $add "retry: and on the console line that announces it ($($named[0]))" $true ($named.Count -eq 2 -and "$($named[0])" -clike '*`[retry`] load <path>: the evaluation licence reminder ended the launch*')
+        & $add 'retry: a path in the name an extension gave its launch is masked where the retry is listed' $true ($pathNamed.Retries.Count -eq 1 -and $pathNamed.Retries[0].Label -ceq 'load <path>')
         $c = & $retry @((& $res Modal license-nag $true), (& $res Exited))
         & $add 'retry: never after a process that could not be ended' $true ($c.Calls -eq 1 -and $c.Retries.Count -eq 0 -and $c.Run.StillRunning)
         foreach ($other in @((& $res Modal unknown-dialog), (& $res Modal reaper-error), (& $res Timeout), (& $res Killed), (& $res LockBusy), (& $res SkipMarker), (& $res Exited))) {
@@ -5598,6 +5689,10 @@ function Get-WiringCases([string]$RepoRoot) {
         $hostAt -gt 0 -and $onceFlat.IndexOf($leftAdd) -gt $hostAt -and @([regex]::Matches($onceFlat, 'CaptureLeft')).Count -eq 4 -and $onceFlat.Contains($leftThrow) -and
         $onceFlat.IndexOf($shotDirSet) -gt 0 -and $onceFlat.IndexOf($shotDirSet) -lt $hostAt -and @([regex]::Matches($onceFlat, '\$shotDir\b')).Count -eq 5 -and
         $ctxText -cmatch '\n *CaptureLeft = \[Collections\.Generic\.List\[string\]\]::new\(\) #')
+    # The facts of a scenario go into its row through the one function that puts the key of a feed back: as judged, and with the shots
+    $factCalls = @([regex]::Matches([IO.File]::ReadAllText((Join-Path $RepoRoot 'src/Suite.psm1')), '\$row\.facts = (\S+ \S+ \$(?:o\.Facts|shotDone\.Seen)|Hide-HarnessFacts \$\S+) \}') | ForEach-Object { $_.Groups[1].Value })
+    & $add "wiring: the facts of a scenario are masked for its row by ConvertTo-HarnessRowFacts, with its kind, at both places ($($factCalls -join ', '))" $true (
+        ($factCalls -join '|') -ceq 'ConvertTo-HarnessRowFacts $s.kind $o.Facts|ConvertTo-HarnessRowFacts $s.kind $shotDone.Seen')
     $shotCallers = @(& $callers @('Save-HarnessShots', 'Get-HarnessCapturePlan', 'Get-HarnessShotFacts') | Sort-Object)
     & $add "wiring: shots are planned by the transport scenario and collection only, judged by the scenario, collected by the suite alone, after the probe files ($($shotCallers -join ', '))" $true (
         ($shotCallers -join ',') -ceq 'Get-HarnessCapturePlan<-Renders.psm1:Save-HarnessShots,Get-HarnessCapturePlan<-Scenarios.psm1:Invoke-HarnessTransportScenario,Get-HarnessShotFacts<-Scenarios.psm1:Invoke-HarnessTransportScenario,Save-HarnessShots<-Suite.psm1:Invoke-HarnessSuite' -and

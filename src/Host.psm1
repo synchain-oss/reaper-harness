@@ -116,10 +116,11 @@ function Get-HarnessModalVerdict {
 }
 
 # A title may contain a project path, and a path may contain spaces (a user name, for one), so nothing short of the
-# next double quote or the end of the title can be taken for its end: from a drive letter, \\ or // up to there it
-# becomes <path>. Then the title is cut to 40 characters.
+# next double quote or the end of the title can be taken for its end: from its start (Get-HarnessPathPattern in
+# Guard.psm1) up to there it becomes <path>. Then the title is cut to 40 characters.
+$script:TitlePath = Get-HarnessPathPattern -WindowsBody '[^"]' -PosixEnds '"'
 function ConvertTo-HarnessSafeTitle([string]$Title) {
-    $t = $Title -replace '(?:[A-Za-z]:[\\/]|\\\\|//)[^"]*', '<path>'
+    $t = $Title -replace $script:TitlePath, '<path>'
     $t.Length -gt 40 ? $t.Substring(0, 40) : $t
 }
 

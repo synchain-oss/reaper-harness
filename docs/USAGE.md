@@ -329,7 +329,7 @@ under "Not passed" is the problem of its first row with that status, in the word
 which rounds the id was not PASS. A scenario of the result's selection or of `-Expect` that has no row in some round
 is INCOMPLETE ("no result row"). A round whose own checks failed has a line of its own (`- round 1 FAIL: ...`): the
 module check, a changed default resource directory, a REAPER process left behind, a REAPER that could not be ended, or
-a stop of the rounds. Text taken from the result is shown on one line with drive and UNC paths replaced by `<path>`
+a stop of the rounds. Text taken from the result is shown on one line with drive, UNC and POSIX paths replaced by `<path>`
 (whatever follows a path on its line goes with it, as in the result file) and cut at 300 characters.
 
 `-MaxLines` is a hard cap. The header comes first; the lines left go one at a time to "Not passed" and "Screenshots to
