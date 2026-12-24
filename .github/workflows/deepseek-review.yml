@@ -44,7 +44,7 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@746e86640f44c5b0d352b2b27e6f29931e315f45 # v2.2.0
+    uses: Synchain-oss/ci-workflows/.github/workflows/deepseek-review.yml@c28af56ef0570f9ef1cc6beecc9d5bdf9a330c87 # v2.3.0
     with:
       pr_number: ${{ inputs.pr_number }}
       provider: opencode-go
