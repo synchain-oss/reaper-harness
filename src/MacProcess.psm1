@@ -10,6 +10,7 @@
 #                            same, and nothing more may be started
 #   Stop-HarnessMacReaper    ends that one process, after asking again whether it still is the one that was started
 #   Wait-HarnessMacGone      whether every process with the mark is gone within some seconds
+#   Get-HarnessMacLoadedFiles   the program files and libraries a process has loaded, $null when that cannot be told
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -17,10 +18,12 @@ $ErrorActionPreference = 'Stop'
 # Functions of their own so that the self-test can stand in for them
 function Get-ListTool { '/bin/ps' }
 function Get-ProcessLines {
-    & (Get-ListTool) -axww -o 'pid=' -o 'ppid=' -o 'command=' # on macOS everything after the first = of an -o is the title of that column
+    & (Get-ListTool) -axww -o 'pid=' -o 'ppid=' -o 'command=' # POSIX: all that follows the first = of an -o is a title, so one for each column
     if ($LASTEXITCODE -ne 0) { throw [System.InvalidOperationException]::new("REFUSED: ps ended with exit code $LASTEXITCODE, so the list of processes cannot be read") }
 }
 function Get-OpenTool { '/usr/bin/open' }
+function Get-FilesTool { '/usr/sbin/lsof' }
+function Get-LoadedLines([int]$Id) { & (Get-FilesTool) -w -a -p $Id -d txt -Fn 2>$null } # txt: loaded, not only open
 function Write-LeftBehind([string]$Text) { [Console]::Error.WriteLine($Text) }
 
 $script:OrphanSec = 5
@@ -122,4 +125,16 @@ function Stop-HarnessMacReaper([int]$Id, [Nullable[datetime]]$StartUtc, [string]
     $found.Kill()
 }
 
-Export-ModuleMember -Function Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone
+# One line per fact, by its first letter: p, the process, and n, the path of a file. The exit code of lsof is 1 for a mere
+# warning too, so it is the answer that counts: files, under the number of the process that was asked for.
+function Get-HarnessMacLoadedFiles([int]$Id) {
+    try { $lines = @(Get-LoadedLines $Id) } catch { return $null }
+    $asked = $false
+    $files = @(foreach ($line in $lines) {
+            if ($line -clike 'p*') { $asked = $line -ceq "p$Id" } elseif ($asked -and $line -clike 'n/*') { $line.Substring(1) }
+        })
+    if (-not $files.Count) { return $null }
+    , $files
+}
+
+Export-ModuleMember -Function Get-HarnessMacLoadedFiles, Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone

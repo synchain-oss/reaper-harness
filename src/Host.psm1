@@ -20,6 +20,7 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'MacProcess.psm1') -ErrorAction Stop
 
 if (-not ('HarnessWin' -as [type])) {
@@ -151,6 +152,7 @@ function Get-HarnessProcessModulePaths($Process) {
     try {
         $Process.Refresh()
         if ($Process.HasExited) { return $null }
+        if (Test-HarnessMac) { return Get-HarnessMacLoadedFiles $Process.Id } # .NET lists hardly any there
         $names = @($Process.Modules | ForEach-Object { $_.FileName } | Where-Object { $_ })
     } catch { return $null }
     , $names
@@ -192,6 +194,7 @@ function Test-HarnessSameFile([string]$A, [string]$B) {
 # name from anywhere else? Expected: binary leaf name -> expected full path. Seen: leaf name -> full paths seen
 # loaded in the process (any spelling). SameFile: scriptblock (a, b) -> whether two paths are the same file
 # (string comparison first, file identity second; injectable for the self-test).
+# On macOS a name stands for a bundle: another file of the same one is no other plugin, and does not prove it either.
 # Per binary: Private (only the expected file seen), Foreign (some other file of that name seen, whether or not the
 # private one was too), Unseen (not seen at all). Verdict: Proven when all are Private; Foreign when any is Foreign;
 # otherwise Unseen. Nothing expected is Unseen as well: with no binary checked nothing has been proven.
@@ -202,7 +205,7 @@ function Get-HarnessModuleVerdict {
     $rows = [ordered]@{}
     foreach ($leaf in @($Expected.get_Keys() | Sort-Object)) {
         $paths = @($Seen.ContainsKey($leaf) ? $Seen[$leaf] : @())
-        $foreign = @($paths | Where-Object { -not (& $same $_ $Expected[$leaf]) })
+        $foreign = @($paths | Where-Object { -not (& $same (Get-HarnessIdentPath $_) (Get-HarnessIdentPath $Expected[$leaf])) })
         $private = @($paths | Where-Object { & $same $_ $Expected[$leaf] })
         $rows[$leaf] = $foreign.Count ? 'Foreign' : ($private.Count ? 'Private' : 'Unseen')
     }
@@ -231,7 +234,8 @@ function Write-LeftRunning([string]$note) { [Console]::Error.WriteLine($note) }
 # The caller then records INCOMPLETE, keeps its locks and starts nothing more: the next start would run next to it.
 # WatchFiles: label -> path; when a file appears the process handle and memory counters are sampled once (the Lua
 # driver uses this to mark the start and end of a loop).
-# WatchModules: binary leaf names; on every poll the full paths of loaded modules with these names are collected
+# WatchModules: names of binaries as Get-HarnessModuleName gives them; on every poll the full paths of loaded modules
+# with these names are collected
 # (Modules: leaf -> paths seen, ModuleScans: how many polls read the module list: one that got no list, or an empty one,
 # does not count, since the list of a running process always has its executable). PluginModules: every
 # loaded .vst3 / .clap binary seen during those polls, watched or not (shows whether any other plugin was loaded).
@@ -337,9 +341,10 @@ function Invoke-HarnessHost {
                 if ($paths.Count) {
                     $modScans++
                     foreach ($modPath in $paths) {
-                        $leaf = [IO.Path]::GetFileName($modPath)
-                        foreach ($w in $WatchModules) { if ([string]::Equals($leaf, $w, [StringComparison]::OrdinalIgnoreCase)) { $null = $modSeen[$w].Add($modPath) } }
-                        if ($leaf -match '\.(vst3|clap)$') { $null = $plugSeen.Add($modPath) }
+                        $leaf = Get-HarnessModuleName $modPath
+                        # Up to the first / it is the name of the bundle (macOS), where the program can be called something else
+                        foreach ($w in $WatchModules) { if ([string]::Equals($leaf.Split('/')[0], $w.Split('/')[0], [StringComparison]::OrdinalIgnoreCase)) { $null = $modSeen[$w].Add($modPath) } }
+                        if ($leaf -match '\.(vst3|clap)(/Contents/MacOS/[^/]+)?$') { $null = $plugSeen.Add($modPath) }
                     }
                 }
             }
