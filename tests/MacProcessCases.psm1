@@ -82,7 +82,7 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
     $null = [IO.Directory]::CreateDirectory([IO.Path]::Join($someone, 'Library/Logs')); $none = & $namesOf
     $null = [IO.Directory]::CreateDirectory($reports)
     foreach ($leaf in 'REAPER-2026-12-25-090000.ips', 'Finder-2026-12-25-090000.ips', 'xREAPER-1.ips') { [IO.File]::WriteAllText([IO.Path]::Join($reports, $leaf), 'x') }
-    & $add "only reports about REAPER are looked at; no directory of reports is an empty list, no directory of logs is none ($without)" $true ($without -clike '*Library*Logs*' -and $none -ceq '' -and (& $namesOf) -ceq 'REAPER-2026-12-25-090000.ips')
+    & $add "only reports about REAPER are looked at; no directory of reports is an empty list, no directory of logs is none" $true ($without -clike '*Library*Logs*' -and $none -ceq '' -and (& $namesOf) -ceq 'REAPER-2026-12-25-090000.ips')
     # A render that stopped in the middle, once for each way of rendering: the launch says nothing against it
     $wave = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-render.wav'); [HarnessWav]::Write($wave, 48000, 2, 'float32', $false, [double[]]::new(200))
     $cutWave = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-cut.wav'); [IO.File]::WriteAllBytes($cutWave, [IO.File]::ReadAllBytes($wave)[0..299])

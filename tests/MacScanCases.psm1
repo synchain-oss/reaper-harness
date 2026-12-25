@@ -148,6 +148,9 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'what REAPER wrote there itself stays, and the new lines go into the right section' $true (
         $kept.StartsWith("Maker: My Gain=nor here`n[other]`na=1`nMaker: My Gain=not here`n[auplugins]`n") -and $kept.EndsWith("Maker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n") -and $kept.Contains("`nMaker: My Gain=<!inst>`n") -and -not $kept.Contains('Keys=<inst>') -and
         $keptRest.Count -eq 4 -and @($keptRest | Where-Object { $_ -ceq $gainLine }).Count -eq 1 -and 'AU Apple Apple 1 8 1 2 3' -cin $keptRest)
+    [IO.File]::WriteAllText($mainFile, "Maker:Keys=REAPER wrote this`n")
+    $null = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    & $add 'without that section the lines at the top come into it, and none is written twice' $true ((& $sorted $mainFile) -ceq ((@('[auplugins]', 'Maker: My Gain=<!inst>', 'Maker:Keys=REAPER wrote this', "Maker: Pl$([char]0xFC)g=<!inst>") | Sort-Object -CaseSensitive) -join '|'))
     $odd = [ordered]@{
         'no list' = ''; 'no units' = (& $array @()); 'a code of three' = (& $array @(, (& $unit 'M: a' 'auf'))); 'a code beyond ASCII' = (& $array @(, (& $unit 'M: b' "auf$([char]0xFC)")))
         'no name' = (& $array @(, (& $unit ' ' 'aufx'))); 'an equals sign' = (& $array @(, (& $unit 'M: c=d' 'aufx'))); 'a quote' = (& $array @(, (& $unit 'M: "e"' 'aufx')))

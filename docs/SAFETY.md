@@ -83,7 +83,7 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
   whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
   `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
-  a report has not been measured: one that comes late counts for the launch after it, and one after the last launch is not
+  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late counts for the launch after it, and one after the last launch is not
   seen. *Cases: `mac process:`, `render files:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 

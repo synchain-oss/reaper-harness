@@ -630,7 +630,7 @@ function Update-MacUnitCache([string]$cfgDir) {
         $lines = [Collections.Generic.List[string]]::new([string[]]@($old -split '\r?\n' | Where-Object { $_ }))
         $has = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $keyOf = { param([string]$each) $part.Head ? ($each -split '=', 2)[0] : $each } # of an ini the key counts: REAPER may have written another value
-        $counts = -not $part.Head # a line of another section says nothing about this one
+        $counts = -not ($part.Head -and $lines.Contains($part.Head)) # a line of another section says nothing about this one; without the head the first ones come under it
         foreach ($held in $lines) { if ($part.Head -and $held.StartsWith('[')) { $counts = $held -ceq $part.Head } elseif ($counts) { $null = $has.Add((& $keyOf $held)) } }
         $new = @($known.Units | ForEach-Object { & $asBytes $_.($part.Field) } | Where-Object { $has.Add((& $keyOf $_)) })
         if (-not $new.Count) { continue }
