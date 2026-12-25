@@ -140,7 +140,8 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   <Local\name>` adds more (for example the lock another tool on the same machine uses for its GUI tests); locks can
   only be added, never removed. All locks of a set are taken in a fixed order, all or nothing, so two runs with
   different sets cannot deadlock. If they cannot be taken within `limits.lockWaitSec` the scenario is INCOMPLETE
-  and REAPER is not started. Nothing ever starts REAPER without the locks.
+  and REAPER is not started. Nothing ever starts REAPER without the locks. While a run waits it names the lock it waits
+  for, each one once; Ctrl+C ends the wait at once and gives back the locks it had already.
 - `Local\` names only exclude within one logon session; do not run the harness from SSH, a scheduled task or
   another user's session at the same time.
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The

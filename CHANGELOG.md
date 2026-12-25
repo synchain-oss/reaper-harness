@@ -28,6 +28,8 @@ INCOMPLETE (exit code 2), see Fixed.
   there the same way (exit 64; before, an unexpected error, exit 2).
 - The last line of the self-test names the platform and says how many cases ran, failed and did not run for real there.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
+- A run that waits for a GUI lock says which one and for how long at most, and Ctrl+C ends that wait at once. Before, it
+  waited without a word and could not be stopped until the lock was free or the time was up.
 
 ### Fixed
 
