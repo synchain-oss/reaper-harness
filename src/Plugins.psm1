@@ -466,8 +466,9 @@ $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\C
 function Get-IniPluginPath([string]$PathKey) {
     $ini = [IO.File]::ReadAllText((Join-Path (Get-HarnessPinnedCfgDir) 'reaper.ini'), [Text.Encoding]::Latin1)
     $m = [regex]::Match($ini, "(?im)^$PathKey=(.*)`$")
-    $kept = $m.Success ? $m.Groups[1].Value.Trim() : ''
-    (Test-HarnessMac) ? [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) : $kept
+    $kept = $m.Success ? $m.Groups[1].Value : ''
+    if (Test-HarnessMac) { $kept = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) }
+    $kept.Trim() # after it: the last byte of a letter can look like a space of its own
 }
 
 # Writes that order into the pinned private ini. Returns whether the ini changed.
@@ -542,9 +543,9 @@ function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
     $queue = [Collections.Generic.Queue[string]]::new([string[]]$Dirs)
     while ($queue.Count) {
         $dir = $queue.Dequeue()
-        $children = try {
+        try {
             if (-not $been.Add((Resolve-HarnessRealPath $dir))) { continue }
-            @([IO.DirectoryInfo]::new($dir).GetFileSystemInfos() | Sort-Object Name)
+            $children = @([IO.DirectoryInfo]::new($dir).GetFileSystemInfos() | Sort-Object Name)
         } catch [IO.DirectoryNotFoundException] { continue } catch { [pscustomobject]@{ Name = $dir; Real = $null }; continue }
         foreach ($c in $children) {
             $real = $c

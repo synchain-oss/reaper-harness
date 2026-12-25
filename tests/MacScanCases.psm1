@@ -50,8 +50,9 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'everything REAPER could look into is listed: the path, with ~ as the home directory, and the system directories for VST3 and VST' $false (
         ($dirs -join '|') -ceq "$own/mine|/Library/Audio/Plug-Ins/VST3|$own/Library/Audio/Plug-Ins/VST3|/Library/Audio/Plug-Ins/VST|$own/Library/Audio/Plug-Ins/VST")
 
-    # The ini in bytes: REAPER for macOS has UTF-8 in it, and what is written goes through the real Set-HarnessIniValue
-    $accented = "$own/Pl$([char]0xFC)gins $([char]0x97F3)"; $iniFile = "$cfg/reaper.ini"
+    # The ini in bytes: REAPER for macOS has UTF-8 in it, and what is written goes through the real Set-HarnessIniValue.
+    # The last byte of the last letter here is a space of its own (A0) to whoever reads byte by byte
+    $accented = "$own/Pl$([char]0xFC)gins $([char]0x97F3) l$([char]0xE0)"; $iniFile = "$cfg/reaper.ini"
     [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64=$accented`n", [Text.UTF8Encoding]::new($false))
     $pin = { param([scriptblock]$Body) $guard = (Get-Command Set-HarnessIniValue).Module # nothing is pinned in this process, and nothing is afterwards
         try { & $guard { param($f) New-Variable -Name HarnessPinnedCfgIni -Value $f -Scope Script } $iniFile; Invoke-WithOther 'Set-HarnessIniValue' @{ 'Get-HarnessCfgArgument' = { } } $Body } finally { & $guard { Remove-Variable -Name HarnessPinnedCfgIni -Scope Script } } }
@@ -90,7 +91,7 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
         $partlyUnits = & $module { param($d) Get-MacUnits @($d) } "$own/partly"
     } finally { [IO.File]::SetUnixFileMode("$own/partly/shut", [IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
     & $add "a directory that is there and cannot be looked into is told in the result and stops nothing; one that is not there is not ($($partly.Unshielded) $($partlyUnits.Unshielded))" $true (
-        $partly.Files -eq 1 -and $partly.Unshielded -eq 1 + $isShut -and $partlyUnits.Unshielded -eq 1 + $isShut)
+        $partly.Files -eq 2 - $isShut -and $partly.Unshielded -eq 1 + $isShut -and $partlyUnits.Unshielded -eq 1 + $isShut)
 
     # ---- the cache
     $cacheFile = "$cfg/reaper-vstplugins_arm64.ini"
