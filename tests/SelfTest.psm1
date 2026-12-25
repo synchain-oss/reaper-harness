@@ -7833,7 +7833,7 @@ $script:PortableGroups = [ordered]@{
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 10 : 36) # nor a process list or programs like these
-    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 20); 'Get-MacRunCases' = ($IsWindows ? 7 : 15)
+    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 21); 'Get-MacRunCases' = ($IsWindows ? 7 : 15)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
@@ -7932,7 +7932,7 @@ function Invoke-HarnessSelfTest {
     # A self-test ended hard leaves subst letters pointing at deleted scratch directories: cleaned first (only those
     # pointing at scratch directories of the self-test; any other mapping is left alone), reported on the console
     foreach ($stale in ($PortableOnly ? @() : (Clear-HarnessSelftestSubst))) {
-        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, $stale.Target, ($stale.Cleared ? '' : ' (could not be cleared)'))
+        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, (Hide-HarnessPaths $stale.Target), ($stale.Cleared ? '' : ' (could not be cleared)'))
     }
     $scratch = New-SelfTestScratch
     & (Get-Command Enter-HarnessLocks).Module { param($FileDir) $script:FileFolder = $FileDir } (Join-Path $scratch 'locks') # off Windows: not in the home directory
@@ -7958,7 +7958,7 @@ function Invoke-HarnessSelfTest {
         $env:APPDATA = $savedRoaming
         & (Get-Command Enter-HarnessLocks).Module { $script:FileFolder = '' }
         $why = Remove-HarnessTempDir -Path $scratch -WaitSeconds 10
-        if ($why) { Write-Host "  the scratch directory was not removed: $why" }
+        if ($why) { Write-Host "  the scratch directory was not removed: $(Hide-HarnessPaths $why)" }
     }
     if (-not $PortableOnly) {
         $after = Get-HarnessDefaultCfgSnapshot

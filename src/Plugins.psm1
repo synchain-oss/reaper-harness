@@ -630,12 +630,13 @@ function Update-MacUnitCache([string]$cfgDir) {
         $lines = [Collections.Generic.List[string]]::new([string[]]@($old -split '\r?\n' | Where-Object { $_ }))
         $has = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $keyOf = { param([string]$each) $part.Head ? ($each -split '=', 2)[0] : $each } # of an ini the key counts: REAPER may have written another value
-        $counts = -not ($part.Head -and $lines.Contains($part.Head)) # a line of another section says nothing about this one; without the head the first ones come under it
+        $headless = $part.Head -and -not $lines.Contains($part.Head)
+        $counts = $headless -or -not $part.Head # a line of another section says nothing about this one; without the head the first ones come under it
         foreach ($held in $lines) { if ($part.Head -and $held.StartsWith('[')) { $counts = $held -ceq $part.Head } elseif ($counts) { $null = $has.Add((& $keyOf $held)) } }
         $new = @($known.Units | ForEach-Object { & $asBytes $_.($part.Field) } | Where-Object { $has.Add((& $keyOf $_)) })
-        if (-not $new.Count) { continue }
+        if (-not $new.Count -and -not ($headless -and $has.get_Count())) { continue }
         $added += $new.Count
-        if ($part.Head -and -not $lines.Contains($part.Head)) { $lines.Insert(0, $part.Head) }
+        if ($headless) { $lines.Insert(0, $part.Head) }
         $lines.InsertRange($lines.IndexOf($part.Head) + 1, [string[]]$new) # without a head at the top
         [IO.File]::WriteAllBytes($cache, $enc.GetBytes(($lines -join "`n") + "`n"))
     }
