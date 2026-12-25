@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 #
 # What macOS says about files and places, for the guards in Guard.psm1, which decide what to make of it. It only looks:
-# nothing here writes or starts REAPER, and only Get-HarnessAccountHome refuses anything by itself. Everything goes by the entry PowerShell reads from the
-# system (UnixStat), so it works on Linux too, where the self-test runs it. No run gets here yet: Assert-HarnessPlatform
-# (Guard.psm1) still refuses every platform but Windows.
+# nothing here writes or starts REAPER, and only Get-HarnessAccountHome refuses anything by itself. Everything goes by the
+# entry PowerShell reads from the system (UnixStat), so it works on Linux too, where the self-test runs it. No run gets
+# here yet: Assert-HarnessPlatform (Guard.psm1) still refuses every platform but Windows.
 #   Get-HarnessPosixIdentity    which file or directory a path leads to: the same one has the same identity, however it is
 #                               spelled ($null: there is none; 'ERROR:<why>': there is something that cannot be looked at)
 #   Get-HarnessPosixDevice      the volume it is on, in the same three answers
@@ -12,6 +12,10 @@
 #   Get-HarnessAccountHome      the home directory macOS has for this account; refused when it cannot be read, or when the
 #                               environment names another one
 #   Get-HarnessMacPlaces        REAPER's default resource directory, and the directories a private one must stay out of
+#   Get-HarnessModuleName / Get-HarnessIdentPath
+#                               what a loaded plugin file goes by, and the path REAPER has for it: on Windows its file name
+#                               and its path, on macOS both of the bundle it is in
+#   Test-HarnessMac             whether this is macOS, a function so that the self-test can say otherwise
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -70,4 +74,20 @@ function Get-HarnessMacPlaces([string]$AccountHome) {
     }
 }
 
-Export-ModuleMember -Function Get-HarnessPosixIdentity, Get-HarnessPosixDevice, Get-HarnessPosixLinkCount, Get-HarnessPosixChangeUtc, Get-HarnessAccountHome, Get-HarnessMacPlaces
+function Test-HarnessMac { $IsMacOS }
+
+# On macOS the file loaded from a plugin is Contents/MacOS/<program> in its bundle. The program has no extension, and the
+# AU of the same product can have one of the same name, so it goes by the bundle too: <Name>.vst3/Contents/MacOS/<program>.
+# REAPER names the bundle alone (fx_ident). Both are pure, and for every other path they give what counts on Windows: the
+# file name, and the path as it is.
+function Get-BundleMatch([string]$Path) { [regex]::Match($Path, '(?is)\A(.*?([^/]+\.(?:vst3|clap)))/Contents/MacOS/[^/]+\z') }
+function Get-HarnessModuleName([string]$Path) {
+    $m = Get-BundleMatch $Path
+    $m.Success ? $Path.Substring($m.Groups[2].Index) : [IO.Path]::GetFileName($Path)
+}
+function Get-HarnessIdentPath([string]$Path) {
+    $m = Get-BundleMatch $Path
+    $m.Success ? $m.Groups[1].Value : $Path
+}
+
+Export-ModuleMember -Function Test-HarnessMac, Get-HarnessModuleName, Get-HarnessIdentPath, Get-HarnessPosixIdentity, Get-HarnessPosixDevice, Get-HarnessPosixLinkCount, Get-HarnessPosixChangeUtc, Get-HarnessAccountHome, Get-HarnessMacPlaces

@@ -56,6 +56,11 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
   `mac process:`.*
+- What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
+  tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
+  names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
+  same name. A bundle that does not name one is refused, and so is a single file. An answer of `lsof` without a file of
+  the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).

@@ -41,6 +41,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
@@ -151,7 +152,8 @@ function Get-HarnessLearnTrackNames {
     , $names
 }
 
-# Splits fx_ident of a VST3 ("<binary path><uid{CID}") into path and class ID; anything else gives empty parts.
+# Splits fx_ident of a VST3 ("<binary path><uid{CID}", on macOS with the path of the bundle) into path and class ID;
+# anything else gives empty parts.
 function Split-HarnessFxIdent([string]$Ident) {
     $m = [regex]::Match($Ident, '^(.*)<-?\d+\{([0-9A-Fa-f]{32})\}?$')
     if (-not $m.Success) { return [pscustomobject]@{ Path = ''; Cid = '' } }
@@ -207,7 +209,7 @@ function Test-HarnessLearnReport {
             $Ident = Split-HarnessFxIdent ([string]$Report["${k}ident"])
             if (-not $Ident.Path) { $fail.Add("$label has no VST3 fx_ident") }
             else {
-                if (-not (& $same $Ident.Path $row.Binary)) { $foreign.Add("$label was loaded from $(Hide-HarnessPaths $Ident.Path), not from the private copy") }
+                if (-not (& $same $Ident.Path (Get-HarnessIdentPath $row.Binary))) { $foreign.Add("$label was loaded from $(Hide-HarnessPaths $Ident.Path), not from the private copy") }
                 if ($Ident.Cid -cne $row.Info.Cid) { $fail.Add("$label class ID in fx_ident is $($Ident.Cid), $(Get-HarnessClassSays $row.Info) $($row.Info.Cid)") }
             }
         }
@@ -409,7 +411,7 @@ function Read-HarnessParamListing {
         if ([string]$Report["${q}name"] -cne [string]$Report["${Key}name"]) { $problems.Add("$label was added as '$($Report["${q}name"])', not as '$($Report["${Key}name"])'"); continue }
         $sid = [string]$Report["${q}ident"]
         $parts = Split-HarnessFxIdent $sid
-        $proven = $Jsfx ? ($sid -ceq $Jsfx.Ident) : [bool]($Installed -and $parts.Path -and (& $same $parts.Path $Installed.Binary) -and $parts.Cid -ceq $Installed.Info.Cid)
+        $proven = $Jsfx ? ($sid -ceq $Jsfx.Ident) : [bool]($Installed -and $parts.Path -and (& $same $parts.Path (Get-HarnessIdentPath $Installed.Binary)) -and $parts.Cid -ceq $Installed.Info.Cid)
         if (-not $proven) { $problems.Add("$label is not the plugin that was learned (fx_ident names another binary, class ID or effect)"); continue }
         $at = [string]$Report["${q}index"]
         if ($at -ceq 'missing') { $notFound.Add($swept[$s - 1]); continue }
@@ -516,7 +518,7 @@ function Read-HarnessClassListing {
     for ($k = 1; $k -le [int]$countText; $k++) {
         $q = "c${k}_"
         $entryFile = [string]$Report["${q}ident"]
-        $id = @($Installed.get_Keys() | Where-Object { & $same $entryFile $Installed[$_].Binary } | Select-Object -First 1)
+        $id = @($Installed.get_Keys() | Where-Object { & $same $entryFile (Get-HarnessIdentPath $Installed[$_].Binary) } | Select-Object -First 1)
         if (-not $id.Count) { continue }
         $row = $Installed[$id[0]]; $got = $by[$id[0]]
         $reaperName = [string]$Report["${q}name"]
@@ -528,7 +530,7 @@ function Read-HarnessClassListing {
         $why = if ($Report.ContainsKey("${q}shared")) { "REAPER shows the name $label for another installed effect too, so it was not added (REAPER could load that one)" }
         elseif ($idx -cnotmatch '^\d+$') { "$label could not be added by its name (index '$idx')" }
         elseif ([string]$Report["${q}fxname"] -cne $reaperName) { "$label was added as '$($Report["${q}fxname"])' (another plugin matched the name)" }
-        elseif (-not $parts.Path -or -not (& $same $parts.Path $row.Binary)) { "$label was added from another file than the private copy (fx_ident)" }
+        elseif (-not $parts.Path -or -not (& $same $parts.Path (Get-HarnessIdentPath $row.Binary))) { "$label was added from another file than the private copy (fx_ident)" }
         elseif ($nparams -cnotmatch '^\d{1,5}$') { "$label has no parameter count" }
         else { '' }
         if ($why) { $got.Whys.Add($why); continue }
@@ -584,12 +586,12 @@ function Get-HarnessClassListing {
 }
 
 # The launch of a class listing (Lua step _classes, labelled classes) and what it showed (Get-HarnessClassListing). The
-# job names the private binary of each plugin being listed (Ctx.Installed, in the order of the configuration). The launch
+# job names the private binary of each plugin being listed, as REAPER does (Ctx.Installed, in the order of the configuration). The launch
 # is not told -Plugins: REAPER may leave a plugin out of its list, so which ones it loads is not known beforehand.
 function Invoke-HarnessClassListing {
     param([Parameter(Mandatory)]$Ctx, [scriptblock]$SameFile = $null)
     $same = $SameFile ?? ${function:Test-HarnessSameFile}
-    $binaries = @($Ctx.Config.Plugins.get_Keys() | Where-Object { $Ctx.Installed.ContainsKey($_) } | ForEach-Object { $Ctx.Installed[$_].Binary })
+    $binaries = @($Ctx.Config.Plugins.get_Keys() | Where-Object { $Ctx.Installed.ContainsKey($_) } | ForEach-Object { Get-HarnessIdentPath $Ctx.Installed[$_].Binary })
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name '_classes' -Step classes -Label 'classes' -Job @{ binaries = $binaries; max = $script:ClassMax } `
         -TimeoutSec ([double]$Ctx.Limits.learnTimeoutSec)
     $reported = $lua.Why ? $null : (Read-HarnessClassListing -Report $lua.Result -Installed $Ctx.Installed -SameFile $same)

@@ -349,7 +349,7 @@ function steps.learn()
     end
 end
 
--- job.binaries: the full paths of the private binaries of the plugins being listed; job.max: how many entries to read
+-- job.binaries: the full paths of the private binaries (on macOS: bundles) of the plugins being listed; job.max: how many entries to read
 -- at most. EnumInstalledFX(i) gives ok, name, ident (the plugin's file) and ends with ok false. An entry whose ident,
 -- slashes made backslashes and compared without regard to case, is none of job.binaries is never added and nothing of
 -- it is written, not even a count: it is the machine's, or a plugin another configuration left in the private

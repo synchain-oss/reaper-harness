@@ -5,7 +5,8 @@
 #       the Audio Module Classes (audio processors) of the bundle's Contents\Resources\moduleinfo.json: Name, Vendor,
 #       Version, Cid each; $null without that file; throws "PLUGIN: ..." when it is unreadable or a class is incomplete
 #   Get-HarnessBundleBinary -Bundle <dir>
-#       Contents\x86_64-win\<name>.vst3 inside the bundle (the file Windows actually loads)
+#       Contents\x86_64-win\<name>.vst3 inside the bundle (the file Windows actually loads); on macOS Contents/MacOS/ and
+#       the name its Info.plist gives, thrown as "PLUGIN: ..." when that cannot be told
 #   Select-HarnessPluginClass / Get-HarnessPluginEntry
 #       the class a plugin is tested as (moduleinfo.json and the configured class), and a configured plugin as it is in
 #       -PluginDir: a bundle directory or a single .vst3 file, its binary and class, or why it cannot be used
@@ -41,10 +42,38 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Json.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 
 function Stop-Plugin([string]$Why) { throw [System.InvalidOperationException]::new("PLUGIN: $Why") }
 
+# A property list that is not kept as text, as text
+function Get-PropertyListText([string]$listFile) {
+    $converted = & /usr/bin/plutil -convert xml1 -o - -- $listFile
+    if ($LASTEXITCODE -ne 0) { throw "plutil ended with exit code $LASTEXITCODE" }
+    $converted -join "`n"
+}
+
+# What Contents/Info.plist of a bundle says its program is called (CFBundleExecutable of the outermost dictionary). The
+# file comes with the plugin, so nothing it refers to is read, and the name has to be one of a file in Contents/MacOS.
+function Get-MacProgramName([string]$Bundle) {
+    $leaf = Split-Path -Leaf $Bundle
+    $listFile = [IO.Path]::Join($Bundle, 'Contents/Info.plist')
+    if (-not [IO.File]::Exists($listFile)) { Stop-Plugin "$leaf has no Contents/Info.plist, so it is no bundle for macOS" }
+    try {
+        $bytes = [IO.File]::ReadAllBytes($listFile)
+        if ([Text.Encoding]::Latin1.GetString($bytes).StartsWith('bplist', [StringComparison]::Ordinal)) { $bytes = [Text.Encoding]::UTF8.GetBytes((Get-PropertyListText $listFile)) }
+        $rules = [Xml.XmlReaderSettings]::new(); $rules.DtdProcessing = 'Ignore'; $rules.XmlResolver = $null
+        $list = [Xml.XmlDocument]::new(); $list.XmlResolver = $null
+        $list.Load([Xml.XmlReader]::Create([IO.MemoryStream]::new($bytes), $rules))
+        $given = @($list.SelectNodes("/plist/dict/key[.='CFBundleExecutable']/following-sibling::*[1][self::string]"))
+    } catch { Stop-Plugin "$leaf Contents/Info.plist cannot be read: $($_.Exception.GetBaseException().Message)" }
+    $program = ($given.Count -eq 1) ? $given[0].InnerText : ''
+    if (-not $program -or $program -in '.', '..' -or $program -match '[/\\\p{Cc}]') { Stop-Plugin "$leaf Contents/Info.plist does not name its program (CFBundleExecutable)" }
+    $program
+}
+
 function Get-HarnessBundleBinary([Parameter(Mandatory)][string]$Bundle) {
+    if (Test-HarnessMac) { return [IO.Path]::Join($Bundle, 'Contents/MacOS', (Get-MacProgramName $Bundle)) }
     $leaf = Split-Path -Leaf $Bundle
     Join-Path $Bundle (Join-Path 'Contents/x86_64-win' $leaf)
 }
@@ -164,7 +193,7 @@ function Get-HarnessResourceCheck([Parameter(Mandatory)][string]$Source) {
 }
 
 # A configured VST3 plugin as it is in PluginDir (nothing is written): Layout 'bundle' (a directory) or 'file' (a
-# single .vst3 file, its own binary), Source, Binary, and its class (Select-HarnessPluginClass): Info, Why ('' or why it
+# single .vst3 file, its own binary; not on macOS), Source, Binary, and its class (Select-HarnessPluginClass): Info, Why ('' or why it
 # cannot be used), NoClass. A link or junction, the entry itself or anything in it, is refused as for any input.
 function Get-HarnessPluginEntry([Parameter(Mandatory)][string]$PluginDir, [Parameter(Mandatory)]$Plugin) {
     $src = Join-Path $PluginDir $Plugin.Bundle
@@ -177,8 +206,12 @@ function Get-HarnessPluginEntry([Parameter(Mandatory)][string]$PluginDir, [Param
     if ($walk.Unreadable) { return & $no "$($Plugin.Bundle) holds $($walk.Unreadable), which cannot be listed" }
     $isDir = $item -is [IO.DirectoryInfo]
     $entry.Layout = $isDir ? 'bundle' : 'file'
-    $entry.Binary = $isDir ? (Get-HarnessBundleBinary $src) : $src
-    if (-not (Test-Path -LiteralPath $entry.Binary -PathType Leaf)) { return & $no "$($Plugin.Bundle) has no Windows binary (Contents\x86_64-win\$($Plugin.Bundle))" }
+    $mac = Test-HarnessMac
+    if ($mac -and -not $isDir) { return & $no "$($Plugin.Bundle) is a single file; on macOS a VST3 plugin is a bundle, which is a directory" }
+    try { $entry.Binary = $isDir ? (Get-HarnessBundleBinary $src) : $src } catch { return & $no ($_.Exception.Message -replace '^PLUGIN: ', '') }
+    $isThere = Test-Path -LiteralPath $entry.Binary -PathType Leaf
+    if ($mac -and -not $isThere) { return & $no "$($Plugin.Bundle) has no macOS program (Contents/MacOS/$(Split-Path -Leaf $entry.Binary))" }
+    if (-not $isThere) { return & $no "$($Plugin.Bundle) has no Windows binary (Contents\x86_64-win\$($Plugin.Bundle))" }
     try { $found = $isDir ? (Read-HarnessModuleInfo $src) : $null } catch { return & $no ($_.Exception.Message -replace '^PLUGIN: ', '') }
     $sel = Select-HarnessPluginClass $found ($Plugin.PSObject.Properties['Class'] ? $Plugin.Class : $null) $Plugin.Bundle
     $entry.Info = $sel.Info; $entry.Why = $sel.Why; $entry.NoClass = $sel.NoClass
@@ -220,7 +253,8 @@ function Copy-HarnessResource([string]$PluginDir, [string]$Into, [string]$Name) 
 # Plugins: the Plugins table of a normalised configuration (id -> @{ Id; Kind; Bundle; Class; Resources; ... }); JSFX
 # are left to Install-HarnessJsfx. AnyClass: a plugin refused only for want of a configured class is installed too,
 # with Info $null (run.ps1 -List classes). Returns rows with Id, Bundle, Layout ('bundle' or 'file'), Source, Private
-# (the copy in the private plugins directory), Binary (private binary), BinaryLeaf, Sha256 (of the binary, full), Info
+# (the copy in the private plugins directory), Binary (private binary), BinaryLeaf (its Get-HarnessModuleName), Sha256
+# (of the binary, full), Info
 # (the class in use) and Resources (the evidence of each resource; one listed by several plugins is copied once).
 # The resources an earlier install copied (their names are kept in Data\reaper-harness\resources.txt) are removed
 # first, so a plugin never finds a resource beside it that this configuration does not list.
@@ -248,7 +282,7 @@ function Install-HarnessPlugins {
                 if (-not $copied.ContainsKey($key)) { $copied[$key] = Copy-HarnessResource $PluginDir $target $n }
                 $copied[$key]
             })
-        [pscustomobject]@{ Id = $p.Id; Bundle = $p.Bundle; Layout = $e.Layout; Source = $e.Source; Private = $dst; Binary = $privateBin; BinaryLeaf = (Split-Path -Leaf $privateBin); Sha256 = $sha; Info = $e.Info; Resources = $res }
+        [pscustomobject]@{ Id = $p.Id; Bundle = $p.Bundle; Layout = $e.Layout; Source = $e.Source; Private = $dst; Binary = $privateBin; BinaryLeaf = (Get-HarnessModuleName $privateBin); Sha256 = $sha; Info = $e.Info; Resources = $res }
     }
     , @($rows)
 }
