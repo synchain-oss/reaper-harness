@@ -4282,7 +4282,8 @@ function Get-ExampleCases([string]$RepoRoot) {
     & $add 'example: the routing layout names its tracks as the template does' $false (($routingNames -join ',') -ceq 'Bus,Vox 1,Vox 2,Vox 3')
     $againRows = @($exampleConf.Scenarios | Where-Object { $_.id -ceq 'routing-repeat' })
     & $add 'example: the repeat of the routing layout only reports its vocal stems and still judges the master by its level' $false (
-        $againRows.Count -eq 1 -and $againRows[0].compare.Kind -ceq 'repeat' -and $againRows[0].maxDiffDb -eq 12 -and $againRows[0].rmsChangeDb -and
+        $againRows.Count -eq 1 -and $againRows[0].compare.Kind -ceq 'repeat' -and $againRows[0].maxDiffDb -eq 12 -and
+        (@($againRows[0].rmsChangeDb.get_Values() | ForEach-Object { "$($_.Key) $($_.Min) $($_.Max)" }) -join ',') -ceq 'L -0.5 0.5,R -0.5 0.5' -and
         (@($againRows[0].stems | ForEach-Object { "$($_.Track)=$($_.Criteria.maxDiffDb)" }) -join ',') -ceq 'Vox 1=report,Vox 2=report,Vox 3=report')
     $fsvFile = Join-Path $RepoRoot 'examples/file-source-variants/reaper-harness.json'
     $fsvText = [IO.File]::ReadAllText($fsvFile)
