@@ -21,6 +21,9 @@ runs: the scan cache in it makes later starts fast.
 The first launch in a new directory makes REAPER scan the plugin path. With the scan shield (see SAFETY.md) it does
 not load third-party plugins, but it still lists them, which can take a minute on a machine with many plugins.
 
+Give the directory a path of plain ASCII letters. In one with other letters (`D:\é`) REAPER 7.82 did not take the plugins
+from the private plugins directory, and such a run ends INCOMPLETE.
+
 ## 2. Write a configuration
 
 Start from `tests/fixtures/config.json` and [CONFIG.md](CONFIG.md). Check it without REAPER:

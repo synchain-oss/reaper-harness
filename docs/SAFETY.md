@@ -601,8 +601,10 @@ plugins directory (`*.vst3` bundles and files, `*.dll`) an empty, current entry 
 Only the private cache is written; the plugins and the system directories are only listed. The key is the file
 name with every character other than ASCII letters, digits and `.` replaced by `_`; the stamp is the binary's last
 write time as FILETIME in little-endian hex. Names with non-ASCII characters have no known key and are counted as
-`unshielded` in the result. CLAP plugins are not shielded; the result lists every `.vst3` and `.clap` module seen
-loaded, so a third-party plugin in the process is visible.
+`unshielded` in the result. The directories are read out of the private `reaper.ini` as UTF-8, the way REAPER 7.82 reads
+them; a plugin path that is not UTF-8 stops the run before REAPER starts, because what is in such a directory could not
+be shielded. *Cases: `scan directories:`, `plugin path:`.* CLAP plugins are not shielded; the result lists every `.vst3`
+and `.clap` module seen loaded, so a third-party plugin in the process is visible.
 
 ## Learning the plugin blocks
 

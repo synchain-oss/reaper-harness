@@ -482,13 +482,15 @@ $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\C
 $script:IniBlanks = [char[]]" `t`r"
 
 # The plugin path as the pinned private ini has it. The ini is read and written one character per byte, so that every byte
-# of it stays. On macOS a path in it is UTF-8 and has to be made out of those bytes, or a directory with an accent in its
-# name is not found and what is in it not shielded; Set-HarnessPluginPath does the opposite before it writes.
+# of it stays. A path in it is UTF-8 (seen with REAPER 7.82 on Windows and 7.86 on macOS) and has to be made out of those
+# bytes, or a directory with an accent in its name is not found and what is in it not shielded; Set-HarnessPluginPath does
+# the opposite before it writes. What REAPER makes of other bytes is not known, so those stop the run.
 function Get-IniPluginPath([string]$PathKey) {
-    $ini = [IO.File]::ReadAllText((Join-Path (Get-HarnessPinnedCfgDir) 'reaper.ini'), [Text.Encoding]::Latin1)
+    $ini = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path (Get-HarnessPinnedCfgDir) 'reaper.ini')))
     $m = [regex]::Match($ini, "(?im)^$PathKey=(.*)`$")
     $kept = $m.Success ? $m.Groups[1].Value : ''
-    if (Test-HarnessMac) { $kept = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) }
+    try { $kept = [Text.UTF8Encoding]::new($false, $true).GetString([Text.Encoding]::Latin1.GetBytes($kept)) }
+    catch { Stop-Plugin "$PathKey in the private reaper.ini is not UTF-8, so the directories in it cannot be told: write it again in UTF-8, or take the line out" }
     $kept.Trim($script:IniBlanks) # after it, and of these only: any other space is part of a name, or the last byte of a letter
 }
 
@@ -496,8 +498,7 @@ function Get-IniPluginPath([string]$PathKey) {
 function Set-HarnessPluginPath {
     $places = Get-ScanPlaces
     $value = Get-HarnessPluginPathValue -Current (Get-IniPluginPath $places.PathKey) -Private (Join-Path (Get-HarnessPinnedCfgDir) 'plugins') -System $places.System
-    if (Test-HarnessMac) { $value = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($value)) }
-    Set-HarnessIniValue -Section REAPER -Key $places.PathKey -Value $value
+    Set-HarnessIniValue -Section REAPER -Key $places.PathKey -Value ([Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($value)))
 }
 
 # The directories REAPER scans for VST plugins: the vstpath64 of the private ini plus the two system VST3 directories

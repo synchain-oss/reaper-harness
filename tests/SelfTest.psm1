@@ -2782,6 +2782,27 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'scan directories: the root of a drive in vstpath64 is that root, with or without its separator, and never the current directory there' $true (
         @($rootDirs | Where-Object { $_ -ceq $scanRoot }).Count -eq 1 -and @($rootDirs | Where-Object { $_ -ieq $scanCfg }).Count -eq 0)
     & $add 'scan directories: any other directory is listed once, without the separators at its end' $false (@($rootDirs | Where-Object { $_ -like "$scanOther*" }).Count -eq 1 -and $scanOther -cin $rootDirs)
+    # The ini in bytes: REAPER has UTF-8 in it
+    $iniMod = (Get-Command Set-HarnessPluginPath).Module; $keyHere = & $iniMod { (Get-ScanPlaces).PathKey }
+    $pinnedHere = { $scanCfg }.GetNewClosure() # made here: a closure only takes the variables of the scope it is made in
+    $inScanCfg = { param([scriptblock]$Doing) Invoke-WithModuleStub 'Get-HarnessForeignScanDirs' 'Get-HarnessPinnedCfgDir' $pinnedHere $Doing }
+    $farDir = Join-Path $scanRoot "Pl$([char]0xFC)gins $([char]0x97F3) l$([char]0xE0)" # its last byte is a space (A0) to whoever reads byte by byte
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($false))
+    $farDirs = & $inScanCfg { Get-HarnessForeignScanDirs }
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($true))
+    $farMarked = & $inScanCfg { Get-HarnessForeignScanDirs }
+    & $add 'scan directories: one with other letters than ASCII in its name is looked into, also when the ini begins with a byte order mark' $true ($farDir -cin $farDirs -and $farDir -cin $farMarked)
+    $iniPuts = [Collections.Generic.List[string]]::new()
+    $notePut = { param($Section, $Key, $Value) $iniPuts.Add($Value) }.GetNewClosure()
+    $null = & $inScanCfg { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: such a directory is written back byte for byte as it was' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).StartsWith("$farDir;", [StringComparison]::Ordinal))
+    $farCfg = Join-Path $Tmp "cfg $([char]0x97F3) $([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($farCfg); [IO.File]::WriteAllText((Join-Path $farCfg 'reaper.ini'), "[REAPER]`n")
+    $iniPuts.Clear(); $pinnedFar = { $farCfg }.GetNewClosure()
+    $null = Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Get-HarnessPinnedCfgDir' $pinnedFar { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: the private plugins directory is written as UTF-8 too' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).EndsWith((Join-Path $farCfg 'plugins'), [StringComparison]::Ordinal))
+    [IO.File]::WriteAllBytes((Join-Path $scanCfg 'reaper.ini'), [Text.Encoding]::Latin1.GetBytes("[REAPER]`n$keyHere=$($scanRoot)Pl$([char]0xFC)gins`n"))
+    $otherBytes = try { $null = & $inScanCfg { Get-HarnessForeignScanDirs }; 'nothing' } catch { $_.Exception.Message }
+    & $add 'plugin path: one that is not UTF-8 stops the run and says which line it is' $true ($otherBytes -clike "PLUGIN: $keyHere in the private reaper.ini is not UTF-8*")
     # Plugin path order
     $pv = { param($cur) Get-HarnessPluginPathValue -Current $cur -Private 'P:\cfg\plugins' }
     & $add 'plugin path: the private plugins directory is last, after both system VST3 directories (written even when missing)' $false ((& $pv '') -ceq '%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
@@ -7829,7 +7850,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
-    'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
+    'Get-RenderCases' = 37; 'Get-PluginCases' = 58; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 11 : 37) # nor a process list or programs like these
