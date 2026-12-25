@@ -984,6 +984,39 @@ function New-Facts([hashtable]$Set = @{}) {
     $f
 }
 
+# ---------------------------------------------------------------- waiting for a GUI lock
+# Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits for it.
+function Get-LockCases {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    # Free because it was given back. One whose thread ended without doing that is free as well, but abandoned
+    $givenBack = { param([string]$MutexName)
+        $free = [Threading.Mutex]::new($false, $MutexName); $left = $false
+        try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
+    $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
+    $waiting = { param([double]$AtMost)
+        $shell = [powershell]::Create()
+        $null = $shell.AddScript('param($Path, $Names, $AtMost) Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
+        $job = $shell.BeginInvoke()
+        $limit = [DateTime]::UtcNow.AddSeconds(60)
+        while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+        [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
+    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    try {
+        $halt = & $waiting 1800
+        $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
+        $atOnce = $stopping.AsyncWaitHandle.WaitOne(20000)
+        & $add 'locks: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already' $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
+        $w = & $waiting 0.6
+        $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+        $w = & $waiting 60
+    } finally { $holder.ReleaseMutex(); $holder.Dispose() }
+    $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
+    $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+    & $add 'locks: the wait ends without the lock at its time limit, and with it as soon as that is given back' $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
+    $cases
+}
+
 function Get-HostCases {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
@@ -7652,7 +7685,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-LockCases' = 2; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
 }
@@ -7752,7 +7785,7 @@ function Invoke-HarnessSelfTest {
         }
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
-            { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
+            { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
