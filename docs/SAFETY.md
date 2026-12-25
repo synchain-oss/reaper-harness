@@ -107,7 +107,9 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   the harness runs in). Without that a dialog cannot be told from a window that shows progress: REAPER is left to its time
   limit, and the reason says that there was one. When the windows cannot be listed at all, over a remote login for one,
   nothing is started, and a launch it happens to is ended. A dialog on another desktop (Space) is not in the list, and is
-  left to the time limit too. Shots of a window are refused. *Cases: `mac process:`, `mac run:`.*
+  left to the time limit too. Shots of a window are refused. That the titles and levels of these windows are the ones written
+  here, and that the empty project keeps the save prompt away, has not been seen with the harness on a Mac yet, and has to
+  be before the refusal is lifted. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
