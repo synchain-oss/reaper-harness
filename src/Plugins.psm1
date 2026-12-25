@@ -443,6 +443,7 @@ function Update-HarnessScanCacheText {
     [pscustomobject]@{ Text = ($out -join $eol) + $eol; Added = $added; Replaced = $replaced; Removed = $removed }
 }
 
+# That of the Mac, also for a PowerShell that runs under Rosetta: .NET asks for that
 function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
 
 # What REAPER has for its scan on this platform: PathKey (the plugin path in reaper.ini), Cache (the file), System (the

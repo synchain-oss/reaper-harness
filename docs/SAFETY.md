@@ -84,7 +84,8 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
   private plugins directory is last in the path. A directory that is there and cannot be listed is counted once as not
   shielded. A Mac without Apple silicon is refused: what REAPER calls these there is
-  not known. *Cases: `mac scan:`.*
+  not known. That such a line keeps REAPER from loading the plugin, and that the time it goes by is that of the bundle, has
+  not been seen on a Mac yet, and has to be before the refusal is lifted. *Cases: `mac scan:`.*
 - REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
   `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
   `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
@@ -98,10 +99,15 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
   counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
   makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
-- Windows and dialogs are not looked at: finding them by process ID has no equivalent yet. A dialog that holds up REAPER,
-  the evaluation reminder too, lets the launch run into its time limit: it is ended by its process ID and INCOMPLETE, and is
-  not started again. Nothing is clicked. Shots of a window are refused. This is one of the guards named above: as long as it
-  has no equivalent, with self-test cases and proven on a real Mac, the refusal stays. *Cases: `mac process:`, `mac run:`.*
+- Dialogs are found by the process ID in the list macOS has of the windows on the screen: those of REAPER from the level
+  of modal panels (8) up to that of pop-up menus (101), where menus and tooltips begin. They are judged by their titles as
+  [below](#dialogs), the evaluation reminder with its one new start too, but nothing is clicked or closed there. So the
+  save prompt would be a stuck dialog like any other; it does not come up, because the driver changes to an empty project
+  before it quits, which asks nothing. macOS tells the titles only to a program that may record the screen (the terminal
+  the harness runs in). Without that a dialog cannot be told from a window that shows progress: REAPER is left to its time
+  limit, and the reason says that there was one. When the windows cannot be listed at all, over a remote login for one,
+  nothing is started, and a launch it happens to is ended. A dialog on another desktop (Space) is not in the list, and is
+  left to the time limit too. Shots of a window are refused. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

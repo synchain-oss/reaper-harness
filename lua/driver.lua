@@ -283,7 +283,7 @@ local steps = {}
 -- parameter is set (a latency can depend on them). An entry with list = true is listed after the save (listParams),
 -- one with sweep is swept (sweepParams): the saved blocks are those of a plain learn. An error there is that entry's
 -- fx<n>_lerror (listing) or fx<n>_serror (sweep, so one does not overwrite the other), not the step's. Quitting
--- then brings up the save prompt, which the runner answers No.
+-- then brings up the save prompt, which the runner answers No (on macOS nothing is asked, see quit).
 function steps.learn()
     if job.project then
         openAndWait(job.project)
@@ -772,11 +772,22 @@ local function run()
     step()
 end
 
+-- File: Quit REAPER. A modified project brings up the save prompt, and on Windows the runner answers No. On macOS nobody
+-- does: there job.harnessBlank is an empty project, opened first without a question, so that nothing is left to be saved. The
+-- plugins of the project before get a moment to go away, but only the coroutine can wait.
+local function quit(canWait)
+    if job.harnessBlank then
+        reaper.Main_openProject("noprompt:" .. job.harnessBlank)
+        if canWait then wait(1.0) end
+    end
+    reaper.Main_OnCommand(40004, 0)
+end
+
 local co = coroutine.create(function()
     local ok, err = pcall(run)
     if not ok then put("error", tostring(err)) end
     flushResult()
-    reaper.Main_OnCommand(40004, 0) -- File: Quit REAPER (a modified project brings up the save prompt; the runner answers No)
+    quit(true)
 end)
 
 local function pump()
@@ -784,7 +795,7 @@ local function pump()
     if not ok then
         put("error", "driver: " .. tostring(err))
         pcall(flushResult)
-        reaper.Main_OnCommand(40004, 0)
+        quit(false)
     elseif coroutine.status(co) ~= "dead" then
         reaper.defer(pump)
     end

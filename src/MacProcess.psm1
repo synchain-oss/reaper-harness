@@ -101,9 +101,10 @@ function Stop-MacOrphan([Diagnostics.Process]$opener, [string]$Mark, [datetime]$
     Write-LeftBehind "stopped while REAPER was being started, and a REAPER with the private configuration may be running: $why"
 }
 
-# Info: how REAPER would be started directly (its .app, the arguments, the environment). Refused before anything is asked
-# or started: a path the list of processes may spell in another way. Apart from that nothing throws: { Process; Why }, and
-# without a Process a REAPER with this configuration may run, this one or, when nothing was started, an earlier one.
+# Info: how REAPER would be started directly (its .app, the arguments, the environment, which open passes on to what it
+# opens: open(1), and docs/validation/2026-12-25-reaper-on-macos.md). Refused before anything is asked or started: a path
+# the list of processes may spell in another way. Apart from that nothing throws: { Process; Why }, and without a Process a
+# REAPER with this configuration may run, this one or, when nothing was started, an earlier one.
 function Start-HarnessMacReaper([Diagnostics.ProcessStartInfo]$Info, [string]$Mark, [double]$WaitSec = 30, [double]$BeforeSec = 10) {
     if ($Mark -cmatch '[^ -\[\]-~]') { throw [System.InvalidOperationException]::new('REFUSED: the path of the configuration directory may only have plain ASCII characters and no backslash on macOS: the list of processes may spell others differently, and REAPER is found by this path') }
     $untold = { param([string]$Because) [pscustomobject]@{ Process = $null; Why = $Because } }

@@ -1,7 +1,7 @@
 # Notes: what is known of REAPER for macOS
 
 **Not a validation of the harness.** It refuses to run on macOS and was not used here. These notes, of 2026-12-25, say what
-the code written for macOS rests on, so that it can be checked and repeated. They come from two places.
+the code written for macOS rests on, so that it can be checked and repeated. They come from three places.
 
 ## One session on one Mac
 
@@ -41,8 +41,22 @@ Two things came up besides. Each of the three has 29 or 30 units of macOS itself
 `/System/Library/Components`: REAPER looks at those too. And a few codes are not four printable characters; the harness writes
 no line for such a unit and counts it as not shielded.
 
+## What another tool has on record
+
+[ReaProof](https://github.com/b451c/reaproof), an open source tool that drives REAPER on macOS, says in its source what its
+authors saw with REAPER 7.75. The harness relies on three of these points:
+
+- `open` passes its environment on to the REAPER it starts: variables set for `open` were read back there with `os.getenv`.
+  The manual page open(1) says the same.
+- Modal dialogs (a message box, the panel of a ReaScript error) are windows at level 8, that of modal panels. The main window
+  is at 0, and some small windows REAPER keeps ready are at 1. The window of a plugin scan is at 8 as well.
+- A changed project brings up the save prompt when REAPER quits, and nothing goes on until it is answered. Opening an empty
+  project with `noprompt:` first avoids it.
+
 ## Not known
 
+- Whether the titles of these windows are those REAPER has on Windows, at which level its render window is, and whether
+  REAPER has windows between the levels of modal panels and pop-up menus that hold nothing up.
 - Whether a line with nothing but a time stamp keeps REAPER for macOS from loading that VST plugin. It does on Windows, and
   others have found it to on macOS; neither the session nor the published files show it.
 - Whether REAPER takes the time of the bundle or of a file in it. The bundle is what others found and what the harness uses.
