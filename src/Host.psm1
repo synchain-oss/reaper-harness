@@ -116,10 +116,11 @@ function Get-HarnessModalVerdict {
 }
 
 # A title may contain a project path, and a path may contain spaces (a user name, for one), so nothing short of the
-# next double quote or the end of the title can be taken for its end: from a drive letter, \\ or // up to there it
-# becomes <path>. Then the title is cut to 40 characters.
+# next double quote or the end of the title can be taken for its end: from its start (Get-HarnessPathPattern in
+# Guard.psm1) up to there it becomes <path>. Then the title is cut to 40 characters.
+$script:TitlePath = Get-HarnessPathPattern -WindowsBody '[^"]' -PosixEnds '"'
 function ConvertTo-HarnessSafeTitle([string]$Title) {
-    $t = $Title -replace '(?:[A-Za-z]:[\\/]|\\\\|//)[^"]*', '<path>'
+    $t = $Title -replace $script:TitlePath, '<path>'
     $t.Length -gt 40 ? $t.Substring(0, 40) : $t
 }
 
@@ -227,7 +228,8 @@ function Stop-HostRefuse([string]$Why) { throw [System.InvalidOperationException
 # WatchFiles: label -> path; when a file appears the process handle and memory counters are sampled once (the Lua
 # driver uses this to mark the start and end of a loop).
 # WatchModules: binary leaf names; on every poll the full paths of loaded modules with these names are collected
-# (Modules: leaf -> paths seen, ModuleScans: how many polls could read the module list). PluginModules: every
+# (Modules: leaf -> paths seen, ModuleScans: how many polls read the module list: one that got no list, or an empty one,
+# does not count, since the list of a running process always has its executable). PluginModules: every
 # loaded .vst3 / .clap binary seen during those polls, watched or not (shows whether any other plugin was loaded).
 # Launcher is for the self-test only: it receives the prepared ProcessStartInfo and returns the started Process.
 # Sampler and ModuleSampler are for the self-test only too: they replace Get-HarnessProcessSample and
@@ -308,8 +310,8 @@ function Invoke-HarnessHost {
             if ($KillAfterSec -gt 0 -and $now -ge $KillAfterSec) { $status = 'Killed'; break }
             if ($now -ge $TimeoutSec) { $status = 'Timeout'; break }
             if ($WatchModules.Count) {
-                $paths = $ModuleSampler ? (& $ModuleSampler $proc) : (Get-HarnessProcessModulePaths $proc)
-                if ($null -ne $paths) {
+                $paths = @(($ModuleSampler ? (& $ModuleSampler $proc) : (Get-HarnessProcessModulePaths $proc)) | Where-Object { $_ })
+                if ($paths.Count) {
                     $modScans++
                     foreach ($modPath in $paths) {
                         $leaf = [IO.Path]::GetFileName($modPath)

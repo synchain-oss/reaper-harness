@@ -41,23 +41,26 @@ function New-HarnessOutcome([string]$Status, [string]$Detail = '', $Facts = $nul
     [pscustomobject]$o
 }
 
-# Paths in any text that leaves the machine (result json, console) are masked, from a drive letter, \\ or // on. A path
-# can hold spaces, apostrophes, semicolons and commas (a user name, for one), so none of those ends it; what does is a
-# character no Windows file name can have (a double quote, < > | ? *, a colon that is not followed by a slash) or the end
-# of the line. So whatever follows an unquoted path on its line goes with it: a sentence cut short is the price, a user
-# name in a result file is not. A path in single quotes, the way .NET and PowerShell write them, ends at the last single
-# quote of that stretch that a blank, a punctuation mark or the end of the text follows, and the sentence around it stays,
-# unless a \ or / still comes after it on that line: then that quote was an apostrophe followed by a blank inside a name
-# ('D:\Jane O' Neil\x.wav' goes on past it), and the whole stretch is masked like an unquoted path, the rest of the line
-# with it. Any other single quote is an apostrophe in a name: with no closing quote the path is masked like an unquoted
-# one. What cannot be told apart: an apostrophe followed by a blank in the last part of a path, with no separator after
-# it on the line ('D:\a\Jane O' Neil.wav'), reads as the closing quote, and the end of that file name stays in the text.
-$script:PathStart = '(?:[A-Za-z]:[\\/]|\\\\|//)'
-$script:PathBody = '(?:[^"<>|?*:\r\n]|:[\\/])*'
-$script:QuoteEnd = '(?=[\s.,;:)\]]|$)(?![^\r\n]*[\\/])'
+# Paths in any text that leaves the machine (result json, console) are masked. Where one starts is in one place, for a
+# Windows and for a POSIX path: Get-HarnessPathPattern (Guard.psm1). A path can hold spaces, apostrophes, semicolons and
+# commas (a user name, for one), so none of those ends it; what does is a character no Windows file name can have (a double
+# quote, < > | ? *, a colon that is not followed by a slash) or the end of the line. A POSIX name can have all of those: only
+# a colon or a double quote ends such a path, and only where a message can go on after it (see that function). So whatever
+# follows an unquoted path on its line goes with it: a sentence cut short is the price, a user name in a result file is not.
+# A path in single quotes, the way .NET and PowerShell write them, ends at the last single quote of that stretch that a
+# blank, a punctuation mark or the end of the text follows, and the sentence around it stays, unless a \ or / still comes
+# after it on that line: then that quote was an apostrophe followed by a blank inside a name ('D:\Jane O' Neil\x.wav' goes
+# on past it), and the whole stretch is masked like an unquoted path, the rest of the line with it. Any other single quote
+# is an apostrophe in a name: with no closing quote the path is masked like an unquoted one. What cannot be told apart: an
+# apostrophe followed by a blank in the last part of a path, with no separator after it on the line
+# ('D:\a\Jane O' Neil.wav'), reads as the closing quote, and the end of that file name stays in the text. So does the end of
+# a last part of an unquoted POSIX path with a colon or a double quote before a blank or a digit (/tmp/take 10:30.wav); in
+# quotes it does not, the closing quote tells where the name ends.
+$script:AnyPath = Get-HarnessPathPattern -WindowsBody '[^"<>|?*:\r\n]|:[\\/]' -PosixEnds '":'
+$script:QuoteEnd = '(?=[\s.,;:)\]]|$)(?![^\\/\r\n]*[\\/])'
 function Hide-HarnessPaths([AllowNull()][string]$Text) {
     if (-not $Text) { return '' }
-    $Text -replace "'$($script:PathStart)$($script:PathBody)'$($script:QuoteEnd)", "'<path>'" -replace "$($script:PathStart)$($script:PathBody)", '<path>'
+    $Text -replace "'$($script:AnyPath)'$($script:QuoteEnd)", "'<path>'" -replace $script:AnyPath, '<path>'
 }
 
 # The same for the facts of an outcome, which an extension fills with whatever it likes: every string at any depth, keys
@@ -113,6 +116,7 @@ function New-HarnessContext {
         Dirs = [Collections.Generic.List[string]]::new() # probe and shot directories made in the work directory
         CaptureLeft = [Collections.Generic.List[string]]::new() # shot directories whose capture service did not stop in time, or whose host threw
         StillRunning = $null # set when the watchdog could not end a process: Pid, Label, Lock
+        Scenario = '' # the id of the scenario that is running, for the names of its launches in the module check
         Launcher = $null; ModuleSampler = $null; Stopper = $null # self-test only
         Api = $null # filled in below
     }
@@ -175,9 +179,11 @@ $script:KeptLocks = [Collections.Generic.List[object]]::new()
 # second reminder ends the launch like any stuck dialog. Each retry is listed in Ctx.Retries (the result has them).
 # A directory among Outputs (a probe directory) stays and must be empty. A launch that is not started again because of
 # what the first one left says why in NotRetried, which the reason of its row repeats (Get-HarnessHostFailure).
+# Plugins: the ids of the plugins this launch is given to load (none: @()), for the module check; $null, or an id that is
+# no plugin of the round: not known.
 function Invoke-HarnessLaunch {
-    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '', [string[]]$Outputs = @())
-    $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '', [string[]]$Outputs = @(), [AllowNull()][string[]]$Plugins = $null)
+    $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label -Plugins $Plugins
     if ($Run.Status -ceq 'Modal' -and $Run.Modal -ceq 'license-nag' -and -not $Run.StillRunning) {
         # What the first launch left behind must not be read as the second one's: when it cannot be removed, no retry
         # An output that is a directory (a probe directory) stays, and must be empty: the plugin is told its path again
@@ -187,9 +193,11 @@ function Invoke-HarnessLaunch {
             if (Test-Path -LiteralPath $f -PathType Container) { if (@(Get-ChildItem -LiteralPath $f -Force).Count) { return & $skip "the first launch wrote into $leaf" }; continue }
             if (Test-Path -LiteralPath $f) { try { Remove-Item -LiteralPath $f -Force } catch { return & $skip "$leaf of the first launch could not be deleted" } }
         }
-        $Ctx.Retries.Add([pscustomobject]@{ Label = $Label; Reason = 'license-nag' })
-        Write-Host "  [retry] $Label`: the evaluation licence reminder ended the launch; starting it once more"
-        $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label
+        # The label goes into the result and onto the console, and an extension names its launches as it likes
+        $shownLabel = Hide-HarnessPaths $Label
+        $Ctx.Retries.Add([pscustomobject]@{ Label = $shownLabel; Reason = 'license-nag' })
+        Write-Host "  [retry] $shownLabel`: the evaluation licence reminder ended the launch; starting it once more"
+        $Run = Invoke-HarnessLaunchOnce -Ctx $Ctx -HostArgs $HostArgs -Label $Label -Plugins $Plugins
     }
     $Run
 }
@@ -200,7 +208,7 @@ function Invoke-HarnessLaunch {
 # -Strict). The first problem, or $null. Pure.
 function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [string[]]$ReportNames = @()) {
     if ($null -eq $LaunchEnv) { return $null }
-    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    $root = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Work))
     foreach ($k in $LaunchEnv.get_Keys()) {
         $varName = [string]$k
         if ($varName -cne 'REAPER_HARNESS_JOB') { $why = Test-HarnessReportEnvName $varName -What 'the harness' -Strict:($varName -cnotin $ReportNames); if ($why) { return $why } }
@@ -214,8 +222,8 @@ function Test-HarnessLaunchEnvironment([hashtable]$LaunchEnv, [string]$Work, [st
 # the end), or ''. Pure. The values of the environment and the shot files of a launch are held to it.
 function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
     if (-not [IO.Path]::IsPathFullyQualified($Value)) { return 'not a full path' }
-    $full = [IO.Path]::GetFullPath($Value).TrimEnd('\', '/')
-    if (-not (Test-HarnessUnder $full $Inside) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
+    $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Value))
+    if (-not (Test-HarnessUnder $full $Inside -Required) -or $full -ieq $Inside) { return 'not a path inside the work directory' }
     ''
 }
 
@@ -223,7 +231,7 @@ function Get-HarnessWorkPathProblem([string]$Value, [string]$Inside) {
 # every entry has Req, Png, Done and Err, each a full path strictly inside the work directory, no two the same, all in
 # one directory. The first problem, or $null. Pure.
 function Test-HarnessLaunchCaptures([object[]]$Captures, [string]$Work) {
-    $root = [IO.Path]::GetFullPath($Work).TrimEnd('\', '/')
+    $root = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($Work))
     $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $parents = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($c in $Captures) {
@@ -241,7 +249,7 @@ function Test-HarnessLaunchCaptures([object[]]$Captures, [string]$Work) {
 }
 
 function Invoke-HarnessLaunchOnce {
-    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '')
+    param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][hashtable]$HostArgs, [string]$Label = '', [AllowNull()][string[]]$Plugins = $null)
     # Before anything is taken, so nothing has to be released; the scenario is INCOMPLETE through its caller's catch
     $why = Test-HarnessLaunchEnvironment ($HostArgs['Environment'] ?? @{}) $Ctx.Work @($Ctx['ReportEnvNames'] | Where-Object { $_ })
     if ($why) { throw "REAPER was not started: $why" }
@@ -277,7 +285,7 @@ function Invoke-HarnessLaunchOnce {
         # threw counts as one: whether its service stopped is not known
         try { $Run = Invoke-HarnessHost -ReaperExe $Ctx.Exe -WorkDir $Ctx.Work -Lock $lock @HostArgs @extra }
         catch { if ($shotDir -and $null -ne $Ctx['CaptureLeft']) { $Ctx.CaptureLeft.Add($shotDir) }; throw }
-        $Ctx.LaunchLog.Add([pscustomobject]@{ Label = $Label; Status = $Run.Status; Modules = $Run.Modules; PluginModules = @($Run.PluginModules) })
+        $Ctx.LaunchLog.Add([pscustomobject]@{ Label = $Label; Scenario = [string]$Ctx['Scenario']; Status = $Run.Status; Plugins = $Plugins; ModuleScans = $Run.ModuleScans; Modules = $Run.Modules; PluginModules = @($Run.PluginModules) })
         if ($shotDir -and $null -ne $Ctx['CaptureLeft'] -and $Run.PSObject.Properties['CaptureStopped'] -and $false -eq $Run.CaptureStopped) { $Ctx.CaptureLeft.Add($shotDir) }
         if ($Run.StillRunning) {
             $keepLock = $true
@@ -410,12 +418,19 @@ function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames
 # The directories among the values of probe variables: outputs a retry keeps, empty (Invoke-HarnessLaunch).
 function Get-HarnessEnvDirs([hashtable]$Values) { @($Values.get_Values() | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) }
 
+# The ids of the installed plugins a project file holds, by the class ID in their blocks (a learned block has it, and
+# REAPER keeps it when it saves). $null when the file cannot be read: then nobody knows.
+function Get-HarnessProjectPlugins($Ctx, [string]$Project) {
+    try { $projectText = [IO.File]::ReadAllText($Project) } catch { return $null }
+    , @($Ctx.Installed.get_Keys() | Where-Object { $projectText.Contains("{$($Ctx.Installed[$_].Info.Cid)}", [StringComparison]::OrdinalIgnoreCase) } | Sort-Object)
+}
+
 # Renders a project. Also: further files the render must produce (stems). Frames: the length they must have (a tail).
 # ProbeEnv: the probe variables of the scenario's own render (New-HarnessProbeRun), set for this REAPER only.
 function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Label = 'render', [string[]]$Also = @(), [long]$Frames = 0, [hashtable]$ProbeEnv = @{}) {
     $launchArgs = @{ ReaperArgs = @('-renderproject', $Project); TimeoutSec = [double]$Ctx.Limits.renderTimeoutSec }
     if ($ProbeEnv.Count) { $launchArgs.Environment = $ProbeEnv }
-    $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs $launchArgs -Outputs (@($Wav) + $Also + (Get-HarnessEnvDirs $ProbeEnv))
+    $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs $launchArgs -Outputs (@($Wav) + $Also + (Get-HarnessEnvDirs $ProbeEnv)) -Plugins (Get-HarnessProjectPlugins $Ctx $Project)
     $why = Get-HarnessHostFailure $Run
     if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames }
     [pscustomobject]@{ Run = $Run; Why = $why }
@@ -428,12 +443,13 @@ function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Lab
 # function when the launch throws (then nobody reads them). Outputs: further files the step writes, for the retry after
 # a licence reminder. Label: what the launch is called in Ctx.LaunchLog and Ctx.Retries (default: Step). ProbeEnv: as for
 # Invoke-HarnessRender (never deleted before the start: the copy is the plugin's input). Captures: the shots of the
-# step's held windows (Capture.psm1), the harness's own; their directory is among Outputs. Result: the key=value lines
-# as a hashtable.
+# step's held windows (Capture.psm1), the harness's own; their directory is among Outputs. Plugins: the ids of the
+# plugins the step loads, whether its project holds them or it adds them by name (Invoke-HarnessLaunch). Result: the
+# key=value lines as a hashtable.
 function Invoke-HarnessLuaStep {
     param([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Step, [hashtable]$Job = @{}, [hashtable]$Watch = @{},
           [double]$TimeoutSec = 0, [double]$KillAfterSec = 0, [hashtable]$ReportEnv = @{}, [string[]]$Copies = @(), [string[]]$Outputs = @(), [string]$Label = '', [hashtable]$ProbeEnv = @{},
-          [object[]]$Captures = @())
+          [object[]]$Captures = @(), [AllowNull()][string[]]$Plugins = $null)
     $jobFile = Join-Path $Ctx.Work "$Name.job.lua"
     $resultFile = Join-Path $Ctx.Work "$Name.result"
     $environment = @{ REAPER_HARNESS_JOB = $jobFile }
@@ -450,7 +466,7 @@ function Invoke-HarnessLuaStep {
     }
     if ($Captures.Count) { $launchHost.Captures = $Captures }
     try {
-        $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label ($Label ? $Label : $Step) -Outputs (@($resultFile) + @($Watch.get_Values()) + @($ReportEnv.get_Values()) + $Copies + @($Job['saveAs'] | Where-Object { $_ }) + $Outputs + (Get-HarnessEnvDirs $ProbeEnv)) -HostArgs $launchHost
+        $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label ($Label ? $Label : $Step) -Outputs (@($resultFile) + @($Watch.get_Values()) + @($ReportEnv.get_Values()) + $Copies + @($Job['saveAs'] | Where-Object { $_ }) + $Outputs + (Get-HarnessEnvDirs $ProbeEnv)) -HostArgs $launchHost -Plugins $Plugins
     } catch {
         # The error that ended the launch is what the caller gets, not one about a copy that could not be deleted
         foreach ($f in $Copies) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
@@ -684,7 +700,7 @@ function Invoke-HarnessReportRender($Ctx, $s, $r, $Layout, [hashtable]$ProbeEnv 
     $plan = Get-HarnessReportPlan -Plugins $Ctx.Config.Plugins -Layout $Layout -Work $Ctx.Work -Name $s.id
     $stemWavs = @($r.Stems.get_Values())
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step render -Job @{ project = $r.Project; wav = $r.Wav; reports = (ConvertTo-HarnessReportJob $plan) } -ReportEnv (Get-HarnessReportEnvironment $plan) `
-        -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -ProbeEnv $ProbeEnv -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
+        -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -ProbeEnv $ProbeEnv -Plugins $Layout.Plugins -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count 2 -ProcessId $lua.Run.Pid
     $why = $lua.Why
     if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames }
@@ -775,7 +791,7 @@ function Invoke-HarnessDeviceScenario($Ctx, $s) {
         if (Test-Path -LiteralPath $Job.saveAs) { Remove-Item -LiteralPath $Job.saveAs }
         $Ctx.Files.Add($Job.saveAs)
     }
-    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step device -Job $Job
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step device -Job $Job -Plugins $Layout.Plugins
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
     $bad = [Collections.Generic.List[string]]::new()
     $noEvidence = [Collections.Generic.List[string]]::new()
@@ -812,7 +828,7 @@ function Invoke-HarnessSaveReopenScenario($Ctx, $s) {
     if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy }
     $Ctx.Files.Add($copy)
     $Reads = Get-HarnessParamReads $Layout
-    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step savereopen -Job @{ project = $r.Project; saveAs = $copy; reads = (ConvertTo-LuaReads $Reads); cycles = $reopens }
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step savereopen -Job @{ project = $r.Project; saveAs = $copy; reads = (ConvertTo-LuaReads $Reads); cycles = $reopens } -Plugins $Layout.Plugins
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
     $bad = [Collections.Generic.List[string]]::new()
     $noEvidence = [Collections.Generic.List[string]]::new()
@@ -849,7 +865,7 @@ function Invoke-HarnessInstancesScenario($Ctx, $s) {
     $Watch = @{ warm = (Join-Path $Ctx.Work "$($s.id).warm"); loop = (Join-Path $Ctx.Work "$($s.id).loop") }
     $Names = @($s.plugins | ForEach-Object { $Ctx.AddNames.ContainsKey($_) ? $Ctx.AddNames[$_] : $Ctx.Names[$_] })
     if (@($Names | Where-Object { -not $_ }).Count) { return New-HarnessOutcome INCOMPLETE 'a plugin of this scenario has no learned name' }
-    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step instances -Watch $Watch -Job @{
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step instances -Watch $Watch -Plugins $s.plugins -Job @{
         project = $r.Project; names = $Names; cycles = [int]$s.cycles; warmup = [int]$s.warmup; play = [bool]$s.play; warmMark = $Watch.warm; loopMark = $Watch.loop
     }
     if ($lua.Why) { return New-HarnessOutcome INCOMPLETE $lua.Why }
@@ -904,7 +920,7 @@ function Invoke-HarnessTransportScenario($Ctx, $s) {
     $plan = Get-HarnessReportPlan -Plugins $Ctx.Config.Plugins -Layout $Layout -Work $Ctx.Work -Name $s.id
     $Job.reports = ConvertTo-HarnessReportJob $plan
     $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step transport -Job $Job -TimeoutSec (Get-HarnessTransportTimeout -Scenario $s -LuaTimeoutSec ([double]$Ctx.Limits.luaTimeoutSec) -Reports:([bool]$plan.Count)) `
-        -ReportEnv (Get-HarnessReportEnvironment $plan) -Copies (Get-HarnessReportCopies $plan (2 * $s.states.Count)) -Captures @($shotPlan ? $shotPlan.Shots : @()) -Outputs @($shotPlan ? $shotPlan.Dir : @())
+        -ReportEnv (Get-HarnessReportEnvironment $plan) -Copies (Get-HarnessReportCopies $plan (2 * $s.states.Count)) -Captures @($shotPlan ? $shotPlan.Shots : @()) -Outputs @($shotPlan ? $shotPlan.Dir : @()) -Plugins $Layout.Plugins
     $shotsStopped = ($lua.Run -and $lua.Run.PSObject.Properties['CaptureStopped']) ? $lua.Run.CaptureStopped : $null
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count (2 * $s.states.Count) -ProcessId $lua.Run.Pid
     $recorded = @(Get-ChildItem -LiteralPath $recordDir -Recurse -File -Force -ErrorAction SilentlyContinue)
@@ -950,7 +966,7 @@ function Invoke-HarnessTransportScenario($Ctx, $s) {
 # lock that is busy because another process took it right after ours was released cannot be told apart from ours not
 # being released: that is INCOMPLETE without the "free" text as well.
 function Invoke-HarnessHangScenario($Ctx, $s) {
-    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step hang -TimeoutSec ([double]$s.timeoutSec) -KillAfterSec ([double]$s.killAfterSec)
+    $lua = Invoke-HarnessLuaStep -Ctx $Ctx -Name $s.id -Step hang -TimeoutSec ([double]$s.timeoutSec) -KillAfterSec ([double]$s.killAfterSec) -Plugins @()
     if (-not $lua.Why) { return New-HarnessOutcome PASS 'the driver that should hang finished normally (the negative case did not take effect)' }
     if ($lua.Run.Status -in 'LockBusy', 'SkipMarker', 'Blocked') { return New-HarnessOutcome INCOMPLETE "$($lua.Why); the watchdog could not be checked" }
     if ($lua.Run.StillRunning) { return New-HarnessOutcome INCOMPLETE $lua.Why }
@@ -989,6 +1005,7 @@ function Invoke-HarnessScenario {
     $handler = $script:Handlers[$Scenario.kind]
     $ext = $Ctx.Kinds.ContainsKey($Scenario.kind) ? $Ctx.Kinds[$Scenario.kind] : $null
     $sw = [Diagnostics.Stopwatch]::StartNew()
+    $Ctx['Scenario'] = [string]$Scenario.id
     if (-not $handler -and -not $ext) { $o = New-HarnessOutcome INCOMPLETE "no handler for kind $($Scenario.kind)" }
     else {
         try {
@@ -997,6 +1014,7 @@ function Invoke-HarnessScenario {
             if ($null -eq $o -or $o.Status -cnotin 'PASS', 'FAIL', 'INCOMPLETE') { $o = New-HarnessOutcome INCOMPLETE "the handler of kind $($Scenario.kind) returned no valid outcome" }
         } catch { $o = New-HarnessOutcome INCOMPLETE "the scenario threw: $($_.Exception.Message -replace '\s+', ' ')" }
     }
+    $Ctx['Scenario'] = ''
     $o | Add-Member -NotePropertyName Seconds -NotePropertyValue ([math]::Round($sw.Elapsed.TotalSeconds, 1)) -PassThru -Force
 }
 

@@ -1,8 +1,10 @@
 # Usage
 
-Windows only, PowerShell 7.4 or later, an installed REAPER 7 (x64) and a REAPER licence under REAPER's own terms.
-The harness drives REAPER in a real desktop session; run it on a machine you are logged in to, not over SSH or as a
-scheduled task, and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs anywhere.
+Windows only, PowerShell 7.4 or later, an installed REAPER 7 (x64) and a REAPER licence under REAPER's own terms. The
+scripts start on Linux and macOS too, but refuse to run REAPER there ([SAFETY.md](SAFETY.md#windows-only)). The harness
+drives REAPER in a real desktop session; run it on a machine you are logged in to, not over SSH or as a scheduled task,
+and not on hosted CI runners. The self-test (`-SelfTest`) needs no REAPER and runs on any Windows machine; a
+[part of it](#self-test) needs no Windows either.
 
 ## 1. Create a private configuration directory
 
@@ -37,7 +39,8 @@ pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Config my-plugin.json -PluginDir 
 preflight as `run.ps1` and never starts REAPER: REAPER found (`-ReaperExe`, default
 `%ProgramFiles%\REAPER (x64)\reaper.exe`), every plugin there with a Windows binary and a known class (from a
 readable `moduleinfo.json` or its `class`, [CONFIG.md](CONFIG.md#class)), every resource there and fit to go beside
-it, no other `reaper.exe` running, no skip marker present.
+it, no other `reaper.exe` running, no skip marker present. Where `ProgramFiles` is not set there is no default, and
+`-ReaperExe` has to be given (exit 64 without it, for `run.ps1` too).
 
 ### Listing parameters
 
@@ -271,7 +274,7 @@ audio criteria and at least `min` files were collected; what the files say is fo
 | 1 | FAIL, also when the result file could not be written |
 | 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error, or the result file of anything but a FAIL could not be written; this is never a PASS |
 | 3 | SKIPPED: the suite did not run (the reasons are printed and in the result file) |
-| 64 | refused by a guard, or a usage error (including any problem in the configuration); nothing was started |
+| 64 | refused by a guard (a run on a platform other than Windows too), or a usage error (including any problem in the configuration); nothing was started |
 
 A listing (`-List params`) exits like a run: 0 when every plugin was listed cleanly, 1 when a swept name is not a
 parameter of the plugin or learning failed, 2 when a plugin could not be listed or read cleanly.
@@ -329,7 +332,7 @@ under "Not passed" is the problem of its first row with that status, in the word
 which rounds the id was not PASS. A scenario of the result's selection or of `-Expect` that has no row in some round
 is INCOMPLETE ("no result row"). A round whose own checks failed has a line of its own (`- round 1 FAIL: ...`): the
 module check, a changed default resource directory, a REAPER process left behind, a REAPER that could not be ended, or
-a stop of the rounds. Text taken from the result is shown on one line with drive and UNC paths replaced by `<path>`
+a stop of the rounds. Text taken from the result is shown on one line with drive, UNC and POSIX paths replaced by `<path>`
 (whatever follows a path on its line goes with it, as in the result file) and cut at 300 characters.
 
 `-MaxLines` is a hard cap. The header comes first; the lines left go one at a time to "Not passed" and "Screenshots to
@@ -388,9 +391,21 @@ refuses an option given without its value and exits 1.
 
 ```powershell
 pwsh run.ps1 -SelfTest [-ExtraGuiLock Local\Other-gui]
+pwsh run.ps1 -SelfTest -Portable
 ```
 
-About 350 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
+Well over 1500 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
 under the system temporary directory and compares a listing of the real default resource directory before and
 after. Some cases show real message boxes for a moment; they take the GUI locks like a real run.
 `-CollisionSample <file.ps1>` additionally checks that a script you know to have a case collision is caught.
+
+The full self-test is refused on Linux and macOS (exit 64). `-Portable` runs the groups that need nothing of Windows, on
+every platform: paths, masking, the configuration, the comparer, projects, learning and more. It needs no desktop, takes
+no GUI lock and does not look at the default resource directory. It says nothing about the guards, the watchdog, the
+locks, the dialogs or `report.ps1`, so on Windows it does not replace the full self-test. CI runs it on Linux; it has not
+been run on macOS yet.
+
+The last line says what ran and where, for example `reaper-harness self-test, portable part, on Linux: passed (1500 cases
+ran, 0 failed, 18 not run for real on this platform; ...)`. A case about something this machine or platform does not have
+keeps its line, which says `not run for real`, and is counted there. Each portable group has a number of cases that must
+have run for real (`PortableGroups` in `tests/SelfTest.psm1`): fewer is a failure, so a group cannot disappear unseen.

@@ -4,6 +4,48 @@ The harness starts a real REAPER on your desktop many times in a row. These are 
 never changes your own REAPER setup, never hides a failure, and never tests something else than the build you
 pointed it at. Every rule has self-test cases (`pwsh run.ps1 -SelfTest`) that turn red when the rule is removed.
 
+## Windows only
+
+The rules below are written for Windows: where the default resource directory is, drive types, file identities, link
+counts, the locks, the watchdog. None of them has been shown to hold on Linux or macOS. So there the tool refuses (exit
+64, `REFUSED: reaper-harness runs REAPER on Windows only: ...`) whatever starts REAPER or has to stay out of the default
+resource directory: a run or a listing, `doctor.ps1` with `-CfgDir`, a report and the full self-test. That comes before any
+lock, any start and any change to the private directory, is checked again before every single start, and has no switch
+to override it. `doctor.ps1` with `-Config` alone, `run.ps1 -WriteSchema` and the
+[portable part of the self-test](USAGE.md#self-test) need none of these rules and work there.
+Local paths in what they and the refusals print there are masked by the one rule for every platform
+([RESULTS.md](RESULTS.md)).
+
+Paths are taken apart with the separators of the platform: both slash kinds on Windows, `/` alone elsewhere, where a
+backslash is a legal character of a name. The commands of PowerShell read it as a separator there all the same, so a
+path with one names two places, and what is proven about one says nothing about the other: off Windows it is refused
+before its links are resolved. Case is judged by which mistake does no harm. Whether a path is in a directory that must
+not be touched is asked without regard to case on every platform. Whether it stays inside the directory it has to be in
+(extensions, kept files, the values of a launch) is asked with regard to case everywhere but on Windows.
+
+## macOS and LUNA
+
+Neither can be used today. This section says what has to hold first; no self-test case stands behind it yet, except for
+the refusal above and for the last point, which `scripts/check-sdk.mjs` checks.
+
+**macOS** (VST3 first, Audio Units later) is in development. What the rules below ask for holds on every platform. How
+they are kept is partly written for Windows. That includes the default resource directory, drives, file identities and
+link counts, the locks, noticing a REAPER that is already running, finding windows by process ID, the watchdog, and
+reading the module list of the REAPER process. Every guard written for Windows, named here or not, needs an equivalent
+on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
+masking of results and logs and the checks of the configuration are the same everywhere.
+
+**LUNA preview** is planned; there is no command for it. LUNA would be a program you opened yourself, not one the harness
+started, so the preview has to stay within these limits:
+
+- it reaches LUNA only through a command of its own, and only over the SDK connection, by a pinned version of
+  luna-tools; the commands for REAPER never connect to LUNA;
+- it creates and removes only its own scratch session, and refuses when another session is open;
+- it never clicks, closes or ends LUNA and never changes its settings;
+- it is off by default, and its results are files of their own, never part of a REAPER verdict;
+- a realtime export makes sound, so it needs an explicit switch;
+- the LUNA Builder SDK is proprietary and never enters the repository. You would get your own copy from its vendor.
+
 ## Your REAPER configuration is never touched
 
 REAPER does not fail on a `-cfgfile` path that does not exist: it silently falls back to its default resource
@@ -52,7 +94,7 @@ is always the element right after `-cfgfile`. Before the start, `-ReaperArgs` ho
 quoting for itself, which would hand REAPER literal quotes) or naming the `-cfgfile` switch again is refused.
 
 Before and after every round the harness lists `%APPDATA%\REAPER` (file sizes and write times, read only), and the
-self-test does so before and after it runs. If anything was seen to change the round is FAIL and no further round runs. A file or
+full self-test does so before and after it runs. If anything was seen to change the round is FAIL and no further round runs. A file or
 directory that cannot be listed is recorded as `unreadable` (the directory itself under the name `.`), and a comparison
 with anything unreadable on either side is not "unchanged", also when both listings say the same: what cannot be read
 cannot be proven to have stayed as it was. The comparison names those entries. A round where that happens is
@@ -383,7 +425,8 @@ proves which file was loaded, in two independent ways:
   file identity). Each learn launch is judged on its own: another file with the name of any tested binary
   (`Foreign`) makes its learn row and the round INCOMPLETE and stops learning; a binary of a plugin of that launch
   never seen (`Unseen`) makes its learn row INCOMPLETE ("the private copy is not proven"). The first learn launch
-  holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too.
+  holds every plugin, so it proves every binary. Every later launch of the round is checked for `Foreign` too, and its
+  list must have been read ([below](#a-launch-nobody-looked-into)).
 - **`fx_ident`.** After adding each plugin the Lua driver reads `fx_ident`, which for VST3 is the full path of the
   binary followed by the class ID. It must be the private binary, and the class ID must equal the one of the class in
   use: from `moduleinfo.json`, or the configured `class` of a plugin without it ([CONFIG.md](CONFIG.md#class)).
@@ -410,6 +453,36 @@ a name Windows reads as an entry of the private plugins directory itself, never 
 Each install first removes the resources an earlier install copied (their names are kept in the private
 configuration directory, `Data\reaper-harness\resources.txt`), so a plugin is never tested with a resource beside it
 that its configuration does not list; nothing else of the private plugins directory is removed.
+
+### A launch nobody looked into
+
+"No tested binary was loaded from anywhere but the private copy" needs somebody to have looked. So the round's module
+check is INCOMPLETE, and names the launches, when a launch that had a tested binary to load ended without its module
+list having been read once:
+
+- A read counts when it returned a list. A read that was refused, one that came back empty (the list of a running
+  process always has its executable) and a poll after the process had exited do not count.
+- What a launch has to load is known before it starts: the class IDs in the project of a render, the plugins of the
+  layout or the scenario for a driver step. A step of an extension that does not say so, or that names an id which is
+  no plugin of the configuration ([EXTENDING.md](EXTENDING.md#run)), counts as one that loads every tested binary.
+- A launch with no tested binary to load (a dry reference, a project with JSFX only, the hang step of the built-in
+  negative cases) needs no list. A launch that was blocked, found the locks busy or met a skip marker started nothing
+  and is not counted; its row is INCOMPLETE already.
+- How the launch ended makes no difference: also one that a dialog or the watchdog ended had to be looked into.
+
+The list is read on every poll, the first about 250 ms after the start; the shortest render rows on record took 2.5 to
+3.4 s ([validation record](validation/2026-11-19-param-variants.md#7-timing)), so a launch without a single read is one
+where reading does not work, not one that was too quick.
+
+A binary that a launch had to load and that its list, though read, never showed is a different matter. It is written
+down (`unseen`), the detail then opens with how many launches that was, and it does not change the status by itself: a
+short render, or a cycle of an `instances` scenario (a tenth of a second), can load and drop a plugin between two
+polls, so its absence says nothing about which file it was, and the learn launch, which waits for its plugins and is
+INCOMPLETE for one it never saw, has proven which file that name leads to. In two full rounds of
+[examples/scvb](../examples/scvb/reaper-harness.json) on REAPER 7.82, 99 launches each, every launch showed the plugins
+it had to load, so an entry in `unseen` is unusual, and a PASS with one says less than one without. But when such a
+launch ended on its own and its list showed another `.vst3` or `.clap` binary, one that is none of the tested ones,
+that file may have been loaded in place of the private copy, and the module check is INCOMPLETE.
 
 ## Keeping other plugins out
 
@@ -485,10 +558,14 @@ configuration directory and checked by the name REAPER shows and by its path the
 A [parameter listing](#listing-parameters) is read in the learn launch, after the project is saved; the blocks
 learned are the same with or without it.
 
-A path in a recorded title is masked from its drive letter, `\\` or `//` up to the next double quote or the end of the
-title: a path can hold spaces, and a user name is often right after one. Everything else that reaches a result file or
-the console (reasons, exception messages, the facts of a row, usage errors) is masked the same way, see
-[RESULTS.md](RESULTS.md). The console names the result file without its directory.
+A path in a recorded title is masked from its start up to the next double quote or the end of the title: a path can hold
+spaces, and a user name is often right after one. It starts at a drive letter, `\\` or `//`, or, for a POSIX path, at `~/`
+or a known top directory such as `/Users/` or `/tmp/` that is not the middle of a relative path. A double quote inside a
+POSIX name ends it only when a blank, a digit, punctuation or the end comes next and no `/` follows: what is left of such a
+last name stays (`Open /Volumes/Jo "Ann" Doe.wav` becomes `Open <path>" Doe.wav`). A file name Lua cut short (`...` and
+the end of the path) counts as a path too. Everything else that reaches a result file or the console (reasons, exception
+messages, the facts of a row, the names extensions give their launches, usage errors) is masked by the same rule for
+where a path starts, see [RESULTS.md](RESULTS.md). The console names the result file without its directory.
 
 The self-test exercises this with real message boxes. A session without a desktop (a service, for example some CI
 runners) cannot show them: the self-test then states that those cases did not run. The classification in the table
@@ -561,6 +638,8 @@ not list is INCOMPLETE, never taken to have no class.
   whose feed played nothing in its window, a state of which the driver got no clean reading, and a row whose block probes or feed are not the tool's own copies (by
   `fx_ident`), whose probe is not first in the chain, or whose feed could not open its file or never ran although a
   state arms the track.
+- A launch that had a tested binary to load and whose module list was never read makes the round `INCOMPLETE` through
+  its module check, also when every row is `PASS` ([A launch nobody looked into](#a-launch-nobody-looked-into)).
 - With no plugin binaries expected, the proof of which binaries were loaded is `Unseen`, not proven. A configuration
   needs at least one plugin (the schema refuses an empty `plugins`), but every one of them can be a JSFX shipped with
   the tool, and then there is no binary to prove: learning does not ask the module list at all, its facts say
@@ -595,8 +674,8 @@ process, and it never reads or writes the default REAPER resource directory. It 
   root must be free of links and junctions. The baseline guard looks for a `.git` file or directory in the root
   and its ancestors, including on the resolved volume path. If it cannot prove the root is outside every working
   tree, it refuses the report.
-- No local path is written to the report. Text of the result is shown with drive and UNC paths replaced by `<path>`,
-  line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
+- No local path is written to the report. Text of the result is shown with drive, UNC and POSIX paths replaced by
+  `<path>`, line breaks, escape sequences and other control characters removed, and every line cut at 300 characters; the
   baseline keys are `<scenario id>/<file>`, never a path.
 - The exit code never favours: it is the worst of the result's own verdict, every scenario of the report (one with no
   row is INCOMPLETE; so is any status that is not PASS, FAIL or INCOMPLETE, SKIPPED included) and a failed baseline

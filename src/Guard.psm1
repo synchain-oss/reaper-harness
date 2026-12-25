@@ -12,8 +12,13 @@
 #   Set-HarnessIniValue         changes one key in the private ini (bytes round-trip, no other line changes)
 #   Get-HarnessDefaultCfgSnapshot / Compare-HarnessDefaultCfgSnapshot
 #                               read-only listing (size and write time) of %APPDATA%\REAPER, compared before and after
+#   Assert-HarnessPlatform      refuses every platform but Windows: the guards above exist for Windows only
+#   Test-HarnessUnder / Remove-HarnessEndSeparator
+#                               whether a path is in a directory, and a path without a separator at its end, both with
+#                               the separators of the platform it runs on
 #   Get-HarnessFileIdentity     file identity of a directory (volume serial + file ID): however a path is spelled,
 #                               the same directory has the same identity
+#   Get-HarnessPathPattern      where a local path starts in a text and how far it goes, for whatever masks paths
 #   Find-HarnessVariableCaseCollisions / Find-HarnessControlChars / Test-HarnessScriptLint
 #                               variable names must not differ only by case (PowerShell variable names are case
 #                               insensitive, $c overwrites $C); scripts must not contain invisible control characters
@@ -88,6 +93,17 @@ function Get-HarnessSentinel { [pscustomobject]@{ Name = $script:SentinelName; M
 
 function Stop-Refuse([string]$Why) { throw [System.InvalidOperationException]::new("REFUSED: $Why") }
 
+# Whether this is Windows. A function of its own so that the self-test can stand in for another platform.
+function Test-HarnessWindows { $IsWindows }
+
+# What keeps the default resource directory untouched (its place, drive types, file identities, link counts, the GUI
+# locks, the watchdog) is written for Windows only. On any other platform nothing of it can be proven, so everything that
+# asks for that directory or for the private one stops here, before a lock, a start or a write.
+function Assert-HarnessPlatform {
+    if (Test-HarnessWindows) { return }
+    Stop-Refuse 'reaper-harness runs REAPER on Windows only: the checks that keep the default REAPER resource directory untouched do not exist for this platform yet, so REAPER is not started and no configuration, result or baseline directory is used'
+}
+
 # Identity string of the directory (or file) a path points to; $null if the path does not exist; 'ERROR:<code>' if
 # it exists but cannot be opened (callers must treat that as "cannot prove").
 function Get-HarnessFileIdentity([string]$Path) { [HarnessFileId]::Get($Path) }
@@ -97,12 +113,15 @@ function Get-HarnessFileIdentity([string]$Path) { [HarnessFileId]::Get($Path) }
 function Get-HarnessFileLinkCount([string]$Path) { [HarnessFileId]::LinkCount($Path) }
 
 # Resolves junctions and symbolic links level by level and returns the real path; parts that do not exist are
-# appended literally.
+# appended literally. Off Windows a backslash is a legal character of a name to the system and to .NET, while the cmdlets
+# of PowerShell read it as a separator ('/a/b\c' is the entry 'b\c' of /a to one and /a/b/c to the other). Such a path
+# names two places, and what is proven about one says nothing about the other: refused, in the target of a link too.
 function Resolve-HarnessRealPath([string]$Path, [int]$Depth = 0) {
     if ($Depth -gt 32) { Stop-Refuse "links nested too deep: $Path" }
+    if (-not (Test-HarnessWindows) -and $Path.Contains('\')) { Stop-Refuse 'a path with a backslash in it is not accepted on this platform: the system takes it for a character of a name, PowerShell for a separator' }
     $full = [IO.Path]::GetFullPath($Path)
     $cur = [IO.Path]::GetPathRoot($full)
-    foreach ($part in @($full.Substring($cur.Length) -split '[\\/]' | Where-Object { $_ })) {
+    foreach ($part in $full.Substring($cur.Length).Split([char[]]([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar), [StringSplitOptions]::RemoveEmptyEntries)) {
         $next = [IO.Path]::Join($cur, $part)
         $attr = try { [IO.File]::GetAttributes($next) } catch { $null }
         if ($null -ne $attr -and ($attr -band [IO.FileAttributes]::ReparsePoint)) {
@@ -115,11 +134,26 @@ function Resolve-HarnessRealPath([string]$Path, [int]$Depth = 0) {
     $cur
 }
 
-# $Path equals $Root or is below it (case insensitive, both slash kinds).
-function Test-HarnessUnder([string]$Path, [string]$Root) {
-    $p = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/') + '\'
-    $r = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + '\'
-    $p.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)
+# A full path without the separator at its end: both slash kinds on Windows, elsewhere '/' alone, since a backslash is a
+# character of a name there. A root keeps it: 'C:' is not the root of C but the current directory there. Every module
+# takes the separators from here or from .NET and none writes one of its own.
+function Remove-HarnessEndSeparator([string]$Path) { [IO.Path]::TrimEndingDirectorySeparator($Path) }
+
+# The full path of a directory with one separator at its end: what every path below it starts with, and a name that only
+# begins like it does not.
+function Get-HarnessDirPrefix([string]$Folder) {
+    $whole = [IO.Path]::GetFullPath($Folder)
+    [IO.Path]::EndsInDirectorySeparator($whole) ? $whole : $whole + [IO.Path]::DirectorySeparatorChar
+}
+
+# $Path equals $Root or is below it. Without -Required the caller asks about a directory that must not be touched (the
+# default resource directory, the baseline for -Out): a match too many only refuses too much, so case never counts, on
+# no platform (the volumes of macOS usually ignore it). With -Required the path has to stay inside $Root, and a match too
+# many would let another directory pass ('/x/Work' for '/x/work'), so off Windows case counts there: at worst that
+# refuses another spelling of the same directory. On Windows case never counts, with or without it.
+function Test-HarnessUnder([string]$Path, [string]$Root, [switch]$Required) {
+    $case = ($Required -and -not (Test-HarnessWindows)) ? [StringComparison]::Ordinal : [StringComparison]::OrdinalIgnoreCase
+    (Get-HarnessDirPrefix $Path).StartsWith((Get-HarnessDirPrefix $Root), $case)
 }
 
 # The type of the drive a path is on, by name (Fixed, Removable, Network...), or '' when it cannot be read. A function
@@ -150,16 +184,17 @@ function Assert-HarnessLocalDrive([string]$Path) {
 #      identity cannot be read (access denied and so on) is refused too: what cannot be proven is not allowed.
 #      Parts of the path that do not exist yet ($null) are skipped.
 function Assert-HarnessOutsideDefaultDir([string]$CfgDir) {
+    Assert-HarnessPlatform # -Init, the check and the run all come through here, and so does every single start
     if ([string]::IsNullOrWhiteSpace($CfgDir)) { Stop-Refuse 'no -CfgDir given (only an explicit absolute path is accepted)' }
     if (-not [IO.Path]::IsPathFullyQualified($CfgDir)) { Stop-Refuse '-CfgDir must be an absolute path' }
     $spelled = [IO.Path]::GetFullPath($CfgDir)
     Assert-HarnessLocalDrive $spelled
     $appData = $env:APPDATA
     if ([string]::IsNullOrWhiteSpace($appData)) { Stop-Refuse 'APPDATA is not set, so the configuration directory cannot be proven to be outside it' }
-    $full = $spelled.TrimEnd('\', '/')
+    $full = Remove-HarnessEndSeparator $spelled
     $resolved = Resolve-HarnessRealPath $full
     Assert-HarnessLocalDrive $resolved
-    $real = $resolved.TrimEnd('\', '/')
+    $real = Remove-HarnessEndSeparator $resolved
     $bases = @($appData, (Resolve-HarnessRealPath $appData))
     foreach ($candidate in @($full, $real)) {
         foreach ($base in $bases) {
@@ -369,8 +404,9 @@ function Set-HarnessIniValue {
 }
 
 # The default resource directory REAPER uses without -cfgfile, i.e. %APPDATA%\REAPER. Only used to take listings and
-# to build the "must be refused" negative case; never written.
-function Get-HarnessDefaultCfgDir { Join-Path $env:APPDATA 'REAPER' }
+# to build the "must be refused" negative case; never written. Where it is on another platform is not known here, so
+# whoever has to stay out of it (report.ps1 and the self-test too) is refused there.
+function Get-HarnessDefaultCfgDir { Assert-HarnessPlatform; Join-Path $env:APPDATA 'REAPER' }
 
 # Listing of everything under the default resource directory, read only. Files are recorded as "size|write-time
 # ticks"; directories only as present: NTFS updates the time stamps of subdirectories in the parent listing lazily,
@@ -387,7 +423,7 @@ function Get-HarnessDefaultCfgSnapshot {
         if ($rootId -and $rootId.StartsWith('ERROR:')) { $snap['.'] = 'unreadable' }
         return $snap
     }
-    $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+    $prefix = Get-HarnessDirPrefix $Root
     foreach ($e in Get-ChildItem -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable listingFaults) {
         $snap[$e.FullName.Substring($prefix.Length)] = $e.PSIsContainer ? 'dir' : ('{0}|{1}' -f $e.Length, $e.LastWriteTimeUtc.Ticks)
     }
@@ -497,7 +533,7 @@ function Test-HarnessScriptLint {
         if (@($ast.FindAll($isStrict, $true)).Count -eq 0) { $problems.Add("$($f.Name): missing Set-StrictMode -Version Latest") }
         $n = @($ast.FindAll($isCfg, $true)).Count
         $sites += $n
-        $rel = [IO.Path]::GetRelativePath($Root, $f.FullName).Replace('\', '/')
+        $rel = [IO.Path]::GetRelativePath($Root, $f.FullName).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
         if ($n -gt 0 -and $rel -ine 'src/Host.psm1') { $problems.Add("${rel}: -$word may only be built in src/Host.psm1") }
         if ($rel -inotin 'src/Guard.psm1', 'tests/SelfTest.psm1' -and @($tokens | Where-Object { $_.Kind -ne 'Comment' -and $_.Text -imatch '(?<!local)appdata' }).Count -gt 0) {
             $problems.Add("${rel}: only src/Guard.psm1 and tests/SelfTest.psm1 may mention APPDATA")
@@ -533,6 +569,36 @@ function Test-HarnessReportEnvName([string]$Variable, [string]$What = 'a report'
     $null
 }
 
-Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Resolve-HarnessRealPath, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
+# Where a local path starts in a text: one rule for everything that masks paths (Hide-HarnessPaths in Scenarios.psm1, the
+# dialog titles in Host.psm1). A Windows path starts at a drive letter, \\ or //, wherever that stands. A POSIX path has no
+# such mark, and "any /" would take renders/x.wav, 48000/512 and "and/or" with it. So it starts at ~/ or at a directory
+# macOS and Linux keep users, volumes, temporary files and programs in, with a / after it (/tmp alone names nothing of this
+# machine), and only where a path can start. After a character that ends a folder name (a letter, a digit, _ - ) ] } ! + # % ~)
+# or after . and .. it is the middle of a relative path (renders/tmp/x, takes (old)/media/x); after an ellipsis or a colour
+# code (its last character is a letter) it is not. ASCII letters only: a language written without blanks puts a path right
+# after a word. file: before it goes with it. Any other URL is masked by the Windows rule, as it always was: the last
+# letter of its scheme reads as a drive. A word and a colon right before a known directory (error:/tmp/x) are no drive.
+$script:PosixRoot = '/(?:Users|Volumes|private|var|tmp|Applications|Library|System|opt|home|root|etc|usr|mnt|media|run)/'
+$script:PosixStart = '(?:(?:(?<=\x1B\[[0-?]*[ -/]*[@-~])|(?<![A-Za-z0-9_)\]}!+#%~-])(?<!(?<!\.)\.{1,2}))' +
+    "(?:~/|(?:file:/*(?:localhost)?)?$($script:PosixRoot))|/+$($script:PosixRoot))"
+$script:WindowsStart = "(?:[A-Za-z]:(?!(?<=[A-Za-z]{2}:)$($script:PosixRoot))[\\/]|\\\\|//)"
+# A POSIX name can hold any character but /, so a colon or a double quote only ends such a path where a message can go on
+# after it (a blank, a digit, punctuation or the end comes next) and no / follows on the line: a name is not cut in two.
+# Nor does it end a path that starts right after a quote while the same quote still follows on the line: that one closes it.
+$script:PosixEndAfter = '(?=[\s\d.,;:)\]]|$)(?![^/\r\n]*/)'
+# Lua names a file whose path is longer than 59 bytes by '...' and the last 56 of them, so a user name can stand there with
+# no start of a path before it: '...ne Doe/x/driver.lua:12: message'.
+$script:LuaCutPath = '\.{3}[^\r\n]{0,51}?[\\/][^\r\n]{0,51}?\.lua(?=:\d)'
+
+# The pattern of a whole path. WindowsBody: what one character of a Windows path matches after its start. PosixEnds: the
+# characters that can end a POSIX path (inside a character class); the end of the line always does. Case does not count
+# with -replace, as on a Mac.
+function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Parameter(Mandatory)][string]$PosixEnds) {
+    $quoted = "(?<=(?<quote>['`"]))$($script:PosixStart)(?:(?![$PosixEnds]$($script:PosixEndAfter)(?![^\r\n]*?\k<quote>))[^\r\n])*"
+    $plain = "$($script:PosixStart)(?:(?![$PosixEnds]$($script:PosixEndAfter))[^\r\n])*"
+    "(?:$quoted|$plain|$($script:WindowsStart)(?:$WindowsBody)*|$($script:LuaCutPath))"
+}
+
+Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
     Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
-    Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint
+    Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

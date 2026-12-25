@@ -9,11 +9,28 @@ stays a FAIL (exit 1), anything else has no record and so no conclusion (exit 2)
 `report.ps1` reads such a file (`tool` `reaper-harness`, `schema` 1, not a listing) and writes a short Markdown
 report of it ([USAGE.md](USAGE.md#acceptance-report)).
 
-Local paths never appear in a result file: drive paths and UNC paths in any text, the `facts` of a row included, are
-replaced by `<path>`. A path can hold spaces, apostrophes, semicolons and commas, so what ends it is a closing quote,
-a character no file name can have, or the end of the line; whatever follows an unquoted path on its line goes with it.
-A single quote is only taken as the closing one when no `\` or `/` comes after it on that line (otherwise it was an
-apostrophe inside a name, and the path goes on).
+Local paths never appear in a result file: drive paths, UNC paths and POSIX paths in any text, the `facts` of a row
+included, are replaced by `<path>`. A path can hold spaces, apostrophes, semicolons and commas, so what ends it is a
+closing quote, a character no Windows file name can have, or the end of the line; whatever follows an unquoted path on
+its line goes with it. A single quote is only taken as the closing one when no `\` or `/` comes after it on that line
+(otherwise it was an apostrophe inside a name, and the path goes on).
+
+A POSIX path has no mark like a drive letter, so where one starts is a list: `~/`, `/Users/`, `/Volumes/`, `/private/`,
+`/var/`, `/tmp/`, `/Applications/`, `/Library/`, `/System/`, `/opt/`, `/home/`, `/root/`, `/etc/`, `/usr/`, `/mnt/`,
+`/media/` and `/run/`, in any letter case, with a `file:` before it or not. Right after `.` or `..`, or after a
+character a folder name often ends with (an ASCII letter, a digit, `_ - ) ] } ! + # % ~`), it is the middle of a relative
+path and stays (`renders/tmp/x.wav`, `takes (old)/media/x.wav`), as do `48000/512` and `/tmp` alone. After any other
+character it counts as a start. So a relative path with a folder of such a name after one that ends in another character,
+a non-ASCII letter for one, is cut there in a sentence; where a field holds the path of a source file, of a feed or of a
+probe input, relative to the configuration, it is written whole (a feed written with a `..` in it is `<path>`). An
+absolute path under any other directory (`/data/x`) is not recognised.
+
+A POSIX name can hold a colon and a double quote, so these end such a path only when a blank, a digit, punctuation or
+the end of the text comes next and no `/` follows on that line. A path that starts right after a single or double quote
+goes on past them to the last such quote on the line. Any other URL is masked like a drive path, whatever it names:
+`https://example.com/x` becomes `http<path>`. A Lua error names a long file by `...` and the last 56 bytes of its path;
+that is masked too, up to the line number.
+
 Plugin hashes are cut to their first 12 hex digits. Two kinds of hash are written in full, because they identify data
 of the user's own and not an installed product: those of the files a run was given (source files, the configuration
 file) and those of the files and project text a run made (kept renders and their sample data, the plugin block of a
@@ -71,7 +88,7 @@ A scenario run's `selection` has these fields.
 | `reaperProcessesLeft` | integer | processes this round started that are still there after it, recognised by process ID and start time (must be 0); a `reaper.exe` of somebody else is not counted |
 | `stillRunning` | boolean | a process of this round could not be ended by the watchdog: its GUI locks stay held and nothing was started after it (must be false) |
 | `retries` | object[] | launches done once more because the evaluation licence reminder ended them ([SAFETY.md](SAFETY.md#dialogs)): `label` (the scenario and step), `reason` (`license-nag`); empty when there were none |
-| `moduleCheck` | object | `status`, `detail`, `launches`, `foreign` (tested binaries seen from elsewhere, with the launch), `otherPlugins` (count of other `.vst3` / `.clap` modules seen) |
+| `moduleCheck` | object | `status` (PASS or INCOMPLETE, see [SAFETY.md](SAFETY.md#a-launch-nobody-looked-into)), `detail`, `launches`, `scanned` (how many of them had their module list read at least once; 0 with JSFX only, when no list is asked for), `unscanned` (the launches that had a tested binary to load and whose list was never read, as `<scenario> <launch>`, for example `chain-offline-48000 render` or `learn`; any entry makes the check INCOMPLETE), `foreign` (tested binaries seen from elsewhere, with the launch), `unseen` (binaries a launch that ended on its own had to load and its list never showed, as `<binary> (<scenario> <launch>)`: INCOMPLETE only when that launch showed another plugin binary; with a PASS the `detail` opens with the number of such launches), `otherPlugins` (count of other `.vst3` / `.clap` modules seen). `launches` minus `scanned` can be more than `unscanned` has: the rest had no tested binary to load. Results of v0.2.1 and before have no `scanned`, `unscanned` and `unseen` |
 | `scenarios` | object[] | the rows, in run order |
 | `stoppedBecause` | string | only when no further round ran: the default resource directory changed, could not be listed in full, a process could not be ended, or the round stopped on an unexpected error |
 
@@ -141,9 +158,10 @@ A line maps back to its condition by `baseScenario` and `variant`, with `render`
 of a matrix; the values the variant asked for are in `fx[].params`, the settings of the dry variant in `fx[].bypass`.
 
 Every string of a line is masked like the rest of a result file (a reason can hold an exception text with a path in
-it, a name comes from the plugin). A line a write that failed left unfinished (a full disk) stays as it is, and the
-next line starts on a line of its own after it; the row of that scenario says its line could not be written. Read the
-manifest line by line and treat a line that does not parse as missing.
+it, a name comes from the plugin), except the paths of source files and probe inputs, which are relative to the
+configuration and written whole, as in `sources` of the result. A line a write that failed left unfinished (a full disk)
+stays as it is, and the next line starts on a line of its own after it; the row of that scenario says its line could not
+be written. Read the manifest line by line and treat a line that does not parse as missing.
 
 ### The hash of the sample data
 
@@ -272,7 +290,7 @@ Learning, its sweeps and the `instances` kind follow the same rule ([above](#a-r
     "counts": { "PASS": 19, "FAIL": 0, "INCOMPLETE": 0, "SKIPPED": 0 },
     "defaultCfgDir": { "unchanged": true, "entries": 118, "changed": [], "unreadable": [] }, "reaperProcessesLeft": 0, "stillRunning": false,
     "moduleCheck": { "status": "PASS", "detail": "no tested binary was loaded from anywhere but the private copy in 31 launches",
-                     "launches": 31, "foreign": [], "otherPlugins": 0 },
+                     "launches": 31, "scanned": 31, "unscanned": [], "foreign": [], "unseen": [], "otherPlugins": 0 },
     "scenarios": [
       { "id": "learn", "kind": "learn", "status": "PASS", "seconds": 6.1,
         "detail": "2 plugin variants learned; every tested binary loaded from the private copy (module list and fx_ident)",

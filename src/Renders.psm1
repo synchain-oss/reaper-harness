@@ -23,6 +23,7 @@
 #                               claimed as for keeping). Never throws; returns Status, Detail (a collection problem is
 #                               INCOMPLETE, FAIL stays FAIL) and Facts ($null when it stopped on an unexpected error).
 #   ConvertTo-HarnessProbeRowFacts  those facts as the row has them: dir relative to the result directory, masked
+#   ConvertTo-HarnessRowFacts   the facts of a scenario's outcome as its row has them: masked, the feed's file by its key
 #   Save-HarnessShots           after a transport scenario with shots returned (every launch of it has ended), with or
 #                               without keep: each shot taken (a plain file of at most 64 MiB) moves to
 #                               run<k>/<id>.shots/<name>, and its facts get the path (relative to the result directory),
@@ -114,7 +115,7 @@ function Invoke-HarnessHeldRetry([Parameter(Mandatory)][scriptblock]$Action) {
 # A real path that cannot be read (links that lead round in a circle, nested too deep) proves nothing: refused too.
 function Move-HarnessKeptFile([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To, [Parameter(Mandatory)][string]$ResultDir, [switch]$Retry) {
     $leaf = Split-Path -Leaf $To
-    try { $inside = (Test-HarnessUnder $To $ResultDir) -and (Test-HarnessUnder (Resolve-HarnessRealPath $To) (Resolve-HarnessRealPath $ResultDir)) }
+    try { $inside = (Test-HarnessUnder $To $ResultDir -Required) -and (Test-HarnessUnder (Resolve-HarnessRealPath $To) (Resolve-HarnessRealPath $ResultDir) -Required) }
     catch { return "$leaf cannot be shown to be under the result directory: $($_.Exception.Message -replace '\s+', ' ')" }
     if (-not $inside) { return "$leaf would not be under the result directory" }
     if (Test-Path -LiteralPath $To) { return "$leaf is there already and is never overwritten" }
@@ -182,11 +183,24 @@ function Get-HarnessSourceFacts([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory
         })
 }
 
+# The configuration's files in a line or a row (a source, a probe input, the file of a feed) are named by their key: relative
+# to the configuration, which was checked before the start, and in `sources` of the result as it is. Masked as text, a folder
+# such as media after a non-ASCII name would read as the start of a POSIX path, and the line would lose which file it was. So
+# after the masking the keys go back in, file by file. One that is no relative path is <path>, and so is one with a .. in it:
+# the check before the start lets a feed out of the directory and in again (../../<user>/<directory>/x.wav), and the masking
+# takes what follows a .. for relative.
+function Restore-HarnessFileKeys([object[]]$Whole, [object[]]$Shown, [string]$Field = 'path') {
+    for ($i = 0; $i -lt $Whole.Count; $i++) {
+        $key = $Whole[$i] ? $Whole[$i][$Field] : $null
+        if ($key -is [string]) { $Shown[$i][$Field] = ($key -match '^(?:[A-Za-z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)') ? '<path>' : $key }
+    }
+}
+
 # Why nothing of this run can be kept ('' when it can): renders/<stamp> must be under the result directory, links and
 # junctions resolved, before anything is made there, and it is claimed by creating its manifest, which a run started in
 # the same second finds there. Never throws: whatever goes wrong is the reason, for every scenario of the run.
 function Get-HarnessKeepRefusal([Parameter(Mandatory)]$Keep) {
-    try { $inside = Test-HarnessUnder (Resolve-HarnessRealPath $Keep.Dir) (Resolve-HarnessRealPath $Keep.ResultDir) }
+    try { $inside = Test-HarnessUnder (Resolve-HarnessRealPath $Keep.Dir) (Resolve-HarnessRealPath $Keep.ResultDir) -Required }
     catch { return "$($Keep.Rel) cannot be shown to be under the result directory: $($_.Exception.Message -replace '\s+', ' ')" }
     if (-not $inside) { return "$($Keep.Rel) would not be under the result directory" }
     try { $null = New-Item -ItemType Directory -Force -Path $Keep.Dir; [IO.FileStream]::new($Keep.Manifest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read).Dispose(); '' }
@@ -271,7 +285,10 @@ function Save-HarnessKeptRender {
             comparison = $cmp; probe = $Probe; sources = (Get-HarnessSourceFacts $Ctx $scenarioLayout); fx = $fxFacts
         }
         foreach ($k in $Keep.Run.get_Keys()) { $record[$k] = $Keep.Run[$k] }
-        $record = Hide-HarnessFacts $record # every string of the line, keys too: details carry exception texts, names come from plugins
+        $given = $record
+        $record = Hide-HarnessFacts $given # every string of the line, keys too: details carry exception texts, names come from plugins
+        Restore-HarnessFileKeys @(foreach ($x in $given.sources) { , $x['file'] }) @(foreach ($x in $record.sources) { , $x['file'] })
+        if ($Probe) { Restore-HarnessFileKeys @($given.probe['variables']) @($record.probe['variables']) }
         if (-not $Keep.Refused) {
             try {
                 $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-HarnessJsonText -Value $record) + "`n")
@@ -383,12 +400,23 @@ function Save-HarnessProbeFiles {
     }
 }
 
-# The row's copy of the probe facts: dir relative to the result directory, like facts.kept, every string masked.
+# The row's copy of the probe facts: dir relative to the result directory, like facts.kept, every string masked but the
+# keys of the input files.
 function ConvertTo-HarnessProbeRowFacts($Probe, [string]$Rel) {
     if ($null -eq $Probe) { return $null }
     $copy = ConvertFrom-HarnessJson (ConvertTo-HarnessJsonText -Value $Probe)
     if ($copy['dir']) { $copy['dir'] = "$Rel/$($copy['dir'])" }
-    Hide-HarnessFacts $copy
+    $masked = Hide-HarnessFacts $copy
+    Restore-HarnessFileKeys @($copy['variables']) @($masked['variables'])
+    $masked
+}
+
+# The row's copy of a scenario's facts: every string masked but the key of the file a transport scenario feeds. The facts of
+# an extension's kind are its own, whatever they are called: nothing goes back into them (and a list stays a list).
+function ConvertTo-HarnessRowFacts([string]$Kind, $OutcomeFacts) {
+    $masked = Hide-HarnessFacts $OutcomeFacts
+    if ($Kind -ceq 'transport' -and $OutcomeFacts -is [Collections.IDictionary] -and $OutcomeFacts['feed']) { Restore-HarnessFileKeys @(, $OutcomeFacts['feed']) @(, $masked['feed']) 'source' }
+    , $masked
 }
 
 function Save-HarnessShots {
@@ -466,4 +494,4 @@ function Save-HarnessShots {
 }
 
 Export-ModuleMember -Function Get-HarnessToolVersion, Get-HarnessGitCommit, New-HarnessKeep, Move-HarnessKeptFile, Get-HarnessKeptFileFacts, Get-HarnessFxFacts, Get-HarnessSourceFacts,
-    Save-HarnessKeptRender, ConvertTo-HarnessKeptFacts, Get-HarnessKeepClaim, Save-HarnessProbeFiles, ConvertTo-HarnessProbeRowFacts, Save-HarnessShots
+    Save-HarnessKeptRender, ConvertTo-HarnessKeptFacts, Get-HarnessKeepClaim, Save-HarnessProbeFiles, ConvertTo-HarnessProbeRowFacts, ConvertTo-HarnessRowFacts, Save-HarnessShots

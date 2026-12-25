@@ -4,6 +4,53 @@ What each version of reaper-harness changed. Before 1.0 the command line may cha
 configuration file and the result file are versioned on their own by their `schema` number: a change to either format
 stays backward compatible or raises that number, and the entry of that version says how to migrate.
 
+## Unreleased
+
+Configuration `schema: 1`, result file `schema: 1`: the result file only gains fields. A round that was PASS can now be
+INCOMPLETE (exit code 2), see Fixed.
+
+### Added
+
+- `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
+  read, which launches with a tested binary did not, and which binaries a list never showed
+  ([RESULTS.md](docs/RESULTS.md)).
+- `run.ps1 -SelfTest -Portable`: the part of the self-test that runs on every platform, without a desktop, a GUI lock or
+  the default resource directory ([USAGE.md](docs/USAGE.md#self-test)). CI runs it on Linux. A group that ran fewer cases
+  than it should fails it, and fails the full self-test too.
+- `LuaStep` of the extension API takes an optional `-Plugins`, the ids of the plugins a step loads. Extensions need no
+  change as long as the module lists can be read ([EXTENDING.md](docs/EXTENDING.md#run)).
+
+### Changed
+
+- `run.ps1` and `doctor.ps1` start on Linux and macOS, and there refuse with a clear message (exit 64) whatever starts
+  REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
+  ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there. `report.ps1` refuses
+  there the same way (exit 64; before, an unexpected error, exit 2).
+- The last line of the self-test names the platform and says how many cases ran, failed and did not run for real there.
+- Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
+
+### Fixed
+
+- An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
+  error (exit 2).
+- The root of a drive (`D:\`) is no longer taken for the current directory of that drive. When the tool was started from
+  inside the work directory, a launch could be handed the root as a path inside it; as `-CfgDir`, the current directory
+  was checked and used instead. The same root in `vstpath64` of the private configuration is now the root for the scan
+  shield too, which had looked for untested plugins in the current directory.
+- The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
+  list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
+  another, untested plugin binary instead
+  ([SAFETY.md](docs/SAFETY.md#a-launch-nobody-looked-into)).
+- macOS and Linux paths are masked in result files, console text and dialog titles, as Windows paths were. They were
+  written as they stood, with the user name in them. Where a path is recognised, and what is not, is in
+  [RESULTS.md](docs/RESULTS.md).
+- Without `ProgramFiles` in the environment, `run.ps1` and `doctor.ps1` say that `-ReaperExe` is missing (exit 64)
+  instead of failing before they start; with `-ReaperExe`, or when it is not needed, they run.
+- The SCVB example no longer fails now and then on `routing-repeat`. It asked for vocal stems that are identical in two
+  renders, but how many blocks a track passes through before the output plugin takes over differs from render to render.
+  The residual of these stems is now reported; the master is judged as before
+  ([INTEGRATING.md](docs/INTEGRATING.md)).
+
 ## v0.2.1 (2026-12-03)
 
 The third preview release, with #31 to #33 and #36. Configuration `schema: 1`, result file `schema: 1`, as in v0.2.0:
