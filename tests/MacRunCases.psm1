@@ -50,7 +50,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
         $unfit[4] -ceq 'against-live (an online render)' -and @($unfit[5..7] -clike '* (a block size cannot be asked for there)').Count -eq 3)
     # The suite itself, let through the guards as no run is, up to the preflight
     $asked = { param([bool]$Mac, [hashtable]$More, [string[]]$reasons = @())
-        $let = @{ 'Initialize-HarnessCfg' = { }; 'Assert-HarnessResultDir' = { }; 'Get-HarnessGuiLockSet' = { }; 'Test-HarnessMac' = { $Mac }.GetNewClosure(); 'Assert-HarnessStateIdentity' = { throw 'far enough' }
+        $let = @{ 'Initialize-HarnessCfg' = { }; 'Assert-HarnessCfgSpelling' = { }; 'Assert-HarnessResultDir' = { }; 'Get-HarnessGuiLockSet' = { }; 'Test-HarnessMac' = { $Mac }.GetNewClosure(); 'Assert-HarnessStateIdentity' = { throw 'far enough' }
             'Get-HarnessPreflight' = { [pscustomobject]@{ Reasons = $reasons; Plugins = [ordered]@{}; ReaperVersion = '7.99' } }.GetNewClosure() }
         Get-Refusal { Invoke-WithOther $suite $let { Invoke-HarnessSuite -Config $file -PluginDir $place -ResultDir $place -ReaperExe 'x' @More } } }
     $all = & $asked $true @{}; $some = & $asked $true @{ Tags = 'mac' }; $elsewhere = & $asked $false @{}; $skipped = & $asked $true @{} 'a marker is there'

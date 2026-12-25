@@ -997,8 +997,8 @@ Write-Case 'install: each bundle is copied into the private plugins directory; t
 Set-Content -LiteralPath (Join-Path $rows[0].Private 'stale.txt') -Value x
 $rows = Install-HarnessPlugins -Plugins $conf.Plugins -PluginDir $suite.PluginDir
 Write-Case 'install: an older private copy is replaced as a whole (nothing of it is left)' $false (-not (Test-Path -LiteralPath (Join-Path $rows[0].Private 'stale.txt')))
-$mine = Join-Path $Work 'mine'
-$null = Set-HarnessIniValue -Section REAPER -Key vstpath64 -Value "$mine;%COMMONPROGRAMFILES%\VST3\"
+$mine = Join-Path $Work "mine $([char]0xE9) $([char]0x97F3)"
+$null = Set-HarnessIniValue -Section REAPER -Key vstpath64 -Value ([Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes("$mine;%COMMONPROGRAMFILES%\VST3\"))) # as REAPER has it there
 $null = Set-HarnessPluginPath
 $vst = [regex]::Match([IO.File]::ReadAllText($pinned.Ini), '(?m)^vstpath64=(.*)$').Groups[1].Value
 Write-Case 'plugin path: the private plugins directory is written last, after the system VST3 directories; other entries are kept as written' $false ($vst -ceq "$mine;%COMMONPROGRAMFILES%\VST3\;%LOCALAPPDATA%\Programs\Common\VST3;$($pinned.Dir)\plugins")

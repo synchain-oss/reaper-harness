@@ -576,6 +576,7 @@ function Invoke-HarnessSuite {
         [hashtable]$SelfTestHooks = @{} # self-test only: Launcher (a stand-in for REAPER), ModuleSampler, Stopper, RoundFault (runs after the rows of a round)
     )
     $null = Initialize-HarnessCfg $CfgDir # refuses (REFUSED) before anything is touched
+    Assert-HarnessCfgSpelling $CfgDir
     Assert-HarnessResultDir $ResultDir # the same, for the directory the run writes to
     if ($Repeat -lt 1) { Stop-Usage '-Repeat must be at least 1' }
     if ($BuildLabel -and $BuildLabel -cnotmatch $script:LabelPattern) { Stop-Usage "-BuildLabel must match $($script:LabelPattern)" }

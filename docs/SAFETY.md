@@ -163,6 +163,12 @@ directory, `%APPDATA%\REAPER`, and writes your own configuration. So before ever
    times, so that walk is left out of the check before every start on purpose. A hard link made below the top level
    after the pin is therefore not seen by that process.
 
+One more thing is asked, once at the start of a run and by `doctor.ps1`, before `-Init` makes anything: the real path,
+with every link followed, has only plain ASCII characters. That is the path REAPER is given. This keeps nobody's files
+safe; it keeps a verdict from being wrong. In a directory with `é` or a Chinese letter in its path REAPER 7.82 does not
+find the private plugins directory, and the run said FAIL, that the plugin does not load, about a plugin that loads
+([validation record](validation/2026-12-25-paths-beyond-ascii.md)). *Cases: `cfg path:`, `-Init entry point:`.*
+
 `doctor.ps1 -Init` only takes over a directory that does not exist, an empty one, or one it initialised before.
 A directory with content but no sentinel (for example a portable REAPER) is refused and nothing is written; there
 is no switch to override that. The top level is checked by rule 5 there as well, before anything is written.
@@ -601,8 +607,11 @@ plugins directory (`*.vst3` bundles and files, `*.dll`) an empty, current entry 
 Only the private cache is written; the plugins and the system directories are only listed. The key is the file
 name with every character other than ASCII letters, digits and `.` replaced by `_`; the stamp is the binary's last
 write time as FILETIME in little-endian hex. Names with non-ASCII characters have no known key and are counted as
-`unshielded` in the result. CLAP plugins are not shielded; the result lists every `.vst3` and `.clap` module seen
-loaded, so a third-party plugin in the process is visible.
+`unshielded` in the result. The directories are read out of the private `reaper.ini` as UTF-8, the way REAPER 7.82 reads
+them ([validation record](validation/2026-12-25-paths-beyond-ascii.md)); a plugin path that is not UTF-8 stops the run
+before REAPER starts, because what is in such a directory could not be shielded. *Cases: `scan directories:`,
+`plugin path:`.* CLAP plugins are not shielded; the result lists every `.vst3`
+and `.clap` module seen loaded, so a third-party plugin in the process is visible.
 
 ## Learning the plugin blocks
 

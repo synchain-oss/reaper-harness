@@ -50,7 +50,7 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'everything REAPER could look into is listed: the path, with ~ as the home directory, and the system directories for VST3 and VST' $false (
         ($dirs -join '|') -ceq "$own/mine|/Library/Audio/Plug-Ins/VST3|$own/Library/Audio/Plug-Ins/VST3|/Library/Audio/Plug-Ins/VST|$own/Library/Audio/Plug-Ins/VST")
 
-    # The ini in bytes: REAPER for macOS has UTF-8 in it, and what is written goes through the real Set-HarnessIniValue.
+    # The ini in bytes: REAPER has UTF-8 in it, and what is written goes through the real Set-HarnessIniValue.
     # The last byte of the last letter here is a space of its own (A0) to whoever reads byte by byte
     $accented = "$own/Pl$([char]0xFC)gins $([char]0x97F3) l$([char]0xE0)"; $iniFile = "$cfg/reaper.ini"
     [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64=$accented`n", [Text.UTF8Encoding]::new($false))
@@ -64,8 +64,8 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     $wide = "$own/Wide$([char]0x3000)"; [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64= $wide `n", [Text.UTF8Encoding]::new($false))
     & $add 'a space that is not one of an ini is part of the name' $true ((& $asMac { Get-HarnessForeignScanDirs })[0] -ceq $wide -and (Get-HarnessPluginPathValue -Current " $wide ;$own/mine" -Private $private -System @()) -ceq "$wide;$own/mine;$private")
     [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64=$accented`n", [Text.UTF8Encoding]::new($false))
-    $asBefore = & $asMac { & $module { Get-IniPluginPath 'vstpath_arm64' } } @{ 'Test-HarnessMac' = { $false } }
-    & $add 'on Windows it is read as before, one character per byte' $false ($asBefore.StartsWith("$own/Pl$([char]0xC3)$([char]0xBC)gins "))
+    $asThere = & $asMac { & $module { Get-IniPluginPath 'vstpath_arm64' } } @{ 'Test-HarnessMac' = { $false } }
+    & $add 'on Windows it is read the same way' $false ($asThere -ceq $accented)
 
     # ---- what is there. Time: whole seconds, of the bundle itself
     $at = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); $stampOf = { param([datetime]$When) ConvertTo-HarnessCacheStamp $When }

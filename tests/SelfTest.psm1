@@ -96,6 +96,11 @@ $script:SubstLetters = 'Z', 'Y', 'X', 'W', 'V', 'U' # letters the self-test borr
 # and the temporary directory can be reached through a link (on macOS it always is).
 function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
 
+# The scripts are run with private configuration directories below the temporary directory, so its path has to be one they take
+function Assert-SelfTestTemp([string]$Place = [IO.Path]::GetTempPath()) {
+    if (-not (Test-HarnessPlainPath (Resolve-HarnessRealPath $Place))) { throw "USAGE: the self-test needs a temporary directory with only plain ASCII characters in its path: set $($IsWindows ? 'TMP' : 'TMPDIR') to one for this call" }
+}
+
 # A subst mapping is visible to the whole logon session: when the self-test is ended hard (Ctrl+C twice, a watchdog,
 # a closed terminal) the "subst /d" in its finally block never runs, and the letter keeps pointing at a scratch
 # directory that was deleted. So the self-test cleans up first. Only mappings meeting both conditions are removed:
@@ -492,6 +497,14 @@ function Get-InitCases([string]$Tmp, [string]$RepoRoot) {
     & $add '-Init entry point: doctor.ps1 -Init creates a new directory and exits 0; doctor.ps1 -CfgDir then reports it ready' $false (
         $run.Exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $viaDoctorNew $sentinel)) -and
         (Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'doctor.ps1'), '-CfgDir', $viaDoctorNew)).Exit -eq 0)
+    $viaAccent = Join-Path $Tmp "init-doctor-$([char]0xE9)"
+    $viaAccentArgs = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'doctor.ps1'), '-CfgDir', $viaAccent)
+    $run = Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments ($viaAccentArgs + '-Init')
+    & $add '-Init entry point: doctor.ps1 -Init refuses a path with other characters than plain ASCII, exits 64 and makes nothing' $true (
+        $run.Exit -eq 64 -and $run.Out -match 'REFUSED:.*plain ASCII' -and -not (Test-Path -LiteralPath $viaAccent))
+    $null = New-HarnessCfgDir $viaAccent # as an earlier version made it
+    $run = Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments $viaAccentArgs
+    & $add '-Init entry point: doctor.ps1 does not report such a directory ready either' $true ($run.Exit -eq 64 -and $run.Out -match 'REFUSED:.*plain ASCII' -and $run.Out -notmatch '\[OK\]')
     $cases
 }
 
@@ -840,6 +853,17 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'platform: so is whatever has to stay out of the default resource directory (a result directory, its listing)' $true (
         (& $elsewhere { Test-Refused { Assert-HarnessResultDir $newResults } $noRun }) -and (& $elsewhere { Test-Refused { Get-HarnessDefaultCfgSnapshot } $noRun }))
     & $add 'platform: the refusals wrote nothing' $true (-not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults) -and (Get-TreeFingerprint $home1) -ceq $before)
+    # What a run asks of the path of its configuration directory, once that is known to be a private one
+    $speltAs = { param([string]$RealDir) Invoke-WithGuardStub 'Assert-HarnessOutsideDefaultDir' { $RealDir }.GetNewClosure() { Test-Refused { Assert-HarnessCfgSpelling 'as given' } '*other characters than plain ASCII*' } }
+    $odd = @("D:\cfg $([char]0xE9)", "D:\$([char]0x914D)$([char]0x7F6E)\cfg", "/Users/runner/cf$([char]0xFC)", "D:\a`tb")
+    & $add 'cfg path: one with an accent, a Chinese letter or a control character anywhere in it is refused, by what a link in it leads to' $true (@($odd | Where-Object { & $speltAs $_ }).Count -eq $odd.Count)
+    $plainOnes = @('D:\cfg', 'D:\My Tests (1)\cfg [x] ~#&+''!', '/Users/runner/reaper cfg')
+    & $add 'cfg path: any plain ASCII character is taken, blanks and brackets too' $false (@($plainOnes | Where-Object { & $speltAs $_ }).Count -eq 0)
+    $runAt = { param([string]$RealDir)
+        $asReal = { $RealDir }.GetNewClosure()
+        Invoke-WithModuleStub 'Invoke-HarnessSuite' 'Initialize-HarnessCfg' { } { Invoke-WithModuleStub 'Invoke-HarnessSuite' 'Assert-HarnessResultDir' { throw 'it went on' } {
+                Invoke-WithGuardStub 'Assert-HarnessOutsideDefaultDir' $asReal { try { Invoke-HarnessSuite @suiteArgs } catch { $_.Exception.Message } } } } }
+    & $add 'cfg path: a run in such a directory is refused before anything else, and one in a plain directory goes on' $true ((& $runAt $odd[0]) -clike 'REFUSED: *plain ASCII*' -and (& $runAt $plainOnes[1]) -ceq 'it went on')
     & $add 'platform: a path with a backslash is refused off Windows, where the system and PowerShell read it as two places' $true (& $elsewhere { Test-Refused { Resolve-HarnessRealPath "$home1\b.ini" } '*backslash*' })
     $nothingLeft = try { Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = ($IsWindows ? '\\\\' : '/') } $home1 } catch { "threw: $($_.Exception.Message)" }
     & $add "work path: one of separators only is refused like any other outside ($nothingLeft)" $true ($nothingLeft -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
@@ -890,6 +914,10 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     } finally { [Environment]::SetEnvironmentVariable($tempName, ($null -eq $savedTemp ? [NullString]::Value : $savedTemp)); Remove-DirLink $toBehind }
     & $add 'temporary directory: behind a link the scratch directory of the self-test has its real path, its leftovers are known by it, and it is deleted; the variable is as before' $true (
         $realPlace -and $ownGone -and [Environment]::GetEnvironmentVariable($tempName) -ceq $savedTemp)
+
+    $oddTemp = Join-Path $Tmp "paths-temp-$([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($oddTemp)
+    & $add 'temporary directory: the self-test asks for another one when its path has other characters than plain ASCII, and takes this one' $true (
+        (Test-Usage { Assert-SelfTestTemp $oddTemp } '*temporary directory with only plain ASCII*') -and -not (Test-Usage { Assert-SelfTestTemp $Tmp } '*'))
 
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
@@ -2782,6 +2810,27 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'scan directories: the root of a drive in vstpath64 is that root, with or without its separator, and never the current directory there' $true (
         @($rootDirs | Where-Object { $_ -ceq $scanRoot }).Count -eq 1 -and @($rootDirs | Where-Object { $_ -ieq $scanCfg }).Count -eq 0)
     & $add 'scan directories: any other directory is listed once, without the separators at its end' $false (@($rootDirs | Where-Object { $_ -like "$scanOther*" }).Count -eq 1 -and $scanOther -cin $rootDirs)
+    # The ini in bytes: REAPER has UTF-8 in it
+    $iniMod = (Get-Command Set-HarnessPluginPath).Module; $keyHere = & $iniMod { (Get-ScanPlaces).PathKey }
+    $pinnedHere = { $scanCfg }.GetNewClosure() # made here: a closure only takes the variables of the scope it is made in
+    $inScanCfg = { param([scriptblock]$Doing) Invoke-WithModuleStub 'Get-HarnessForeignScanDirs' 'Get-HarnessPinnedCfgDir' $pinnedHere $Doing }
+    $farDir = Join-Path $scanRoot "Pl$([char]0xFC)gins $([char]0x97F3) l$([char]0xE0)" # its last byte is a space (A0) to whoever reads byte by byte
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($false))
+    $farDirs = & $inScanCfg { Get-HarnessForeignScanDirs }
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($true))
+    $farMarked = & $inScanCfg { Get-HarnessForeignScanDirs }
+    & $add 'scan directories: one with other letters than ASCII in its name is looked into, also when the ini begins with a byte order mark' $true ($farDir -cin $farDirs -and $farDir -cin $farMarked)
+    $iniPuts = [Collections.Generic.List[string]]::new()
+    $notePut = { param($Section, $Key, $Value) $iniPuts.Add($Value) }.GetNewClosure()
+    $null = & $inScanCfg { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: such a directory is written back byte for byte as it was' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).StartsWith("$farDir;", [StringComparison]::Ordinal))
+    $farCfg = Join-Path $Tmp "cfg $([char]0x97F3) $([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($farCfg); [IO.File]::WriteAllText((Join-Path $farCfg 'reaper.ini'), "[REAPER]`n")
+    $iniPuts.Clear(); $pinnedFar = { $farCfg }.GetNewClosure()
+    $null = Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Get-HarnessPinnedCfgDir' $pinnedFar { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: the private plugins directory is written as UTF-8 too' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).EndsWith((Join-Path $farCfg 'plugins'), [StringComparison]::Ordinal))
+    [IO.File]::WriteAllBytes((Join-Path $scanCfg 'reaper.ini'), [Text.Encoding]::Latin1.GetBytes("[REAPER]`n$keyHere=$($scanRoot)Pl$([char]0xFC)gins`n"))
+    $otherBytes = try { $null = & $inScanCfg { Get-HarnessForeignScanDirs }; 'nothing' } catch { $_.Exception.Message }
+    & $add 'plugin path: one that is not UTF-8 stops the run and says which line it is' $true ($otherBytes -clike "PLUGIN: $keyHere in the private reaper.ini is not UTF-8*")
     # Plugin path order
     $pv = { param($cur) Get-HarnessPluginPathValue -Current $cur -Private 'P:\cfg\plugins' }
     & $add 'plugin path: the private plugins directory is last, after both system VST3 directories (written even when missing)' $false ((& $pv '') -ceq '%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
@@ -6474,7 +6523,9 @@ function Get-WiringCases([string]$RepoRoot) {
     $self = & $callsIn (Join-Path $PSScriptRoot 'SelfTest.psm1') 'Invoke-HarnessSelfTest'
     $clearAt = @(& $at $self 'Clear-HarnessSelftestSubst')
     $makeAt = @(& $at $self 'New-SelfTestScratch')
-    & $add 'wiring: the self-test clears subst residue before it creates its scratch directory' $false ($clearAt.Count -eq 1 -and $makeAt.Count -eq 1 -and $clearAt[0] -lt $makeAt[0])
+    $askAt = @(& $at $self 'Assert-SelfTestTemp')
+    & $add 'wiring: the self-test looks at the temporary directory, then clears subst residue, and only then creates its scratch directory' $false (
+        $askAt.Count -eq 1 -and $clearAt.Count -eq 1 -and $makeAt.Count -eq 1 -and $askAt[0] -lt $clearAt[0] -and $clearAt[0] -lt $makeAt[0])
     # The self-test itself: no group is left out of the run, and none of its cases out of the count
     $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
     $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
@@ -7828,8 +7879,8 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
-    'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 44; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-RenderCases' = 37; 'Get-PluginCases' = 58; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 11 : 37) # nor a process list or programs like these
@@ -7928,6 +7979,7 @@ function Get-SummaryCases {
 function Invoke-HarnessSelfTest {
     param([Parameter(Mandatory)][string]$RepoRoot, [string]$CollisionSample = '', [string[]]$ExtraGuiLock = @(), [switch]$PortableOnly)
     $null = Get-HarnessGuiLockSet -Extra $ExtraGuiLock # a bad name is a usage error before anything starts
+    Assert-SelfTestTemp
     $before = $PortableOnly ? $null : (Get-HarnessDefaultCfgSnapshot) # the full self-test is refused off Windows here
     # A self-test ended hard leaves subst letters pointing at deleted scratch directories: cleaned first (only those
     # pointing at scratch directories of the self-test; any other mapping is left alone), reported on the console
