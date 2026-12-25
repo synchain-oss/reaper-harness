@@ -49,7 +49,7 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | `selection` | object or null | scenario selection, also present when SKIPPED. Listings use null. |
 | `buildLabel` | string | `-BuildLabel`, or derived from the plugin hashes: up to five plugins their hash prefixes joined by `-`, more plugins the first 12 hex digits of one hash over all of them |
 | `startedUtc` | string | ISO 8601 |
-| `reaper` | string | product version of `reaper.exe` (empty when not found) |
+| `reaper` | string | product version of `reaper.exe` (macOS: of `REAPER.app`); empty when not found |
 | `verdict` | string | `PASS`, `FAIL`, `INCOMPLETE` or `SKIPPED`: the worst round verdict, at least `INCOMPLETE` when `error` is set |
 | `launches` | integer | REAPER starts over all rounds |
 | `skipReasons` | string[] | why the suite did not run (empty otherwise) |

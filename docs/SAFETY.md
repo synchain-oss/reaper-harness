@@ -56,6 +56,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
   `mac process:`.*
+- `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
+  `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
+  *Cases: `mac plugin:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the

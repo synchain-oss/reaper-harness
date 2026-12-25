@@ -26,6 +26,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Json.psm1') -ErrorAction Stop
@@ -46,6 +47,7 @@ $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
 # param(): ProgramFiles is a variable of Windows, and a default that throws there ends the script before it can say why.
 function Get-HarnessDefaultReaperExe {
     Assert-HarnessPlatform # asking for -ReaperExe where no REAPER is started would only mislead
+    if (Test-HarnessMac) { return '/Applications/REAPER.app' }
     if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { Stop-Usage '-ReaperExe is required: ProgramFiles is not set in the environment, so there is no default path to reaper.exe' }
     Join-Path $env:ProgramFiles 'REAPER (x64)/reaper.exe'
 }
@@ -70,7 +72,8 @@ function Get-HarnessPreflight {
     $out = [ordered]@{ Reasons = $why; ReaperVersion = ''; Plugins = [ordered]@{} }
     $hit = Get-HarnessSkipMarkerHit $SkipMarkers
     if ($hit) { $why.Add("skip marker present: $(Split-Path -Leaf $hit) (someone is using this machine; REAPER is not started)"); return [pscustomobject]$out }
-    if (Test-Path -LiteralPath $ReaperExe -PathType Leaf) { $out.ReaperVersion = [string](Get-Item -LiteralPath $ReaperExe).VersionInfo.ProductVersion } else { $why.Add('reaper.exe not found') }
+    if (Test-HarnessMac) { try { $out.ReaperVersion = Get-HarnessMacReaperVersion $ReaperExe } catch { $why.Add(($_.Exception.Message -replace '^PLUGIN: ', '')) } }
+    elseif (Test-Path -LiteralPath $ReaperExe -PathType Leaf) { $out.ReaperVersion = [string](Get-Item -LiteralPath $ReaperExe).VersionInfo.ProductVersion } else { $why.Add('reaper.exe not found') }
     if (-not (Test-Path -LiteralPath $PluginDir -PathType Container)) { $why.Add('the plugin directory (-PluginDir) does not exist') }
     else {
         $names = @{}

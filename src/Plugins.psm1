@@ -65,17 +65,36 @@ function Read-PropertyList([string]$listFile) {
     , $list
 }
 
+# The text the outermost dictionary of a property list has for a key; an empty one when it has none, two of them or something
+# else there
+function Get-PropertyText([Xml.XmlDocument]$list, [string]$Named) {
+    $given = @($list.SelectNodes("/plist/dict/key[.='$Named']/following-sibling::*[1][self::string]"))
+    ($given.Count -eq 1) ? $given[0].InnerText : ''
+}
+
 # What Contents/Info.plist of a bundle says its program is called (CFBundleExecutable of the outermost dictionary). The
 # name has to be one of a file in Contents/MacOS.
 function Get-MacProgramName([string]$Bundle) {
     $leaf = Split-Path -Leaf $Bundle
     $listFile = [IO.Path]::Join($Bundle, 'Contents/Info.plist')
     if (-not [IO.File]::Exists($listFile)) { Stop-Plugin "$leaf has no Contents/Info.plist, so it is no bundle for macOS" }
-    try { $given = @((Read-PropertyList $listFile).SelectNodes("/plist/dict/key[.='CFBundleExecutable']/following-sibling::*[1][self::string]")) }
+    try { $program = Get-PropertyText (Read-PropertyList $listFile) 'CFBundleExecutable' }
     catch { Stop-Plugin "$leaf Contents/Info.plist cannot be read: $($_.Exception.GetBaseException().Message)" }
-    $program = ($given.Count -eq 1) ? $given[0].InnerText : ''
     if (-not $program -or $program -in '.', '..' -or $program -match '[/\\\p{Cc}]') { Stop-Plugin "$leaf Contents/Info.plist does not name its program (CFBundleExecutable)" }
     $program
+}
+
+# The version of REAPER.app, as its Info.plist tells it. Refused: something that is no app, and an app whose program is not
+# called REAPER, because a REAPER that is already running is found by that name.
+function Get-HarnessMacReaperVersion([Parameter(Mandatory)][string]$App) {
+    $appDir = Remove-HarnessEndSeparator $App
+    if (-not $appDir.EndsWith('.app', [StringComparison]::OrdinalIgnoreCase) -or -not [IO.Directory]::Exists($appDir)) { Stop-Plugin 'REAPER.app not found (on macOS -ReaperExe is the app, not the program in it)' }
+    $program = Get-MacProgramName $appDir
+    if ($program -cne 'REAPER' -or -not [IO.File]::Exists([IO.Path]::Join($appDir, 'Contents/MacOS', $program))) { Stop-Plugin "$(Split-Path -Leaf $appDir) is not REAPER: it has no program of that name" }
+    $list = Read-PropertyList ([IO.Path]::Join($appDir, 'Contents/Info.plist'))
+    $version = 'CFBundleShortVersionString', 'CFBundleVersion' | ForEach-Object { Get-PropertyText $list $_ } | Where-Object { $_ } | Select-Object -First 1
+    if (-not $version) { Stop-Plugin "$(Split-Path -Leaf $appDir) does not tell its version" }
+    $version
 }
 
 function Get-HarnessBundleBinary([Parameter(Mandatory)][string]$Bundle) {
@@ -652,6 +671,6 @@ function Update-HarnessScanCache {
     }
 }
 
-Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
+Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessMacReaperVersion, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
     Get-HarnessResourceHash, Get-HarnessResourceCheck, Get-HarnessPluginEntry, Install-HarnessPlugins, Get-HarnessJsfxInfo, Install-HarnessJsfx, Install-HarnessToolJsfx, Install-HarnessFeedWav, Get-HarnessCacheKey, ConvertTo-HarnessCacheStamp, Update-HarnessScanCacheText,
     Get-HarnessForeignScanDirs, Get-HarnessScanItems, Update-HarnessScanCache, Get-HarnessSha256, Get-HarnessPluginPathValue, Set-HarnessPluginPath
