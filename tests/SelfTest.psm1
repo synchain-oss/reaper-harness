@@ -15,9 +15,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Src = Join-Path $PSScriptRoot '../src'
-foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
+$script:LunaCases = 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+foreach ($m in $script:LunaCases) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
     try { $null = & $Action; $false } catch { $_.Exception.Message -like 'REFUSED:*' -and $_.Exception.Message -like $Like }
@@ -6404,7 +6406,8 @@ function Get-WiringCases([string]$RepoRoot) {
     # The self-test itself: no group is left out of the run, and none of its cases out of the count
     $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
     $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
-    $testFunctions = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
+    $testFunctions = @(@($testTree) + @($script:LunaCases | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) }) |
+            ForEach-Object { $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) })
     $uncalled = @($testFunctions.Name | Where-Object { $_ -clike 'Get-*Cases' -and $_ -cnotin $testCalls })
     $runner = @($testFunctions | Where-Object { $_.Name -ceq 'Invoke-HarnessSelfTest' })[0].Extent.Text
     & $add "wiring: the self-test runs every group of cases there is, and keeps what Invoke-CaseGroups returns for them with the numbers of the portable ones ($($uncalled -join ', '))" $true (
@@ -7710,6 +7713,7 @@ $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
+    'Get-LunaConfigCases' = 55; 'Get-LunaJudgeCases' = 97
 }
 
 # What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the
@@ -7809,6 +7813,7 @@ function Invoke-HarnessSelfTest {
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
+            { Get-LunaConfigCases $scratch }, { Get-LunaJudgeCases $scratch },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
