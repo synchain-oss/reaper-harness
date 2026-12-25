@@ -25,8 +25,9 @@ not be touched is asked without regard to case on every platform. Whether it sta
 
 ## macOS and LUNA
 
-Neither can be used today. This section says what has to hold first. No self-test case stands behind it yet, except for
-the refusal above and for what the part on LUNA names.
+On macOS nothing can be run today, and this section says what has to hold first. The LUNA preview has a command, tried so
+far with one version of LUNA on one Windows PC ([record](validation/2026-12-23-luna-preview.md)); what it keeps to is listed
+below, each point with what checks it.
 
 **macOS** (VST3 first, Audio Units later) is in development. What the rules below ask for holds on every platform. How
 they are kept is partly written for Windows. That includes the default resource directory, drives, file identities and
@@ -35,32 +36,44 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
-**LUNA preview** is planned; there is no command for it. LUNA would be a program you opened yourself, not one the harness
-started, so the preview has to stay within these limits:
+**LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
+preview stays within these limits. The self-test cases behind them start with `luna run:`, `luna-tools:`, `luna judge:`,
+`luna config:` or `wiring:`; none of them can reach a real LUNA, because a run only takes the pinned luna-tools as its
+program and the self-test does not have it.
 
-- it reaches LUNA only through a command of its own, and only over the SDK connection, by a pinned version of
-  luna-tools; the commands for REAPER never connect to LUNA;
-- it creates and removes only its own scratch session, and refuses when another session is open;
-- it never clicks, closes or ends LUNA and never changes its settings;
-- it is off by default, and its results are files of their own, never part of a REAPER verdict;
-- a realtime export makes sound, so it needs an explicit switch;
-- the LUNA Builder SDK is proprietary and never enters the repository. You would get your own copy from its vendor.
-
-The code that calls luna-tools (`src/LunaTools.psm1`) is there, but no command uses it yet. What it keeps to has self-test
-cases, which start with `luna-tools:` and use a stand-in for luna-tools:
-
-- every file luna-tools runs (`package.json`, `bin/`, `src/`) has to have the SHA-256 in `luna-tools.lock.json`. They are
-  compared before every call; if one differs, is missing, was added or is a link, nothing is started;
-- it asks luna-tools for `status`, `plugins` and `render` and nothing else, and for a realtime export only with the switch;
-- after a time limit, Ctrl+C or an error it closes the input of luna-tools and waits up to ten minutes for it to close and
-  delete its session. Only then is luna-tools ended, through the process object it was started with, and that counts as
-  something left behind;
-- of an answer only listed fields of the right type and range are taken over, no text, path or name. A render whose answer
-  does not say what became of its session counts as something left behind;
-- the directory of the SDK is handed over in the environment of luna-tools, never on a command line.
-
-Nothing acts yet on another session that is open, on where the results go, or on keeping the commands for REAPER away from
-LUNA. `scripts/check-sdk.mjs` checks the last point of the first list.
+- **It reaches LUNA only through `luna.ps1`, and only by luna-tools**, over the SDK connection. Every file luna-tools
+  runs (`package.json`, `bin/`, `src/`) has to have the SHA-256 in `luna-tools.lock.json`; one that differs, is missing,
+  was added or is a link is refused (64). They are compared again before every call, and a change ends the run as
+  INCOMPLETE. The harness opens no connection of its own and never gives luna-tools another address. *Cases: one change
+  to the checkout each, one while the run waits for the lock and one between two calls; no address in the LUNA modules;
+  `run.ps1`, `doctor.ps1`, `report.ps1` and the REAPER modules do not know LUNA.*
+- **It creates and removes only its own scratch sessions.** A session of yours that is open skips the whole run (3). A
+  scratch session that is left behind, or may be, is INCOMPLETE and stays: the run names the command and never runs it.
+  *Cases: a session open at the start or opened just before the first export; everything that can be left behind;
+  `clean` is never called.*
+- **luna-tools is asked to stop, not ended**, when it takes too long, after Ctrl+C and after an error: it still has to
+  close and delete its session. Only after ten minutes more is it ended, by its own process object, and that counts as
+  something left behind. *Cases: a stand-in that stops when asked, one that never does, and a run stopped in the middle
+  of an export, while luna-tools cleans up after its time limit, and while the run closes: it still gives back the GUI
+  locks and writes its result. One that waits for a lock stops at once and gives back the one it had. In LUNA a real
+  Ctrl+C was tried in the middle of an export, after which the exit code was 2.*
+- **It never clicks, closes or ends LUNA and never changes its settings.** It asks luna-tools for `status`, `plugins`
+  and `render` and nothing else. Of the LUNA process it reads the time it was started, and in the VST3 folder it only
+  reads. *Cases: any other command is refused before anything is started; the LUNA modules and `luna.ps1` hold no call
+  that starts, ends or closes a process or reaches a window, but for the pinned ones to Node and luna-tools, and no call
+  of a program by its name, its path or a variable.*
+- **It only runs when you call it, and its results are files of their own**, never part of a REAPER verdict. Each run
+  has a directory of its own below `-ResultDir`, which may not be a link that leads out of it. *Cases: `report.ps1`
+  refuses such a result; two runs that overlap; a link there from the start and one that comes later.* Like a REAPER run
+  it holds the GUI locks from start to end and does nothing while a skip marker exists or REAPER is running. *Cases: one
+  each, before, while waiting and in the middle.*
+- **A realtime export plays sound, so it needs `-AllowSound`**, and a warning comes first. *Cases: without the switch no
+  such export is asked for, and the runner refuses one; the warning comes before the first.*
+- **What LUNA and luna-tools say is not trusted.** Only listed fields of the right type and range are taken over. The only
+  text among them is the version of LUNA and of the SDK, when it looks like one; no message, no path and no name. *Cases: one broken answer each; all results and all screen output of the self-test's runs
+  are searched for local paths and for the texts of the stand-in.*
+- **The LUNA Builder SDK is proprietary and never enters the repository.** You get your own copy from its vendor. It is
+  handed over in the environment of luna-tools, never on a command line. `scripts/check-sdk.mjs` checks the repository.
 
 ## Your REAPER configuration is never touched
 
