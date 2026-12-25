@@ -165,7 +165,7 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   rounds of `-Repeat` is not looked for again; what it changes in the default directory while a round runs still
   shows when that round's two listings are compared, but a change made between two rounds or after the last one is
   never compared: the next round's first listing simply starts from it.
-- The default lock is `Local\ReaperHarness-gui`, a kernel mutex. `-ExtraGuiLock
+- The default lock is `Local\ReaperHarness-gui`, on Windows a kernel mutex. `-ExtraGuiLock
   <Local\name>` adds more (for example the lock another tool on the same machine uses for its GUI tests); locks can
   only be added, never removed. All locks of a set are taken in a fixed order, all or nothing, so two runs with
   different sets cannot deadlock. If they cannot be taken within `limits.lockWaitSec` the scenario is INCOMPLETE
@@ -173,6 +173,13 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   for, each one once; Ctrl+C ends the wait at once and gives back the locks it had already.
 - `Local\` names only exclude within one logon session; do not run the harness from SSH, a scheduled task or
   another user's session at the same time.
+- Off Windows, where nothing takes a GUI lock yet, the same names stand for files that are locked (`flock`) as long as
+  they are open: `.reaper-harness/locks/reaperharness-gui.lock` in the user's home directory, the name in lower case
+  without `Local\`. A named mutex of .NET would only exclude within one terminal window there. The kernel gives such a
+  lock back too when its holder is killed. A lock that would keep nobody out (file locks switched off for .NET, a network
+  drive without them) is found by opening the file a second time and refused, and so is a lock file that cannot be
+  opened: neither counts as free or as busy. The files are never deleted. Runs of another user, or with another `HOME`,
+  are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
   marker is checked again while holding the locks, right before each launch. Use it to pause automated runs while
   someone is testing on the machine by hand.
