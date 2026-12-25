@@ -253,6 +253,8 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'something left behind counts although the render went well' $true ($left.LeftBehind -and $left.Status -ceq 'OK')
     $hidden = @(@{ render = $null }, @{ inserts = @([ordered]@{ pluginId = 'fx:one'; loaded = $false; error = $null }) }, @{ inserts = @([ordered]@{ pluginId = 'fx:one'; loaded = $true; error = 'LEAK' }) }, @{ inserts = @() }, @{ inserts = @([ordered]@{ pluginId = 'FX:one'; loaded = $true; error = $null }) })
     & $add 'success without an export, with a plugin that is not loaded or has an error, or about other plugins, is INCOMPLETE' $true (@($hidden | Where-Object { (& $changed render $_).Status -cne 'INCOMPLETE' }).Count -eq 0)
+    $torn = @((& $changed render @{ 'session.created' = $false }), (& $changed render @{ 'cleanup.removed' = $false }), (& $changed render @{ 'cleanup.removed' = $false } 'render_failed'))
+    & $add 'success without a session, and a session that is neither removed nor left behind, are INCOMPLETE and may have left one' $true (@($torn | Where-Object { $_.Status -ceq 'INCOMPLETE' -and $_.LeftBehind -and $_.Why -clike '*contradicts itself about its session' }).Count -eq 3)
     $ids = 'fx:on', 'FX:one', 'fx:one more!' | ForEach-Object { & $changed plugins @{} -Options @{ Id = $_ } }
     & $add 'a plugin LUNA lists only under an ID that is longer, shorter or in other letters is not listed' $true (@($ids | Where-Object { $_.Status -ceq 'INCOMPLETE' -and $_.Code -ceq 'plugin_not_listed' -and -not $_.Answer.listed }).Count -eq 3)
     $hard = & $changed render -Stopped 'hard'
@@ -260,29 +262,40 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
 
     # ---- the process: the stand-in started, watched and stopped by the real runner
     $sdk = Join-Path $dir 'the sdk'
-    $newTool = { param([string]$Exe = $pwshExe, [switch]$Sound) New-HarnessLunaTool -Executable $Exe -LeadingArguments '-NoProfile', '-File', $fake, $planFile -SdkDirectory $sdk -ScratchDir $dir -AllowSound:$Sound }
+    $newTool = { param([string]$Exe = $pwshExe, [switch]$Sound) New-HarnessLunaTool -Node $Exe -Directory $tree -Lock $lock -SdkDirectory $sdk -ScratchDir $dir -AllowSound:$Sound }
+    # Only the program is stood in for: the files of $tree are compared with $lock before every call here as well
+    $standing = { param($Node, $Directory) $Node, '-NoProfile', '-File', $fake, $planFile }.GetNewClosure()
+    $invoke = { param([hashtable]$Wanted) & $withStub 'Get-LunaToolsProgram' $standing { Invoke-HarnessLunaTool @Wanted } }
+    & $add 'the program is Node with the script of the checkout' $false ((@(& $module { Get-LunaToolsProgram -Node 'a node' -Directory 'a tree' }) -join '|') -ceq "a node|$(Join-Path 'a tree' 'bin/luna-tools.mjs')")
     $logged = { if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllLines($log) | ForEach-Object { ConvertFrom-HarnessJson $_ } } }
     $tool = & $newTool -Sound
     $umlaut = "fx:zw$([char]0xF6)lf" # luna-tools answers in UTF-8, whatever the console here is set to
     $render = @{ Wav = $sourceWav; Out = $export; Inserts = @('fx:one', $umlaut); PluginTimeoutSec = 30; Realtime = $true }
-    $kept = @{}; foreach ($name in 'NODE_OPTIONS', 'LUNA_URL', 'LUNA_SDK') { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, 'LEAK') }
-    try { $r = Invoke-HarnessLunaTool -Tool $tool -Command render -Options $render -TimeoutSec 60 } finally { foreach ($name in $kept.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
+    $kept = @{}; foreach ($name in 'NODE_OPTIONS', 'LUNA_URL', 'LUNA_SDK', 'OPENSSL_CONF', 'SSL_CERT_FILE') { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, 'LEAK') }
+    try { $r = & $invoke @{ Tool = $tool; Command = 'render'; Options = $render; TimeoutSec = 60 } } finally { foreach ($name in $kept.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
     $call = @(& $logged)[-1]
     & $add "a render reaches luna-tools argument by argument, and its export is there ($($r.Status) $($r.Why))" $false ($r.Status -ceq 'OK' -and -not $tool.LeftBehind -and (Test-Path -LiteralPath $export) -and
         ($call.args -join '|') -ceq "render|--scratch-dir|$dir|--wav|$sourceWav|--out|$export|--insert|fx:one|--insert|$umlaut|--plugin-timeout|30|--realtime|--json|--exit-with-stdin")
-    & $add 'the SDK goes through the environment of luna-tools alone, and no other variable of Node or LUNA gets there' $true ((ConvertTo-HarnessJsonText $call.env) -ceq (ConvertTo-HarnessJsonText @{ LUNA_SDK = $sdk }) -and -not ($call.args -join '|').Contains($sdk))
-    $argsOf = { param([string]$Command, $Options) & $withStub 'New-LunaStartInfo' { param($Exe, $Arguments) throw (@($Arguments | Select-Object -Skip 4) -join '|') } { Get-Thrown { Invoke-HarnessLunaTool -Tool $tool -Command $Command -Options $Options -TimeoutSec 60 } } }
+    & $add 'the SDK goes through the environment of luna-tools alone, and no other variable of Node, OpenSSL or LUNA gets there' $true ((ConvertTo-HarnessJsonText $call.env) -ceq (ConvertTo-HarnessJsonText @{ LUNA_SDK = $sdk }) -and -not ($call.args -join '|').Contains($sdk))
+    $argsOf = { param([string]$Command, $Options) & $withStub 'New-LunaStartInfo' { param($Exe, $Arguments) throw (@($Arguments | Select-Object -Skip 4) -join '|') } { Get-Thrown { & $invoke @{ Tool = $tool; Command = $Command; Options = $Options; TimeoutSec = 60 } } } }
     & $add 'status, plugins and an offline render without plugins ask for that and nothing more' $false ((& $argsOf status @{}) -ceq 'status|--json|--exit-with-stdin' -and (& $argsOf plugins @{ Id = 'fx:one' }) -ceq 'plugins|fx:one|--json|--exit-with-stdin' -and
         (& $argsOf render @{ Wav = 'in'; Out = 'out' }) -ceq "render|--scratch-dir|$dir|--wav|in|--out|out|--json|--exit-with-stdin")
     [IO.File]::Delete($log)
-    & $add 'clean is never run, nor a realtime export without -AllowSound: neither starts anything' $true ((Get-Thrown { Invoke-HarnessLunaTool -Tool $tool -Command clean -TimeoutSec 60 }) -and (Get-Thrown { Invoke-HarnessLunaTool -Tool $tool -Command Status -TimeoutSec 60 }) -and
-        (Get-Thrown { Invoke-HarnessLunaTool -Tool (& $newTool) -Command render -Options $render -TimeoutSec 60 }) -clike '*needs -AllowSound' -and @(& $logged).Count -eq 0)
-    $r = Invoke-HarnessLunaTool -Tool (& $newTool (Join-Path $dir 'none.exe')) -Command status -TimeoutSec 60 -First
-    & $add "a program that cannot be started is INCOMPLETE, without its path ($($r.Why))" $true ($r.Status -ceq 'INCOMPLETE' -and $r.Why -clike '*could not be started')
+    & $add 'clean is never run, nor a realtime export without -AllowSound: neither starts anything' $true ((Get-Thrown { & $invoke @{ Tool = $tool; Command = 'clean'; TimeoutSec = 60 } }) -and (Get-Thrown { & $invoke @{ Tool = $tool; Command = 'Status'; TimeoutSec = 60 } }) -and
+        (Get-Thrown { & $invoke @{ Tool = (& $newTool); Command = 'render'; Options = $render; TimeoutSec = 60 } }) -clike '*needs -AllowSound' -and @(& $logged).Count -eq 0)
+    $absent = & $newTool (Join-Path $dir 'none.exe')
+    $r = & $invoke @{ Tool = $absent; Command = 'render'; Options = @{ Wav = $sourceWav; Out = $export }; TimeoutSec = 60; First = $true }
+    & $add "a program that cannot be started is INCOMPLETE, without its path, and left nothing behind ($($r.Why))" $true ($r.Status -ceq 'INCOMPLETE' -and $r.Why -clike '*could not be started' -and -not $r.LeftBehind -and -not $absent.LeftBehind)
+    $updated = & $makeTree
+    $own = New-HarnessLunaTool -Node $pwshExe -Directory $updated -Lock $lock -SdkDirectory $sdk -ScratchDir $dir
+    $early = & $invoke @{ Tool = $own; Command = 'status'; TimeoutSec = 60 }
+    [IO.File]::AppendAllText((Join-Path $updated 'src/a.mjs'), 'x')
+    $why = Get-Thrown { & $invoke @{ Tool = $own; Command = 'status'; TimeoutSec = 60 } }
+    & $add 'a checkout that changes after a good call is refused at the next one, and nothing is started' $true ($early.Status -ceq 'OK' -and $why -clike 'REFUSED: *src/a.mjs differs' -and @(& $logged).Count -eq 1)
     & $setPlan @{ status = @(@{ hang = 'stdin' }); plugins = @(@{ hang = 'forever' }); render = @(@{ hang = 'stdin' }) }
-    $r = Invoke-HarnessLunaTool -Tool $tool -Command plugins -Options @{ Id = 'fx:one' } -TimeoutSec 1 -StopWaitSec 1
+    $r = & $invoke @{ Tool = $tool; Command = 'plugins'; Options = @{ Id = 'fx:one' }; TimeoutSec = 1; StopWaitSec = 1 }
     & $add "one that does not stop is ended, which counts as a leftover ($($r.Why))" $true ($r.Stopped -ceq 'hard' -and $null -ne $r.Exit -and $r.Exit -ne 0 -and $r.LeftBehind -and $tool.LeftBehind)
-    $r = Invoke-HarnessLunaTool -Tool $tool -Command status -TimeoutSec 1 -First
+    $r = & $invoke @{ Tool = $tool; Command = 'status'; TimeoutSec = 1; First = $true }
     & $add "after the time limit the input is closed and the cleanup waited for; what an earlier call left still counts ($($r.Why))" $true (
         $r.Stopped -ceq 'asked' -and $r.Code -ceq 'interrupted' -and $r.Exit -eq 4 -and $r.Status -ceq 'INCOMPLETE' -and @(& $logged)[-1]['ended'] -ceq 'stdin' -and -not $r.LeftBehind -and $tool.LeftBehind)
     # Ctrl+C stops a pipeline; so does Stop(), which returns when every finally has run. Each stopped render has a log of its own.
@@ -294,9 +307,9 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
                 @('is cleaning up already, after its time limit, and says that nothing is left, that is taken over', $false, @{ hang = 'stdin' }, 1), @('is cleaning up already and says that something is left, that is taken over', $true, @{ hang = 'stdin'; set = @{ 'cleanup.leftBehind' = $true } }, 1))) {
             $n = [guid]::NewGuid().ToString('N'); $ownPlan = Join-Path $dir "plan-$n.json"; $ownLog = Join-Path $dir "log-$n.txt"
             [IO.File]::WriteAllText($ownPlan, (ConvertTo-HarnessJsonText @{ log = $ownLog; steps = @{ render = @($row[2]) } }))
-            $tool = New-HarnessLunaTool -Executable $pwshExe -LeadingArguments '-NoProfile', '-File', $fake, $ownPlan -SdkDirectory $sdk -ScratchDir $dir
+            $tool = & $newTool
             $shell = [powershell]::Create()
-            $null = $shell.AddScript('param($m, $t, $o, $s) Import-Module $m; Invoke-HarnessLunaTool -Tool $t -Command render -Options $o -TimeoutSec $s').AddArgument($module.Path).AddArgument($tool).AddArgument($render).AddArgument(($row.Count -gt 3) ? $row[3] : 60)
+            $null = $shell.AddScript('param($m, $t, $o, $s, $f, $p) & (Import-Module $m -PassThru) { param($File, $Plan) $script:Standing = $File, $Plan; function script:Get-LunaToolsProgram($Node) { @($Node, "-NoProfile", "-File") + $script:Standing } } $f $p; Invoke-HarnessLunaTool -Tool $t -Command render -Options $o -TimeoutSec $s').AddArgument($module.Path).AddArgument($tool).AddArgument($render).AddArgument(($row.Count -gt 3) ? $row[3] : 60).AddArgument($fake).AddArgument($ownPlan)
             $null = $shell.BeginInvoke()
             [pscustomobject]@{ Label = $row[0]; Left = $row[1]; Tool = $tool; Shell = $shell; Log = $ownLog; Late = $row.Count -gt 3 }
         })

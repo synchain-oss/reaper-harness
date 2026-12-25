@@ -7,11 +7,12 @@
 #   Resolve-HarnessNode [-Node <file>]             the Node executable, 22 or newer ("USAGE: ..." if there is none)
 #   New-HarnessLunaScratch / Remove-HarnessLunaScratch -Path   a directory of this run's own for luna-tools' sessions; the
 #       second one removes it only when it is empty and says whether it is gone: $false is a leftover
-#   New-HarnessLunaTool -Executable -LeadingArguments -SdkDirectory -ScratchDir [-AllowSound]   what a call needs. Its
-#       LeftBehind is true as soon as a call left something behind, or was cut off before anybody could know; after Ctrl+C
+#   New-HarnessLunaTool -Node -Directory -Lock -SdkDirectory -ScratchDir [-AllowSound]   what a call needs: Directory is the
+#       checkout of luna-tools and Lock what it has to be. Its LeftBehind is true as soon as a call left something behind, or was cut off before anybody could know; after Ctrl+C
 #       too, when Invoke-HarnessLunaTool returns nothing
 #   Get-HarnessLunaTimeLimit -Command [-LengthSec] [-PluginTimeoutSec] [-Realtime]   seconds
-#   Invoke-HarnessLunaTool -Tool -Command -Options -TimeoutSec [-First]
+#   Invoke-HarnessLunaTool -Tool -Command -Options -TimeoutSec [-First]   the only call that starts luna-tools. It compares
+#       the files with the pinned ones first, every time, and throws "REFUSED: ..." with nothing started if they differ
 #       Options: plugins { Id }; render { Wav; Out; Inserts (LUNA ids); PluginTimeoutSec; Realtime }. First: the first call of its command
 #       returns { Exit; Answer; Code; Status; Why; Stopped; LeftBehind }:
 #       Status   'OK', 'INCOMPLETE', and with -First also 'SKIPPED' and 'REFUSED' (exit 64), see $script:Codes
@@ -126,14 +127,14 @@ function Assert-HarnessLunaTools([Parameter(Mandatory)][string]$Directory, [Para
 }
 
 # How every process here is started: without a window or a command interpreter, all its streams ours, and nothing in the
-# environment of the caller that changes what Node loads or what luna-tools does.
+# environment of the caller that Node, its OpenSSL or luna-tools would read.
 function New-LunaStartInfo([string]$Exe, [string[]]$Arguments) {
     $psi = [Diagnostics.ProcessStartInfo]::new($Exe)
     foreach ($a in $Arguments) { $psi.ArgumentList.Add($a) }
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    foreach ($name in @($psi.Environment.get_Keys())) { if ($name -match '\A(?:NODE_|LUNA_)') { $null = $psi.Environment.Remove($name) } }
+    foreach ($name in @($psi.Environment.get_Keys())) { if ($name -match '\A(?:NODE_|LUNA_|OPENSSL_|SSL_)') { $null = $psi.Environment.Remove($name) } }
     $psi
 }
 
@@ -170,9 +171,13 @@ function Remove-HarnessLunaScratch([Parameter(Mandatory)][string]$Path) {
 }
 
 function New-HarnessLunaTool {
-    param([Parameter(Mandatory)][string]$Executable, [string[]]$LeadingArguments = @(), [Parameter(Mandatory)][string]$SdkDirectory, [Parameter(Mandatory)][string]$ScratchDir, [switch]$AllowSound)
-    [pscustomobject]@{ Executable = $Executable; LeadingArguments = $LeadingArguments; SdkDirectory = $SdkDirectory; ScratchDir = $ScratchDir; AllowSound = [bool]$AllowSound; LeftBehind = $false }
+    param([Parameter(Mandatory)][string]$Node, [Parameter(Mandatory)][string]$Directory, [Parameter(Mandatory)]$Lock, [Parameter(Mandatory)][string]$SdkDirectory, [Parameter(Mandatory)][string]$ScratchDir, [switch]$AllowSound)
+    [pscustomobject]@{ Node = $Node; Directory = $Directory; Lock = $Lock; SdkDirectory = $SdkDirectory; ScratchDir = $ScratchDir; AllowSound = [bool]$AllowSound; LeftBehind = $false }
 }
+
+# The program that is luna-tools and its first arguments: the only place that names them. A function of its own so that the
+# self-test can put its stand-in here; the files in the directory are compared with the pinned ones before it is asked.
+function Get-LunaToolsProgram([string]$Node, [string]$Directory) { $Node, (Join-Path $Directory 'bin/luna-tools.mjs') }
 
 function Get-HarnessLunaTimeLimit([Parameter(Mandatory)][string]$Command, [double]$LengthSec = 0, [double]$PluginTimeoutSec = 60, [switch]$Realtime) {
     ($Command -cne 'render') ? 300 : ($PluginTimeoutSec + ($Realtime ? 3 : 2) * $LengthSec + 600)
@@ -233,6 +238,8 @@ function ConvertTo-LunaOutcome([string]$Text, $ExitCode, [string]$Command, [Coll
         if ($ok -and -not $got.listed) { $made.Code = 'plugin_not_listed' } # it found others that have this ID in theirs
     }
     if ($Command -ceq 'render' -and -not $untouched) {
+        # Its session was removed, or something of it is left; both when only its folder stayed
+        if (($got.created -and -not $got.removed -and -not $got.leftBehind) -or ($ok -and -not $got.created)) { return & $no 'its answer contradicts itself about its session' }
         $asked = @($Options['Inserts'] | Where-Object { $_ })
         $slots = $raw['inserts']
         if ($slots -isnot [object[]] -or $slots.Count -ne $asked.Count) { return & $no 'its answer is about other plugins than the ones asked for' }
@@ -273,11 +280,14 @@ function Stop-LunaProcess([Diagnostics.Process]$Process, [double]$WaitSec) {
     'asked'
 }
 
+# Throws REFUSED, with nothing started, when the files of luna-tools are not the pinned ones. That is asked before every call:
+# a run can wait long for the locks and then take a while, and a checkout somebody updates meanwhile is not what was pinned.
 function Invoke-HarnessLunaTool {
     param([Parameter(Mandatory)]$Tool, [Parameter(Mandatory)][ValidateSet('status', 'plugins', 'render', IgnoreCase = $false)][string]$Command, [Collections.IDictionary]$Options = @{},
         [Parameter(Mandatory)][double]$TimeoutSec, [switch]$First, [double]$StopWaitSec = 600) # StopWaitSec: luna-tools' docs/JSON.md asks for ten minutes; less is for the self-test only
     if ($Options['Realtime'] -and -not $Tool.AllowSound) { throw 'a realtime export plays sound and needs -AllowSound' }
-    $line = @($Tool.LeadingArguments) + $Command
+    $program, $leading = Get-LunaToolsProgram -Node $Tool.Node -Directory (Assert-HarnessLunaTools -Directory $Tool.Directory -Lock $Tool.Lock)
+    $line = @($leading) + $Command
     if ($Command -ceq 'plugins') { $line += $Options['Id'] }
     if ($Command -ceq 'render') {
         $line += '--scratch-dir', $Tool.ScratchDir, '--wav', $Options['Wav'], '--out', $Options['Out']
@@ -285,14 +295,14 @@ function Invoke-HarnessLunaTool {
         if ($Options['PluginTimeoutSec']) { $line += '--plugin-timeout', [string]$Options['PluginTimeoutSec'] }
         if ($Options['Realtime']) { $line += '--realtime' }
     }
-    $psi = New-LunaStartInfo $Tool.Executable ($line + '--json' + '--exit-with-stdin')
+    $psi = New-LunaStartInfo $program ($line + '--json' + '--exit-with-stdin')
     $psi.Environment['LUNA_SDK'] = $Tool.SdkDirectory # never on the command line, which other programs can read
     $before = $Tool.LeftBehind
     $ending = ''; $how = ''; $p = $out = $noise = $made = $null
-    # The message of .NET names the path of the executable
-    try { $p = [Diagnostics.Process]::Start($psi) } catch { return [pscustomobject]@{ Exit = $null; Answer = $null; Code = ''; Status = 'INCOMPLETE'; Why = "luna-tools ${Command}: it could not be started"; Stopped = ''; LeftBehind = $false } }
+    if ($Command -ceq 'render') { $Tool.LeftBehind = $true } # until its answer is read
     try {
-        if ($Command -ceq 'render') { $Tool.LeftBehind = $true } # until its answer is read
+        # The message of .NET names the path of the executable
+        try { $p = [Diagnostics.Process]::Start($psi) } catch { $Tool.LeftBehind = $before; return [pscustomobject]@{ Exit = $null; Answer = $null; Code = ''; Status = 'INCOMPLETE'; Why = "luna-tools ${Command}: it could not be started"; Stopped = ''; LeftBehind = $false } }
         $out = $p.StandardOutput.ReadToEndAsync(); $noise = $p.StandardError.ReadToEndAsync() # stderr is read so that it cannot fill up
         $since = [Diagnostics.Stopwatch]::StartNew()
         while (-not $p.WaitForExit(100) -and $since.Elapsed.TotalSeconds -lt $TimeoutSec) { }
@@ -309,7 +319,7 @@ function Invoke-HarnessLunaTool {
         # A finally runs to its end only when Ctrl+C came before it. One that comes while it runs, as in the long wait after a
         # time limit, cuts it off, and then the inner one does all of it again; there is no second stop that could cut that off
         $whole = $false
-        try { . $end; $whole = $true } finally { if (-not $whole) { . $end } }
+        if ($p) { try { . $end; $whole = $true } finally { if (-not $whole) { . $end } } }
     }
     $p.Dispose()
     $made

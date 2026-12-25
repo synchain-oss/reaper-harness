@@ -3,7 +3,7 @@
 # A stand-in for luna-tools for the self-test, which never touches LUNA. It answers as docs/JSON.md of luna-tools 0.2.0 says.
 #   pwsh -NoProfile -File FakeLunaTools.ps1 <plan.json> <the command line of luna-tools>
 # The plan: { log, plugins: { "<LUNA id>": <gain> }, steps: { "<command>": [ <step>, ... ] } }
-#   log      gets one line of JSON for each call: { command, args, env (its NODE_* and LUNA_* variables) }, and
+#   log      gets one line of JSON for each call: { command, args, env (its NODE_*, LUNA_*, OPENSSL_* and SSL_* variables) }, and
 #            { ended: "stdin" } when its standard input ended while it was hanging, once its "cleanup" of 1.5 s is done
 #   plugins  what LUNA lists; an export is the input WAV times the gains of its inserts
 #   steps    the n-th call of a command takes the n-th step, or the last one; without steps everything goes well
@@ -27,7 +27,7 @@ $listed = $plan['plugins'] ?? @{}
 
 $calls = (Test-Path -LiteralPath $plan['log']) ? @([IO.File]::ReadAllLines($plan['log']) -clike "*`"command`":`"$command`"*").Count : 0
 $environment = [ordered]@{}
-foreach ($e in Get-ChildItem env: | Where-Object { $_.Name -match '\A(?:NODE_|LUNA_)' }) { $environment[$e.Name] = $e.Value }
+foreach ($e in Get-ChildItem env: | Where-Object { $_.Name -match '\A(?:NODE_|LUNA_|OPENSSL_|SSL_)' }) { $environment[$e.Name] = $e.Value }
 $note = { param($What) [IO.File]::AppendAllText($plan['log'], (ConvertTo-Json $What -Compress -Depth 5) + "`n") }
 & $note ([ordered]@{ command = $command; args = $given; env = $environment })
 $steps = @(if ($plan['steps']) { $plan['steps'][$command] })

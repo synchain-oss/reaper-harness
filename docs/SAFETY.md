@@ -25,8 +25,8 @@ not be touched is asked without regard to case on every platform. Whether it sta
 
 ## macOS and LUNA
 
-Neither can be used today. This section says what has to hold first; no self-test case stands behind it yet, except for
-the refusal above and for the last point, which `scripts/check-sdk.mjs` checks.
+Neither can be used today. This section says what has to hold first. No self-test case stands behind it yet, except for
+the refusal above and for what the part on LUNA names.
 
 **macOS** (VST3 first, Audio Units later) is in development. What the rules below ask for holds on every platform. How
 they are kept is partly written for Windows. That includes the default resource directory, drives, file identities and
@@ -45,6 +45,22 @@ started, so the preview has to stay within these limits:
 - it is off by default, and its results are files of their own, never part of a REAPER verdict;
 - a realtime export makes sound, so it needs an explicit switch;
 - the LUNA Builder SDK is proprietary and never enters the repository. You would get your own copy from its vendor.
+
+The code that calls luna-tools (`src/LunaTools.psm1`) is there, but no command uses it yet. What it keeps to has self-test
+cases, which start with `luna-tools:` and use a stand-in for luna-tools:
+
+- every file luna-tools runs (`package.json`, `bin/`, `src/`) has to have the SHA-256 in `luna-tools.lock.json`. They are
+  compared before every call; if one differs, is missing, was added or is a link, nothing is started;
+- it asks luna-tools for `status`, `plugins` and `render` and nothing else, and for a realtime export only with the switch;
+- after a time limit, Ctrl+C or an error it closes the input of luna-tools and waits up to ten minutes for it to close and
+  delete its session. Only then is luna-tools ended, through the process object it was started with, and that counts as
+  something left behind;
+- of an answer only listed fields of the right type and range are taken over, no text, path or name. A render whose answer
+  does not say what became of its session counts as something left behind;
+- the directory of the SDK is handed over in the environment of luna-tools, never on a command line.
+
+Nothing acts yet on another session that is open, on where the results go, or on keeping the commands for REAPER away from
+LUNA. `scripts/check-sdk.mjs` checks the last point of the first list.
 
 ## Your REAPER configuration is never touched
 
