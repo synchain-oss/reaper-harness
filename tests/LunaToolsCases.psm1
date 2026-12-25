@@ -179,10 +179,9 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
         Pop-Location
         [pscustomobject]@{ Said = ($printed -join '|') + $why; Code = $LASTEXITCODE; Kept = [IO.File]::ReadAllText($pinned) -ceq 'old' -and -not [IO.File]::Exists("$pinned.new") } }
     $noSetup = Join-Path $dir 'no-git-config'; [IO.File]::WriteAllText($noSetup, '')
-    $gitSetup = [ordered]@{ GIT_CONFIG_GLOBAL = $noSetup; GIT_CONFIG_NOSYSTEM = '1' }
-    foreach ($name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY') { $gitSetup[$name] = [NullString]::Value }
     $gitWas = @{}
-    foreach ($name in $gitSetup.get_Keys()) { $gitWas[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $gitSetup[$name]) }
+    foreach ($name in @([Environment]::GetEnvironmentVariables().get_Keys()) -clike 'GIT_*') { $gitWas[$name] = [Environment]::GetEnvironmentVariable($name); Remove-Item "env:$name" }
+    $env:GIT_CONFIG_GLOBAL = $noSetup; $env:GIT_CONFIG_NOSYSTEM = '1'
     try {
         $repo = $hasGit ? (& $makeRepo) : ''; $head = $hasGit ? "$(git -C $repo rev-parse HEAD)" : ''
         $done = $hasGit ? (& $runPin $repo $head) : $null
@@ -203,7 +202,10 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
             }
             & $add "the pin script refuses $($row[0]) and keeps the old lock file ($(${got}?.Said))$noGit" $true (-not $hasGit -or ($got.Kept -and $got.Code -eq $row[4] -and $got.Said -clike $row[3]))
         }
-    } finally { foreach ($name in $gitWas.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $gitWas[$name] ?? [NullString]::Value) } }
+    } finally {
+        $env:GIT_CONFIG_GLOBAL = $null; $env:GIT_CONFIG_NOSYSTEM = $null
+        foreach ($name in $gitWas.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $gitWas[$name]) }
+    }
 
     # ---- Node, the scratch directory, the time limits
     $pwshExe = [Environment]::ProcessPath
