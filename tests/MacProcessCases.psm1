@@ -156,7 +156,10 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add 'when open itself cannot be started that is said, and is no exception' $true ($null -eq $noOpen.Process -and $noOpen.Why -clike '*/no/such/tool*')
         $slow = & $start 'slow' @{ FAKE_OPEN = 'slow' }
         & $add "open that does not end is not taken for REAPER, though it carries the same path, and is ended ($($slow.Why))" $true (
-            $null -eq $slow.Process -and $slow.Why -ceq '0 processes with this configuration file, open did not end and was ended' -and (& $idsOf "$own/slow/reaper.ini") -ceq '')
+            $null -eq $slow.Process -and $slow.Why -ceq '0 processes with this configuration file, open did not end by itself' -and (& $idsOf "$own/slow/reaper.ini") -ceq '')
+        $held = & $start 'held' @{ FAKE_OPEN = 'deaf' } @() @{ 'Get-MacReaperIds' = { if ([IO.File]::Exists("$own/held.pid")) { [int][IO.File]::ReadAllText("$own/held.pid") } }.GetNewClosure() }
+        & $add "open is not taken for REAPER either when it is still there after it was told to end ($($held.Why))" $true (
+            [IO.File]::Exists("$own/held.pid") -and $null -eq $held.Process -and $held.Why -ceq '0 processes with this configuration file, open did not end by itself')
         $stays = & $start 'stays' @{ FAKE_OPEN = 'stays' }
         & $add "a REAPER that open had started before it was ended is found ($($stays.Why))" $false (
             $stays.Process -and (& $alive $stays.Process) -and (& $idsOf "$own/stays/reaper.ini") -ceq "$($stays.Process.Id)")

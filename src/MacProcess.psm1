@@ -127,12 +127,12 @@ function Start-HarnessMacReaper([Diagnostics.ProcessStartInfo]$Info, [string]$Ma
         # Left alone it could have REAPER started later, with nobody to know of it. What it started before is looked for below
         $hung = -not $opener.HasExited
         if ($hung) { $opener.Kill(); $null = $opener.WaitForExit(2000) }
-        $ending = $hung ? 'open did not end and was ended' : "open ended with exit code $($opener.ExitCode)"
+        $ending = $hung ? 'open did not end by itself' : "open ended with exit code $($opener.ExitCode)"
         $clock.Restart()
         do {
             Start-Sleep -Milliseconds 200
             try {
-                $ids = @(Get-MacReaperIds $Mark)
+                $ids = @(Get-MacReaperIds $Mark | Where-Object { $_ -ne $opener.Id }) # open has the mark too, should it still be there
                 if ($ids.Count -eq 1) {
                     $found = [Diagnostics.Process]::GetProcessById($ids[0])
                     $told = $true
