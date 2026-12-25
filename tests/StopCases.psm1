@@ -128,10 +128,13 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
                     if ($Kind -ceq 'early') { $script:known = $Started; Set-Item function:script:Get-HarnessProcessStartUtc { param($Process) $script:known.Add([pscustomobject]@{ Pid = $Process.Id }); [Threading.Thread]::Sleep(2000) } }
                 } $Note $Started $Kind
                 $more = ($Kind -cin 'watched', 'early') ? @{} : @{ Stopper = [scriptblock]::Create("[IO.File]::AppendAllText('$Note', 'asked to end it. ')") }
-                Invoke-HarnessHost -ReaperExe $Program -TimeoutSec 60 -StartedList $Started -Launcher {
+                $whole = [Diagnostics.Stopwatch]::StartNew()
+                $result = Invoke-HarnessHost -ReaperExe $Program -TimeoutSec 60 -StartedList $Started -Launcher {
                     $info = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath); $info.UseShellExecute = $false; $info.CreateNoWindow = $true
                     foreach ($element in '-NoProfile', '-Command', $Does) { $info.ArgumentList.Add($element) }
-                    [Diagnostics.Process]::Start($info) }.GetNewClosure() @more })
+                    if ($Kind -ceq 'short') { [Threading.Thread]::Sleep(1500) } # a start that takes its time
+                    [Diagnostics.Process]::Start($info) }.GetNewClosure() @more
+                $whole.Elapsed.TotalSeconds - $result.Seconds })
         foreach ($given in (Join-Path $RepoRoot 'src/Host.psm1'), [Environment]::ProcessPath, $noteFile, $rows, $Kind, $Does) { $null = $shell.AddArgument($given) }
         $job = $shell.BeginInvoke()
         $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -139,10 +142,11 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
         $child = $rows.Count ? (Get-Process -Id $rows[0].Pid -ErrorAction Ignore) : $null
         $null = $job.AsyncWaitHandle.WaitOne(($Kind -ceq 'short') ? 30000 : 700) # well into the watch, or to its end
         $ran = $child -and -not $child.HasExited
+        $before = $job.IsCompleted ? [double](@($shell.EndInvoke($job))[-1]) : 0
         $shell.Stop(); $shell.Dispose()
         $gone = $child -and $child.WaitForExit(500)
         if ($child -and -not $gone) { $child.Kill() }
-        [pscustomobject]@{ Ran = [bool]$ran; Gone = [bool]$gone; Pid = $rows.Count ? $rows[0].Pid : 0; Note = (Test-Path -LiteralPath $noteFile) ? [IO.File]::ReadAllText($noteFile) : '' } }
+        [pscustomobject]@{ Ran = [bool]$ran; Gone = [bool]$gone; Pid = $rows.Count ? $rows[0].Pid : 0; Before = $before; Note = (Test-Path -LiteralPath $noteFile) ? [IO.File]::ReadAllText($noteFile) : '' } }
     $cut = & $watch 'watched' 'Start-Sleep 60'
     & $add "a run stopped while REAPER runs ends the REAPER it started ($($cut.Ran) $($cut.Gone) $($cut.Note))" $true ($cut.Ran -and $cut.Gone -and $cut.Note -ceq '')
     $early = & $watch 'early' 'Start-Sleep 60'
@@ -151,6 +155,7 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
     & $add 'and says so when that REAPER could not be ended' $true ($held.Ran -and -not $held.Gone -and $held.Note -ceq "asked to end it. stopped, but the REAPER this run started (process $($held.Pid)) or a process it had started may still be running")
     $short = & $watch 'short' 'Start-Sleep 1'
     & $add "a REAPER that ended by itself is not ended once more: its number may be another process by now ($($short.Pid) $($short.Note))" $true ($short.Pid -and -not $short.Ran -and $short.Note -ceq '')
+    & $add "the time a run took, which its limits go by, counts from the end of the start ($($short.Before))" $true ($short.Before -ge 1.4)
     $cases
 }
 

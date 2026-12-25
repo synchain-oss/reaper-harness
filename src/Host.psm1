@@ -317,6 +317,7 @@ function Invoke-HarnessHost {
         $ownPid = $proc.Id
         $ownStart = Get-HarnessProcessStartUtc $proc
         if ($null -ne $StartedList) { $StartedList.Add([pscustomobject]@{ Pid = $ownPid; StartUtc = $ownStart }) }
+        $sw.Restart() # the limits count from here, not from before the start
         # The PID cannot name another process while the service runs: $proc holds the handle of the process started here
         # until after the stop below, and Windows does not hand out the number of a process while a handle to it is open.
         # The service checks the start time as well, and leaves by itself once the process is gone or at its deadline
