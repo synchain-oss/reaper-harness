@@ -28,8 +28,8 @@ if ($spec['CrashAt'] -eq $launch) {
     if ($spec['CrashLate']) { $null = [Diagnostics.Process]::Start('/bin/sh', [string[]]@('-c', "sleep 1; echo x > '$report'")) } else { [IO.File]::WriteAllText($report, 'x') }
 }
 $job = $env:REAPER_HARNESS_JOB ? [IO.File]::ReadAllText($env:REAPER_HARNESS_JOB) : ''
-$blank = ($job -match '\["blank"\]="([^"]+)"') ? $Matches[1] : $null
+$blank = ($job -match '\["harnessBlank"\]="([^"]+)"') ? $Matches[1] : $null
 $asks = $job -and -not ($blank -and [IO.File]::ReadAllText($blank).StartsWith('<REAPER_PROJECT '))
-if ($asks -or $spec['DialogAt'] -eq $launch) { [IO.File]::WriteAllText($spec.Panels, ($asks ? "40`t1`ttold`tREAPER Query" : $spec.Dialog)); $did = 'hang' }
+if ($asks -or $spec['DialogAt'] -eq $launch) { [IO.File]::WriteAllText($spec.Panels, ($asks ? "40`t8`ttold`tREAPER Query" : $spec.Dialog)); $did = 'hang' }
 if ($spec['HideAt'] -eq $launch) { $itsParent = [IO.Path]::GetDirectoryName($spec.Reports); $null = [Diagnostics.Process]::Start('/bin/sh', [string[]]@('-c', "sleep 1; mv '$itsParent' '$itsParent-hidden'")) }
 if ("$did" -ceq 'hang') { Start-Sleep -Seconds 60 }

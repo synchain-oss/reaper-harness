@@ -99,15 +99,15 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
   counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
   makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
-- Dialogs are found by the process ID in the list macOS has of the windows on the screen: those of REAPER at the level of
-  modal panels. They are judged by their titles as [below](#dialogs), the evaluation reminder with its one new start too, but
-  nothing is clicked or closed there. So the save prompt would be a stuck dialog like any other; it does not come up,
-  because the driver changes to an empty project before it quits, which asks nothing. macOS tells the titles only to a
-  program that may record the screen (the terminal the harness runs in). Without that a dialog cannot be told from a window
-  that shows progress: REAPER is left to its time limit, and the reason says that there was one. When macOS lists no
-  windows at all, over a remote login for one, nothing is started, and a launch it happens to is ended. A dialog on another
-  desktop (Space) is not in the list, and is left to the time limit too. Shots of a window are refused. *Cases: `mac
-  process:`, `mac run:`.*
+- Dialogs are found by the process ID in the list macOS has of the windows on the screen: those of REAPER from the level
+  of modal panels (8) up to that of pop-up menus (101), where menus and tooltips begin. They are judged by their titles as
+  [below](#dialogs), the evaluation reminder with its one new start too, but nothing is clicked or closed there. So the
+  save prompt would be a stuck dialog like any other; it does not come up, because the driver changes to an empty project
+  before it quits, which asks nothing. macOS tells the titles only to a program that may record the screen (the terminal
+  the harness runs in). Without that a dialog cannot be told from a window that shows progress: REAPER is left to its time
+  limit, and the reason says that there was one. When the windows cannot be listed at all, over a remote login for one,
+  nothing is started, and a launch it happens to is ended. A dialog on another desktop (Space) is not in the list, and is
+  left to the time limit too. Shots of a window are refused. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

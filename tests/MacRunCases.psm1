@@ -80,7 +80,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $luaText = [IO.File]::ReadAllText([IO.Path]::Join($PSScriptRoot, '../lua/driver.lua')).Replace("`r`n", "`n")
     & $add 'the driver quits in one place only, and puts a changed project away first when it was given an empty one' $true (
         [regex]::Matches($luaText, 'Main_OnCommand\(40004').Count -eq 1 -and $luaText.Contains("    pcall(flushResult)`n        quit(false)`n") -and $luaText.Contains("    flushResult()`n    quit(true)`nend)`n") -and
-        $luaText.Contains("local function quit(canWait)`n    if job.blank then`n        reaper.Main_openProject(`"noprompt:`" .. job.blank)`n"))
+        $luaText.Contains("local function quit(canWait)`n    if job.harnessBlank then`n        reaper.Main_openProject(`"noprompt:`" .. job.harnessBlank)`n"))
     if ($IsWindows) { return $cases }
 
     # ---- whole runs, in a copy of the tool that differs only in the answers of the system: which one it is, where the home
@@ -95,7 +95,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
                 @('src/Guard.psm1', "    if (Test-HarnessWindows) { return }`n    Stop-Refuse", "    return`n    Stop-Refuse"),
                 @('src/MacProcess.psm1', "'/usr/bin/open'", "'$own/open'"),
                 @('src/MacProcess.psm1', "'/usr/sbin/lsof'", "'$own/lsof'"),
-                @('src/MacWindows.psm1', '[HarnessMacWin]::Panels($Id, $script:PanelLevel)', "[IO.File]::ReadAllLines('$own/panels')"),
+                @('src/MacWindows.psm1', '[HarnessMacWin]::Windows($Id)', "[IO.File]::ReadAllLines('$own/panels')"),
                 @('src/Plugins.psm1', 'function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }', "function Get-MacArchitecture { 'Arm64' }"))) {
             $text = [IO.File]::ReadAllText("$own/tool/$($change[0])")
             if ($text.Split($change[1]).Count -eq 2) { [IO.File]::WriteAllText("$own/tool/$($change[0])", $text.Replace($change[1], $change[2])); 'done' }
@@ -112,6 +112,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     foreach ($standIn in "$app/MacOS/REAPER", "$own/open", "$own/lsof") { [IO.File]::SetUnixFileMode($standIn, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
     $wholeConfig = ConvertFrom-Json -AsHashtable $script:RunConfig
     $wholeConfig.scenarios = @($wholeConfig.scenarios | Where-Object { $_['tags'] }); $wholeConfig.Remove('negative')
+    $wholeConfig.scenarios[2].id = 'blank' # the empty project the driver leaves for must not be the project of a scenario
     $wholeConfig.scenarios[0].keep = $true; $wholeConfig.signal = @{ seconds = 0.5 }
     [IO.File]::WriteAllText("$own/whole.json", (ConvertTo-Json $wholeConfig -Depth 20))
     $set = { param([hashtable]$More = @{}) [IO.File]::Delete("$own/log"); [IO.File]::WriteAllText("$own/panels", ''); [IO.File]::WriteAllText("$own/spec.json", (ConvertTo-Json -Depth 5 ($More + @{
@@ -130,7 +131,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null
     & $add "a whole run passes: started through open, found and ended by its process, proven by lsof, and each negative case is what it should be ($($ran.Out))" $false (
         $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.platform.system -ceq 'macOS' -and $result.platform.version -cmatch '^\d+\.\d' -and $result.platform.architecture -cin 'arm64', 'x64' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
-        $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved same-block neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
+        $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow blank same-block neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
     $kept = try { [IO.File]::ReadAllText("$own/results/$($result.manifest)") } catch { "$_" }
     & $add 'the manifest of the renders it kept says that no block size was asked for, nor for learning a rate' $true ($kept -clike '*"render":{"sr":48000,"block":null,"mode":"offline",*' -and $kept -clike '*"pdcReadAt":{"sr":null,"block":null}*')
     & $set; $list = & $script (@('run.ps1', '-List', 'params', '-Config', $file, '-ResultDir', "$own/listed") + $common)
@@ -146,9 +147,9 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $set; $first = & $script (@('run.ps1', '-Config', "$own/first.json", '-ResultDir', "$own/results", '-Only', '^(fast|neg-(skip-marker|sentinel-missing))$') + $common)
     & $add "with a first scenario that cannot be run there, and is not picked, the negative cases are what they should be ($($first.Out))" $false ($first.Exit -eq 0 -and $first.Out -clike '*PASS] neg-skip-marker *PASS] neg-sentinel-missing *')
     $short = { param([hashtable]$More) & $set $More; & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results", '-Only', '^fast$', '-NoNegative') + $common) }
-    $nagged = & $short @{ DialogAt = 2; Dialog = "41`t1`ttold`tAbout REAPER v7.99" }
+    $nagged = & $short @{ DialogAt = 2; Dialog = "41`t8`ttold`tAbout REAPER v7.99" }
     & $add "the reminder of an evaluation licence ends a launch, which is started once more, as on Windows ($($nagged.Out))" $false ($nagged.Exit -eq 0 -and $nagged.Out -clike '*`[retry`]*evaluation licence reminder*PASS] fast *' -and (& $launchesOf) -eq 4)
-    $stuck = & $short @{ DialogAt = 2; Dialog = "42`t1`ttold`tWhat now?" }
+    $stuck = & $short @{ DialogAt = 2; Dialog = "42`t8`ttold`tWhat now?" }
     & $add "any other dialog is an INCOMPLETE that names it ($($stuck.Out))" $true ($stuck.Exit -eq 2 -and $stuck.Out -clike '*INCOMPLETE] fast *stuck on dialog unknown-dialog*What now?*')
     $crash = & $short @{ CrashAt = 2 }
     & $add "a REAPER that leaves a crash report has no good launch, though its files are there ($($crash.Out))" $true ($crash.Exit -eq 2 -and $crash.Out -clike '*INCOMPLETE] fast *crash report*' -and $crash.Out -cnotlike '*] crash-report *')

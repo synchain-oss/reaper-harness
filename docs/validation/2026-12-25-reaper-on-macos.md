@@ -55,7 +55,8 @@ authors saw with REAPER 7.75. The harness relies on three of these points:
 
 ## Not known
 
-- Whether the titles of these windows are those REAPER has on Windows, and at which level its render window is.
+- Whether the titles of these windows are those REAPER has on Windows, at which level its render window is, and whether
+  REAPER has windows between the levels of modal panels and pop-up menus that hold nothing up.
 - Whether a line with nothing but a time stamp keeps REAPER for macOS from loading that VST plugin. It does on Windows, and
   others have found it to on macOS; neither the session nor the published files show it.
 - Whether REAPER takes the time of the bundle or of a file in it. The bundle is what others found and what the harness uses.

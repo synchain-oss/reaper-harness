@@ -120,8 +120,12 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'and a launch that took too long says that there was one' $true ((& $tooLong @('render-progress')) -ceq 'timed out after 9 s and was ended' -and (& $tooLong @('dialog-without-title')) -clike 'timed out after 9 s and was ended; it had a dialog or *record the screen')
     $listless = Get-Refusal { Get-HarnessMacPanels $PID }
     $compiled = 'HarnessMacWin' -as [type]
-    & $add "where no windows are listed that is a refusal, not a Mac without dialogs ($([bool]$compiled))" $true ($compiled -and ($IsMacOS -or $listless -clike 'REFUSED: macOS lists no windows to this process*') -and
-        (Get-Refusal { Invoke-WithOther $panelsOf @{ 'Get-PanelRows' = { throw 'no list' } } { Get-HarnessMacPanels 7 } }) -clike 'REFUSED: macOS lists no windows*')
+    $noList = Get-Refusal { Invoke-WithOther $panelsOf @{ 'Get-WindowRows' = { throw [InvalidOperationException]::new('no list') } } { Get-HarnessMacPanels 7 } }
+    $broken = Get-Refusal { Invoke-WithOther $panelsOf @{ 'Get-WindowRows' = { throw [EntryPointNotFoundException]::new('x') } } { Get-HarnessMacPanels 7 } }
+    $kept = Invoke-WithOther $panelsOf @{ 'Get-WindowRows' = { foreach ($level in -1, 0, 1, 7, 8, 9, 100, 101, 200) { "5`t$level`ttold`tx" } } } { @(Get-HarnessMacPanels 7 | ForEach-Object { ($_ -split "`t")[1] }) -join ' ' }
+    & $add "a dialog is a window from the level of modal panels up to that of menus ($kept)" $true ($kept -ceq '8 9 100')
+    & $add "where no windows are listed that is a refusal that says why, not a Mac without dialogs ($([bool]$compiled); $listless)" $true ($compiled -and ($IsMacOS -or $listless -clike 'REFUSED: the windows on the screen could not be listed (*Exception), so *') -and
+        $noList -clike 'REFUSED: macOS lists no windows to this process (*remote login), so *' -and $broken -clike 'REFUSED: the windows on the screen could not be listed (EntryPointNotFoundException), so *')
     if ($IsWindows) { return $cases }
 
     # ---- with real processes
@@ -241,7 +245,7 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         $launch = { param([string]$Name, [hashtable]$Words, [hashtable]$More)
             $itsIni = "$own/$Name/reaper.ini"
             $let = @{ 'Get-HarnessCfgArgument' = { $itsIni }.GetNewClosure(); 'Test-HarnessLockHeld' = { $true } }
-            Invoke-WithOther $macStart $tool { Invoke-WithOther $panelsOf @{ 'Get-PanelRows' = $panels.Rows } { Invoke-WithOther $hostRun $let { Invoke-HarnessHost -ReaperExe $app -Environment $Words @More } } } }
+            Invoke-WithOther $macStart $tool { Invoke-WithOther $panelsOf @{ 'Get-WindowRows' = $panels.Rows } { Invoke-WithOther $hostRun $let { Invoke-HarnessHost -ReaperExe $app -Environment $Words @More } } } }
         $panels = @{ Rows = { } }
         $rows = [Collections.Generic.List[object]]::new()
         $quick = & $launch 'host-quick' @{ FAKE_REAPER = 'quick' } @{ ReaperArgs = @('/w/driver.lua'); StartedList = $rows; TimeoutSec = 20 }
@@ -275,19 +279,19 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add 'none is taken from the system either, should it have one: nobody knows whose it is' $true ($coded.Status -ceq 'Exited' -and $null -eq $coded.ExitCode)
         # The rows a stand-in gives: of the REAPER that was started, once it runs, and none of this process, which is asked first
         $withPanel = { param([string]$Name, [string]$Row, [double]$Sec)
-            $panels.Rows = { param([int]$Id) if ($Id -ne $PID) { ($Row -ceq 'none') ? $(throw 'no list') : "$Row" } }.GetNewClosure()
+            $panels.Rows = { param([int]$Id) if ($Id -ne $PID) { ($Row -ceq 'none') ? $(throw [InvalidOperationException]::new('no list')) : "$Row" } }.GetNewClosure()
             try { & $launch $Name @{} @{ TimeoutSec = $Sec } } finally { $panels.Rows = { } } }
-        $nag = & $withPanel 'host-nag' "31`t1`ttold`tAbout REAPER v7.99 [evaluation]" 20
+        $nag = & $withPanel 'host-nag' "31`t8`ttold`tAbout REAPER v7.99 [evaluation]" 20
         & $add "a dialog that holds it up ends the launch long before the time is up, and is named ($($nag.Status) $($nag.Modal) $($nag.Seconds) s)" $true (
             $nag.Status -ceq 'Modal' -and $nag.Modal -ceq 'license-nag' -and $nag.Seconds -lt 10 -and -not $nag.StillRunning -and (& $idsOf "$own/host-nag/reaper.ini") -ceq '')
-        $asks = & $withPanel 'host-asks' "32`t1`ttold`tREAPER Query" 20
+        $asks = & $withPanel 'host-asks' "32`t8`ttold`tREAPER Query" 20
         & $add "the save prompt is not answered, but ends the launch ($($asks.Status) $($asks.Modal))" $true ($asks.Status -ceq 'Modal' -and $asks.Modal -ceq 'save-prompt' -and -not $asks.Dismissed.Count)
-        $untold = & $withPanel 'host-untold' "33`t1`tuntold`t" 2
+        $untold = & $withPanel 'host-untold' "33`t8`tuntold`t" 2
         & $add "one without a title is left to the time limit ($($untold.Status) $($untold.Windows))" $true ($untold.Status -ceq 'Timeout' -and ($untold.Windows -join ' ') -ceq 'dialog-without-title')
         $unseen = & $withPanel 'host-unseen' 'none' 20
         & $add "when the windows can no longer be listed the launch is ended ($($unseen.Status))" $true ($unseen.Status -ceq 'Error' -and $unseen.Error -clike 'REFUSED: macOS lists no windows*' -and -not $unseen.StillRunning)
         $before = & $opened
-        $panels.Rows = { throw 'no list' }; $dark = Get-Refusal { & $launch 'host-dark' @{} @{} }; $panels.Rows = { }
+        $panels.Rows = { throw [InvalidOperationException]::new('no list') }; $dark = Get-Refusal { & $launch 'host-dark' @{} @{} }; $panels.Rows = { }
         & $add 'when they cannot be listed at all nothing is started' $true ($dark -clike 'REFUSED: macOS lists no windows*' -and (& $opened) -eq $before)
         $shot = Get-Refusal { & $launch 'host-shot' @{} @{ Captures = @([pscustomobject]@{ Req = 'r'; Png = 'p'; Done = 'd'; Err = 'e' }) } }
         & $add 'shots of a window are refused before anything is started' $true ($shot -clike 'REFUSED: shots of a window are taken on Windows only' -and (& $opened) -eq $before)

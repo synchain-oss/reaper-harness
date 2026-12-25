@@ -471,9 +471,9 @@ function Invoke-HarnessLuaStep {
     $full = @{ step = $Step; result = $resultFile; extensions = @($Ctx.LuaExtensions) }
     foreach ($k in $Job.get_Keys()) { $full[$k] = $Job[$k] }
     if (Test-HarnessMac) { # nobody answers the save prompt there, so the driver changes to this empty project before it quits
-        $full.blank = Join-Path $Ctx.Work 'blank.rpp'
-        $Ctx.Files.Add($full.blank)
-        Write-HarnessText -Path $full.blank -Text "<REAPER_PROJECT 0.1 `"7.0`" 0`n>`n"
+        $full.harnessBlank = Join-Path $Ctx.Work '_blank.rpp' # no scenario id begins like that
+        $Ctx.Files.Add($full.harnessBlank)
+        Write-HarnessText -Path $full.harnessBlank -Text "<REAPER_PROJECT 0.1 `"7.0`" 0`n>`n"
     }
     Write-HarnessText -Path $jobFile -Text (ConvertTo-HarnessLuaTable $full)
     $launchHost = @{

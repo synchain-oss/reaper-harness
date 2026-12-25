@@ -773,11 +773,11 @@ local function run()
 end
 
 -- File: Quit REAPER. A modified project brings up the save prompt, and on Windows the runner answers No. On macOS nobody
--- does: there job.blank is an empty project, opened first without a question, so that nothing is left to be saved. The
+-- does: there job.harnessBlank is an empty project, opened first without a question, so that nothing is left to be saved. The
 -- plugins of the project before get a moment to go away, but only the coroutine can wait.
 local function quit(canWait)
-    if job.blank then
-        reaper.Main_openProject("noprompt:" .. job.blank)
+    if job.harnessBlank then
+        reaper.Main_openProject("noprompt:" .. job.harnessBlank)
         if canWait then wait(1.0) end
     end
     reaper.Main_OnCommand(40004, 0)
