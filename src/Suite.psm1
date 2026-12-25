@@ -43,6 +43,7 @@ Import-Module (Join-Path $PSScriptRoot 'Renders.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
 
 $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
+$script:MacBlock = 512 # what a configuration that says nothing about the block size asks for
 $script:LateCrashSec = 5 # not measured yet: how long macOS takes to write a crash report
 
 # Where the installer of REAPER puts it, the default of -ReaperExe. The entry scripts ask for it in their body, never in
@@ -292,15 +293,30 @@ function Get-HarnessPlatform {
     [ordered]@{ system = $systemName; version = [string][Environment]::OSVersion.Version; architecture = ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture).ToLowerInvariant() }
 }
 
+# macOS: a crash report that comes late counts for the launch after it, and the last launch of a round has none after it
+function Add-LateCrashRow($OfRound, $RowList) {
+    if (-not (Test-HarnessMac) -or -not $OfRound.Launches -or @($RowList | Where-Object { $_.id -ceq 'crash-report' }).Count) { return }
+    $late = Wait-HarnessMacCrash $script:LateCrashSec
+    if ($null -ne $late -and -not $late) { return }
+    $row = [ordered]@{ id = 'crash-report'; kind = 'internal'; status = 'INCOMPLETE'; seconds = 0
+        detail = ($late ? 'macOS wrote a crash report about REAPER after the last launch of this round had been looked at' : 'the crash reports could not be listed after the last launch of this round, so whether macOS wrote one cannot be told') }
+    $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
+    $RowList.Add($row)
+    Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
+}
+
 # Pure function: which of the scenarios cannot be run on macOS, as "id (why)". What is left needs no sound device that
-# runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening. A scenario that
-# is picked and cannot be run is refused, never left out in silence.
+# runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening, with whatever
+# block size the device has. A scenario that is picked and cannot be run is refused, never left out in silence.
 function Get-HarnessMacUnfit([object[]]$Scenarios) {
     foreach ($s in $Scenarios) {
         $why = switch -CaseSensitive ([string]$s.kind) {
             { $_ -cin 'hang', 'guard' } { '' }
             { $_ -cin 'render', 'savereopen' } {
-                if ($s.mode -ceq 'online') { 'an online render' } elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device' } else { '' }
+                $legs = @($s; if ($s.PSObject.Properties['compare'] -and $s.compare.Kind -ceq 'variant') { $s.compare }) # a variant renders its reference in a mode and with blocks of its own
+                if (@($legs | Where-Object { $_.Mode -ceq 'online' }).Count) { 'an online render' }
+                elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device' }
+                elseif (@($legs | Where-Object { $_.Block -ne $script:MacBlock }).Count) { 'a block size cannot be asked for there' } else { '' }
             }
             { $_ -cin 'device', 'transport' } { 'it needs the silent sound device' }
             'instances' { 'handles cannot be counted there' }
@@ -601,8 +617,6 @@ function Invoke-HarnessSuite {
             Write-HarnessLine "-Rerun failed: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration; running all $pickedCount picked"
         }
     }
-    $unfit = @(if (Test-HarnessMac) { Get-HarnessMacUnfit (@($picked.Positive) + @($picked.Negative)) })
-    if ($unfit.Count) { Stop-Usage "$($unfit.Count) of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: $(@($unfit | Select-Object -First 10) -join ', ')$(($unfit.Count -gt 10) ? ' ...' : '')" }
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
     $sourceFiles = [ordered]@{}
     if (-not $List) { $sourceFiles = Read-HarnessSourceFiles -Config $conf -Scenarios (@($picked.Positive) + @($picked.Negative)) }
@@ -627,6 +641,9 @@ function Invoke-HarnessSuite {
         listing = ($List ? ($classList ? [ordered]@{ kind = 'classes'; plugins = @() } : [ordered]@{ kind = 'params'; values = ($List.Params ? @($List['Values']) : $null); readAt = $null; plugins = @() }) : $null)
     }
     if ($pre.Reasons.Count) { return [pscustomobject]$result }
+    # Not earlier: neg-skip-marker comes in here again with the first scenario of the configuration, whatever that is
+    $unfit = @(if (Test-HarnessMac) { Get-HarnessMacUnfit (@($picked.Positive) + @($picked.Negative)) })
+    if ($unfit.Count) { Stop-Usage "$($unfit.Count) of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: $(@($unfit | Select-Object -First 10) -join ', ')$(($unfit.Count -gt 10) ? " and $($unfit.Count - 10) more" : '')" }
     $infos = [ordered]@{}
     foreach ($id in $pre.Plugins.get_Keys()) { if ($pre.Plugins[$id].Info) { $infos[$id] = $pre.Plugins[$id].Info } }
     Assert-HarnessStateIdentity -States $states -Infos $infos # a block of another plugin: usage error, nothing started
@@ -801,6 +818,7 @@ function Invoke-HarnessSuite {
                 }
                 if ($SelfTestHooks['RoundFault']) { & $SelfTestHooks['RoundFault'] }
                 $mods = Get-HarnessModuleCheck -Ctx $ctx
+                Add-LateCrashRow $ctx $rows # before the files of a round that is all green are deleted
                 if (-not $KeepWork -and @($rows | Where-Object { $_.status -ne 'PASS' }).Count -eq 0 -and $mods.Status -eq 'PASS') {
                     # All green: delete this round's files one by one (never recursively); otherwise keep them for inspection
                     foreach ($f in $ctx.Files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue } }
@@ -815,12 +833,7 @@ function Invoke-HarnessSuite {
                 $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                 $rows.Add($row)
                 Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
-            }
-            if ((Test-HarnessMac) -and $ctx.Launches -and (Wait-HarnessMacCrash $script:LateCrashSec)) {
-                $row = [ordered]@{ id = 'crash-report'; kind = 'internal'; status = 'INCOMPLETE'; seconds = 0; detail = 'macOS wrote a crash report about REAPER after the last launch of this round had been looked at' }
-                $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
-                $rows.Add($row)
-                Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
+                Add-LateCrashRow $ctx $rows
             }
             $launches += $ctx.Launches
             if (-not (Get-ChildItem -LiteralPath $work -Force)) { Remove-Item -LiteralPath $work -ErrorAction SilentlyContinue }

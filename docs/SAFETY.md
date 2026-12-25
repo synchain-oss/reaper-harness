@@ -63,7 +63,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   size it has, because they belong to the whole Mac, and no input, for which macOS would ask the user. So only what needs
   no device at a given rate can be run: offline renders, also at 1x, and saving and reopening. Any other scenario that is
   picked is a usage error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds
-  of an extension); none is left out in silence. *Cases: `mac run:`.*
+  of an extension); none is left out in silence. The block size is the one the device has and is not known: a scenario
+  that asks for another than the default, for itself or for what it is compared with, is refused the same way, and the
+  manifest of kept renders has none. *Cases: `mac run:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
@@ -90,7 +92,7 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
   a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
   counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
-  makes the round INCOMPLETE; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
+  makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

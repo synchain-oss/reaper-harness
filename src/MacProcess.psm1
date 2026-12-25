@@ -49,11 +49,11 @@ function Test-HarnessMacCrash {
 }
 function Wait-HarnessMacCrash([double]$Sec) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-HarnessMacCrash)) {
-        if ($clock.Elapsed.TotalSeconds -ge $Sec) { return $false }
+    while ($true) {
+        $found = Test-HarnessMacCrash
+        if ($found -or $clock.Elapsed.TotalSeconds -ge $Sec) { return $found } # $null when the last look could not tell: the list before it is still what the next one is held against
         Start-Sleep -Milliseconds 500
     }
-    $true
 }
 
 $script:OrphanSec = 5

@@ -21,7 +21,12 @@ $script:RunConfig = @'
     { "id": "live", "kind": "render", "layout": "one", "mode": "online" },
     { "id": "saved-live", "kind": "savereopen", "layout": "one", "mode": "online" },
     { "id": "sound", "kind": "device", "layout": "one" },
-    { "id": "many", "kind": "instances", "plugins": ["gain"] }
+    { "id": "many", "kind": "instances", "plugins": ["gain"] },
+    { "id": "against-live", "kind": "render", "layout": "one", "compare": { "mode": "online" } },
+    { "id": "own-block", "kind": "render", "layout": "one", "block": 256 },
+    { "id": "blocks", "kind": "render", "layout": "one", "compare": { "block": 256 } },
+    { "id": "saved-block", "kind": "savereopen", "layout": "one", "block": 1024 },
+    { "id": "same-block", "kind": "render", "layout": "one", "tags": ["mac"], "block": 512, "compare": { "mode": "offline" } }
   ],
   "negative": [ { "id": "neg-live", "kind": "render", "layout": "one", "mode": "online", "expect": "FAIL", "expectDetail": "^identical=no " } ] }
 '@
@@ -36,18 +41,22 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $file = [IO.Path]::Join($place, 'config.json'); [IO.File]::WriteAllText($file, $script:RunConfig)
     $conf = Read-HarnessConfig -Path $file
     $unfitOf = { param([object[]]$Listed) @(& $suite.Module { param($x) Get-HarnessMacUnfit $x } $Listed) }
-    $fit = @(& $unfitOf @(@($conf.Scenarios | Where-Object { $_.id -cin 'fast', 'slow', 'saved' }) + @((Select-HarnessScenarios -Config $conf).Negative | Where-Object { $_.builtin })))
+    $fit = @(& $unfitOf @(@($conf.Scenarios | Where-Object { $_.id -cin 'fast', 'slow', 'saved', 'same-block' }) + @((Select-HarnessScenarios -Config $conf).Negative | Where-Object { $_.builtin })))
     & $add "offline renders, those at 1x, saving and reopening and the built-in negative cases can be run ($($fit -join ', '))" $false ($fit.Count -eq 0)
     $unfit = @(& $unfitOf @(@($conf.Scenarios) + @([pscustomobject]@{ id = 'reports'; kind = 'render'; mode = 'offline'; report = [ordered]@{ blocks = 1 } }, [pscustomobject]@{ id = 'moves'; kind = 'transport' }, [pscustomobject]@{ id = 'theirs'; kind = 'their-kind' })))
     & $add "what needs the silent sound device or a count of handles cannot, nor a kind nothing is known about ($($unfit -join ', '))" $true (
-        (@($unfit | ForEach-Object { ($_ -split ' ')[0] }) -join ' ') -ceq 'live saved-live sound many reports moves theirs' -and $unfit[5] -ceq 'moves (it needs the silent sound device)')
+        (@($unfit | ForEach-Object { ($_ -split ' ')[0] }) -join ' ') -ceq 'live saved-live sound many against-live own-block blocks saved-block reports moves theirs' -and $unfit[9] -ceq 'moves (it needs the silent sound device)')
+    & $add 'nor what compares with an online render, or asks for a block size, for itself or for what it is compared with' $true (
+        $unfit[4] -ceq 'against-live (an online render)' -and @($unfit[5..7] -clike '* (a block size cannot be asked for there)').Count -eq 3)
     # The suite itself, let through the guards as no run is, up to the preflight
-    $asked = { param([bool]$Mac, [hashtable]$More)
-        $let = @{ 'Initialize-HarnessCfg' = { }; 'Assert-HarnessResultDir' = { }; 'Get-HarnessGuiLockSet' = { }; 'Test-HarnessMac' = { $Mac }.GetNewClosure(); 'Get-HarnessPreflight' = { throw 'far enough' } }
+    $asked = { param([bool]$Mac, [hashtable]$More, [string[]]$reasons = @())
+        $let = @{ 'Initialize-HarnessCfg' = { }; 'Assert-HarnessResultDir' = { }; 'Get-HarnessGuiLockSet' = { }; 'Test-HarnessMac' = { $Mac }.GetNewClosure(); 'Assert-HarnessStateIdentity' = { throw 'far enough' }
+            'Get-HarnessPreflight' = { [pscustomobject]@{ Reasons = $reasons; Plugins = [ordered]@{}; ReaperVersion = '7.99' } }.GetNewClosure() }
         Get-Refusal { Invoke-WithOther $suite $let { Invoke-HarnessSuite -Config $file -PluginDir $place -ResultDir $place -ReaperExe 'x' @More } } }
-    $all = & $asked $true @{}; $some = & $asked $true @{ Tags = 'mac' }; $elsewhere = & $asked $false @{}
-    & $add "a scenario that is picked and cannot be run there is refused by name, not left out ($all)" $true ($all -clike 'USAGE: 5 of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: live (*), saved-live (*), sound (*), many (*), neg-live (*)')
+    $all = & $asked $true @{}; $some = & $asked $true @{ Tags = 'mac' }; $elsewhere = & $asked $false @{}; $skipped = & $asked $true @{} 'a marker is there'
+    & $add "a scenario that is picked and cannot be run there is refused by name, not left out ($all)" $true ($all -clike 'USAGE: 9 of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: live (*), saved-live (*), sound (*), many (*), against-live (*), *, neg-live (*)')
     & $add "without those the run goes on, and on Windows it does with them ($some, $elsewhere)" $false ($some -ceq 'far enough' -and $elsewhere -ceq 'far enough')
+    & $add "a run that is skipped is skipped, whatever was picked: neg-skip-marker comes in with the first scenario of the configuration ($skipped)" $false ($skipped -cnotlike 'USAGE*' -and $skipped -cnotlike 'far*')
 
     # ---- the sound device
     $iniOf = { param([string]$Name, [bool]$Mac)
@@ -98,7 +107,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     foreach ($standIn in "$app/MacOS/REAPER", "$own/open", "$own/lsof") { [IO.File]::SetUnixFileMode($standIn, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
     $wholeConfig = ConvertFrom-Json -AsHashtable $script:RunConfig
     $wholeConfig.scenarios = @($wholeConfig.scenarios | Where-Object { $_['tags'] }); $wholeConfig.Remove('negative')
-    $wholeConfig.signal = @{ seconds = 0.5 }
+    $wholeConfig.scenarios[0].keep = $true; $wholeConfig.signal = @{ seconds = 0.5 }
     [IO.File]::WriteAllText("$own/whole.json", (ConvertTo-Json $wholeConfig -Depth 20))
     $set = { param([hashtable]$More = @{}) [IO.File]::Delete("$own/log"); [IO.File]::WriteAllText("$own/spec.json", (ConvertTo-Json -Depth 5 ($More + @{
                     CfgDir = "$own/cfg"; Seen = @(); Log = "$own/log"; Reports = "$own/Library/Logs/DiagnosticReports"; Plugins = @{ 'VST3: My Gain (Fixture Audio)' = @{ Bundle = 'My Gain.vst3'; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; Program = 'Gain' } } }))) }
@@ -116,17 +125,26 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null
     & $add "a whole run passes: started through open, found and ended by its process, proven by lsof, and each negative case is what it should be ($($ran.Out))" $false (
         $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.platform.system -ceq 'macOS' -and $result.platform.version -cmatch '^\d+\.\d' -and $result.platform.architecture -cin 'arm64', 'x64' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
-        $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
+        $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved same-block neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
+    $kept = try { [IO.File]::ReadAllText("$own/results/$($result.manifest)") } catch { "$_" }
+    & $add 'the manifest of the renders it kept says that no block size was asked for' $true ($kept -clike '*"render":{"sr":48000,"block":null,"mode":"offline",*')
     $told = & $script @('report.ps1', '-Result', $found[0], '-Out', "$own/results/report.md")
     $toldText = try { [IO.File]::ReadAllText("$own/results/report.md") } catch { '' }
     & $add "report.ps1 reads its result and writes the report ($($told.Exit): $($told.Out))" $false ($told.Exit -eq 0 -and $toldText -clike '# reaper-harness PASS*mac-run*')
     & $set; $refused = & $script (@('run.ps1', '-Config', $file, '-ResultDir', "$own/none") + $common)
-    & $add "with a scenario that cannot be run there nothing is started ($($refused.Out))" $true ($refused.Exit -eq 64 -and $refused.Out -clike 'USAGE: 5 of the picked*' -and (& $launchesOf) -eq 0 -and -not [IO.Directory]::Exists("$own/none"))
+    & $add "with a scenario that cannot be run there nothing is started ($($refused.Out))" $true ($refused.Exit -eq 64 -and $refused.Out -clike '*USAGE: 9 of the picked*' -and (& $launchesOf) -eq 0 -and -not [IO.Directory]::Exists("$own/none"))
+    $wholeConfig.scenarios = @($wholeConfig.scenarios[0], @{ id = 'sound'; kind = 'device'; layout = 'one' })[1, 0]; [IO.File]::WriteAllText("$own/first.json", (ConvertTo-Json $wholeConfig -Depth 20))
+    & $set; $first = & $script (@('run.ps1', '-Config', "$own/first.json", '-ResultDir', "$own/results", '-Only', '^(fast|neg-(skip-marker|sentinel-missing))$') + $common)
+    & $add "with a first scenario that cannot be run there, and is not picked, the negative cases are what they should be ($($first.Out))" $false ($first.Exit -eq 0 -and $first.Out -clike '*PASS] neg-skip-marker *PASS] neg-sentinel-missing *')
     $short = { param([hashtable]$More) & $set $More; & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results", '-Only', '^fast$', '-NoNegative') + $common) }
     $crash = & $short @{ CrashAt = 2 }
     & $add "a REAPER that leaves a crash report has no good launch, though its files are there ($($crash.Out))" $true ($crash.Exit -eq 2 -and $crash.Out -clike '*INCOMPLETE] fast *crash report*' -and $crash.Out -cnotlike '*] crash-report *')
-    $late = & $short @{ CrashAt = 3; CrashLate = $true }
+    $workFiles = { @([IO.Directory]::GetFiles("$own/results/work", '*', 'AllDirectories')).Count }
+    $workBefore = & $workFiles; $late = & $short @{ CrashAt = 3; CrashLate = $true }; $workAfter = & $workFiles
     & $add "a report that comes after the last launch was looked at ends the round ($($late.Out))" $true ($late.Exit -eq 2 -and $late.Out -clike '*PASS] fast *INCOMPLETE] crash-report *')
+    & $add "and leaves its work files ($workBefore, then $workAfter)" $true ($workAfter -gt $workBefore)
+    $hidden = & $short @{ HideAt = 3 }; [IO.Directory]::Move("$own/Library/Logs-hidden", "$own/Library/Logs")
+    & $add "so does a list of reports that cannot be read at the end ($($hidden.Out))" $true ($hidden.Exit -eq 2 -and $hidden.Out -clike '*PASS] fast *INCOMPLETE] crash-report *could not be listed*')
     $touched = & $short @{ Touch = "$own/Library/Application Support/REAPER/reaper.ini" }
     & $add "a REAPER that writes into its default resource directory is a FAIL ($($touched.Out))" $true ($touched.Exit -eq 1 -and $touched.Out -clike '*PASS] fast *default resource directory CHANGED: *')
     [IO.File]::AppendAllText("$own/lsof", "printf 'ftxt\nn/Library/Audio/Plug-Ins/VST3/My Gain.vst3/Contents/MacOS/Gain Dev\n'`n")
