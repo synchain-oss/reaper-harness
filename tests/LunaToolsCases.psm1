@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # Self-test cases of the LUNA preview: its configuration (src/LunaConfig.psm1) and calling luna-tools (src/LunaTools.psm1).
-# No LUNA and no luna-tools: tests/FakeLunaTools.ps1 stands in for it. Every case runs on every platform.
+# No LUNA and no luna-tools: tests/FakeLunaTools.ps1 stands in for it. Every case runs on every platform;
+# the five about scripts/pin-luna-tools.ps1 need git, and count as not run for real where there is none.
 #   Get-LunaConfigCases -Tmp <scratch>     Get-LunaToolsCases -Tmp <scratch>     both return { Label; Bad; Passed }
 
 Set-StrictMode -Version Latest
@@ -158,7 +159,7 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'a link to the checkout, a directory that is not there and one in it that cannot be listed are refused' $true ($denied -clike 'REFUSED: *src/x cannot be listed' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'linked') $lock }) -clike 'REFUSED: *a link on the way*' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'none') $lock }) -clike 'REFUSED: *no such directory')
 
     # ---- scripts/pin-luna-tools.ps1, on a git repository of its own. These five need git, so the number of the group in
-    # PortableGroups leaves them out. A hook hands on where its repository is: not to this git
+    # PortableGroups leaves them out. Where the repository of a hook is, and how the user has set up git, is not for this git
     $pin = Join-Path $PSScriptRoot '../scripts/pin-luna-tools.ps1'
     $hasGit = [bool](Get-Command git -CommandType Application -ErrorAction Ignore)
     $noGit = $hasGit ? '' : ' (there is no git; not run for real)'
@@ -173,14 +174,19 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
     # What the script says or throws, its exit code, and whether the lock file is still the old one and no draft is left
     $runPin = { param([string]$Folder, [string]$Commit)
         [IO.File]::WriteAllText($pinned, 'old'); $global:LASTEXITCODE = 0; $printed = [Collections.Generic.List[string]]::new()
-        $why = Get-Thrown { & $pin -Checkout $Folder -Commit $Commit -LockFile $pinned *>&1 | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { $printed.Add("$_") } }
+        Push-Location -LiteralPath $dir # a path without a directory starts where PowerShell is, which .NET does not know
+        $why = Get-Thrown { & $pin -Checkout $Folder -Commit $Commit -LockFile (Split-Path $pinned -Leaf) *>&1 | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { $printed.Add("$_") } }
+        Pop-Location
         [pscustomobject]@{ Said = ($printed -join '|') + $why; Code = $LASTEXITCODE; Kept = [IO.File]::ReadAllText($pinned) -ceq 'old' -and -not [IO.File]::Exists("$pinned.new") } }
-    $gitPlace = @{}
-    foreach ($name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY') { $gitPlace[$name] = [Environment]::GetEnvironmentVariable($name); Remove-Item "env:$name" -ErrorAction Ignore }
+    $noSetup = Join-Path $dir 'no-git-config'; [IO.File]::WriteAllText($noSetup, '')
+    $gitSetup = [ordered]@{ GIT_CONFIG_GLOBAL = $noSetup; GIT_CONFIG_NOSYSTEM = '1' }
+    foreach ($name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY') { $gitSetup[$name] = [NullString]::Value }
+    $gitWas = @{}
+    foreach ($name in $gitSetup.get_Keys()) { $gitWas[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $gitSetup[$name]) }
     try {
         $repo = $hasGit ? (& $makeRepo) : ''; $head = $hasGit ? "$(git -C $repo rev-parse HEAD)" : ''
         $done = $hasGit ? (& $runPin $repo $head) : $null
-        $new = $hasGit ? (Get-HarnessLunaToolsLock $pinned) : $null
+        $new = $hasGit -and -not $done.Kept ? (Get-HarnessLunaToolsLock $pinned) : $null
         & $add "the pin script writes a lock file of the commit that the checkout then passes$noGit" $false (-not $hasGit -or (
                 $done.Code -eq 0 -and -not $done.Kept -and $done.Said -ceq 'luna-tools.lock.json: luna-tools 1.2.3, 4 files' -and $new.Commit -ceq $head -and $new.Version -ceq '1.2.3' -and
                 (@($new.Files.get_Keys()) -join ',') -ceq 'bin/luna-tools.mjs,package.json,src/a.mjs,src/commands/b.mjs' -and (Assert-HarnessLunaTools $repo $new) -ceq $repo))
@@ -197,7 +203,7 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
             }
             & $add "the pin script refuses $($row[0]) and keeps the old lock file ($(${got}?.Said))$noGit" $true (-not $hasGit -or ($got.Kept -and $got.Code -eq $row[4] -and $got.Said -clike $row[3]))
         }
-    } finally { foreach ($name in $gitPlace.get_Keys()) { if ($null -ne $gitPlace[$name]) { [Environment]::SetEnvironmentVariable($name, $gitPlace[$name]) } } }
+    } finally { foreach ($name in $gitWas.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $gitWas[$name] ?? [NullString]::Value) } }
 
     # ---- Node, the scratch directory, the time limits
     $pwshExe = [Environment]::ProcessPath

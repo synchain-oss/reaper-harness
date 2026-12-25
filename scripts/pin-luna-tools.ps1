@@ -13,7 +13,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 foreach ($m in 'Json', 'LunaTools') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
-$Checkout = (Get-Item -LiteralPath $Checkout -Force).FullName # git and .NET each have a current directory of their own
+# git and .NET each have a current directory of their own
+$Checkout = (Get-Item -LiteralPath $Checkout -Force).FullName
+$LockFile = [IO.Path]::GetFullPath($LockFile, (Get-Location -PSProvider FileSystem).ProviderPath)
 $parts = 'bin', 'src', 'package.json'
 git -C $Checkout diff --quiet $Commit -- @parts
 if ($LASTEXITCODE -ne 0) { Write-Host 'the checkout differs from the commit, or git does not know it'; exit 64 }
