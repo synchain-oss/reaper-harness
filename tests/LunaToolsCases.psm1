@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # Self-test cases of the LUNA preview: its configuration (src/LunaConfig.psm1) and calling luna-tools (src/LunaTools.psm1).
-# No LUNA and no luna-tools: tests/FakeLunaTools.ps1 stands in for it. Every case runs on every platform.
+# No LUNA and no luna-tools: tests/FakeLunaTools.ps1 stands in for it. Every case runs on every platform;
+# the five about scripts/pin-luna-tools.ps1 need git, and count as not run for real where there is none.
 #   Get-LunaConfigCases -Tmp <scratch>     Get-LunaToolsCases -Tmp <scratch>     both return { Label; Bad; Passed }
 
 Set-StrictMode -Version Latest
@@ -157,6 +158,55 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
     $denied = & $withStub 'Get-HarnessTreeScan' { [pscustomobject]@{ Link = ''; Unreadable = 'src/x'; Files = @{} } } { Get-Thrown { Assert-HarnessLunaTools $tree $lock } }
     & $add 'a link to the checkout, a directory that is not there and one in it that cannot be listed are refused' $true ($denied -clike 'REFUSED: *src/x cannot be listed' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'linked') $lock }) -clike 'REFUSED: *a link on the way*' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'none') $lock }) -clike 'REFUSED: *no such directory')
 
+    # ---- scripts/pin-luna-tools.ps1, on a git repository of its own. These five need git, so the number of the group in
+    # PortableGroups leaves them out. Where the repository of a hook is, and how the user has set up git, is not for this git
+    $pin = Join-Path $PSScriptRoot '../scripts/pin-luna-tools.ps1'
+    $hasGit = [bool](Get-Command git -CommandType Application -ErrorAction Ignore)
+    $noGit = $hasGit ? '' : ' (there is no git; not run for real)'
+    $pinned = Join-Path $dir 'pinned.json'
+    $asGit = { param([string]$Folder, [string[]]$More) $told = git -C $Folder -c core.autocrlf=false -c core.hooksPath=none -c commit.gpgsign=false -c user.name=self-test -c user.email= @More 2>&1; if ($LASTEXITCODE) { throw "git $($More[0]) ended with ${LASTEXITCODE}: $told" } }
+    $makeRepo = { param([scriptblock]$Change = {})
+        $at = & $makeTree
+        [IO.File]::WriteAllText((Join-Path $at 'package.json'), '{"version":"1.2.3"}')
+        $null = & $Change $at
+        foreach ($words in @('init', '-q'), @('add', '-A'), @('commit', '-q', '-m', 'x')) { & $asGit $at $words }
+        $at }
+    # What the script says or throws, its exit code, and whether the lock file is still the old one and no draft is left
+    $runPin = { param([string]$Folder, [string]$Commit)
+        [IO.File]::WriteAllText($pinned, 'old'); $global:LASTEXITCODE = 0; $printed = [Collections.Generic.List[string]]::new()
+        Push-Location -LiteralPath $dir # a path without a directory starts where PowerShell is, which .NET does not know
+        $why = Get-Thrown { & $pin -Checkout $Folder -Commit $Commit -LockFile (Split-Path $pinned -Leaf) *>&1 | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { $printed.Add("$_") } }
+        Pop-Location
+        [pscustomobject]@{ Said = ($printed -join '|') + $why; Code = $LASTEXITCODE; Kept = [IO.File]::ReadAllText($pinned) -ceq 'old' -and -not [IO.File]::Exists("$pinned.new") } }
+    $noSetup = Join-Path $dir 'no-git-config'; [IO.File]::WriteAllText($noSetup, '')
+    $gitWas = @{}
+    foreach ($name in @([Environment]::GetEnvironmentVariables().get_Keys()) -clike 'GIT_*') { $gitWas[$name] = [Environment]::GetEnvironmentVariable($name); Remove-Item "env:$name" }
+    $env:GIT_CONFIG_GLOBAL = $noSetup; $env:GIT_CONFIG_NOSYSTEM = '1'
+    try {
+        $repo = $hasGit ? (& $makeRepo) : ''; $head = $hasGit ? "$(git -C $repo rev-parse HEAD)" : ''
+        $done = $hasGit ? (& $runPin $repo $head) : $null
+        $new = $hasGit -and -not $done.Kept ? (Get-HarnessLunaToolsLock $pinned) : $null
+        & $add "the pin script writes a lock file of the commit that the checkout then passes$noGit" $false (-not $hasGit -or (
+                $done.Code -eq 0 -and -not $done.Kept -and $done.Said -ceq 'luna-tools.lock.json: luna-tools 1.2.3, 4 files' -and $new.Commit -ceq $head -and $new.Version -ceq '1.2.3' -and
+                (@($new.Files.get_Keys()) -join ',') -ceq 'bin/luna-tools.mjs,package.json,src/a.mjs,src/commands/b.mjs' -and (Assert-HarnessLunaTools $repo $new) -ceq $repo))
+        foreach ($row in @(
+                @('a changed file', {}, { param($t) [IO.File]::AppendAllText("$t/src/a.mjs", ' ') }, 'the checkout differs from the commit*', 64),
+                @('a commit git does not know', {}, { }, 'the checkout differs from the commit, or git does not know it', 64),
+                @('one more file', {}, { param($t) [IO.File]::WriteAllText("$t/src/more.mjs", '') }, 'REFUSED: *src/more.mjs does not belong to it', 0),
+                @('a file name the harness does not take', { param($t) [IO.File]::WriteAllText("$t/src/a b.mjs", '') }, { }, 'REFUSED: *lists something else than*', 0))) {
+            $got = $null
+            if ($hasGit) {
+                $repo = & $makeRepo $row[1]
+                $null = & $row[2] $repo
+                $got = & $runPin $repo ($row[0] -clike 'a commit*' ? $sha : "$(git -C $repo rev-parse HEAD)")
+            }
+            & $add "the pin script refuses $($row[0]) and keeps the old lock file ($(${got}?.Said))$noGit" $true (-not $hasGit -or ($got.Kept -and $got.Code -eq $row[4] -and $got.Said -clike $row[3]))
+        }
+    } finally {
+        $env:GIT_CONFIG_GLOBAL = $null; $env:GIT_CONFIG_NOSYSTEM = $null
+        foreach ($name in $gitWas.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $gitWas[$name]) }
+    }
+
     # ---- Node, the scratch directory, the time limits
     $pwshExe = [Environment]::ProcessPath
     $said = @('v22.0.0', 'v100.1.2', 'v21.9.9', 'v9.0.0', 'x v22.0.0', '' | ForEach-Object { $version = $_; & $withStub 'Get-LunaNodeVersion' { $version }.GetNewClosure() { Get-Thrown { Resolve-HarnessNode $pwshExe } } })
@@ -272,7 +322,7 @@ function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
     $umlaut = "fx:zw$([char]0xF6)lf" # luna-tools answers in UTF-8, whatever the console here is set to
     $render = @{ Wav = $sourceWav; Out = $export; Inserts = @('fx:one', $umlaut); PluginTimeoutSec = 30; Realtime = $true }
     $kept = @{}; foreach ($name in 'NODE_OPTIONS', 'LUNA_URL', 'LUNA_SDK', 'OPENSSL_CONF', 'SSL_CERT_FILE') { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, 'LEAK') }
-    try { $r = & $invoke @{ Tool = $tool; Command = 'render'; Options = $render; TimeoutSec = 60 } } finally { foreach ($name in $kept.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
+    try { $r = & $invoke @{ Tool = $tool; Command = 'render'; Options = $render; TimeoutSec = 60 } } finally { foreach ($name in $kept.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $kept[$name] ?? [NullString]::Value) } }
     $call = @(& $logged)[-1]
     & $add "a render reaches luna-tools argument by argument, and its export is there ($($r.Status) $($r.Why))" $false ($r.Status -ceq 'OK' -and -not $tool.LeftBehind -and (Test-Path -LiteralPath $export) -and
         ($call.args -join '|') -ceq "render|--scratch-dir|$dir|--wav|$sourceWav|--out|$export|--insert|fx:one|--insert|$umlaut|--plugin-timeout|30|--realtime|--json|--exit-with-stdin")

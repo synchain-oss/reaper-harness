@@ -697,7 +697,7 @@ function Get-LintCases([string]$Tmp, [string]$RepoRoot, [string]$CollisionSample
         $sample = [IO.File]::ReadAllText($CollisionSample)
         & $add 'lint: the given -CollisionSample is found to have a collision' $true ((Find-HarnessVariableCaseCollisions -Text $sample).Count -gt 0)
     }
-    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1', 'report.ps1', 'luna.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
+    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1', 'report.ps1', 'luna.ps1', 'scripts/pin-luna-tools.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
     $real = Test-HarnessScriptLint -Paths $own
     & $add "lint: this repository's own scripts are clean ($($real -join '; '))" $false ($real.Count -eq 0)
     $cases
