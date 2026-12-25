@@ -82,6 +82,17 @@ public static class HarnessFileId {
             return BitConverter.ToUInt32(b, 16);
         } finally { CloseHandle(h); }
     }
+    // When the file or directory was last changed in any way, its name included, as a Windows file time, or -1 when that
+    // cannot be read. Setting back the time of writing does not set back this one. A link is not followed, as above.
+    public static long ChangeTime(string path) {
+        IntPtr h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        if (h == new IntPtr(-1)) return -1;
+        try {
+            byte[] b = new byte[40]; // FILE_BASIC_INFO: four 8-byte times (creation, access, write, change), attributes, padding
+            if (!GetFileInformationByHandleEx(h, 0, b, (uint)b.Length)) return -1;
+            return BitConverter.ToInt64(b, 24);
+        } finally { CloseHandle(h); }
+    }
 }
 '@
 }
@@ -111,6 +122,10 @@ function Get-HarnessFileIdentity([string]$Path) { [HarnessFileId]::Get($Path) }
 # How many names a file has on its volume, below 1 when that cannot be read. A function of its own so that the self-test
 # can stand in for a count that cannot be read: nothing it can do to a real file makes that happen.
 function Get-HarnessFileLinkCount([string]$Path) { [HarnessFileId]::LinkCount($Path) }
+
+# When a file or directory was last changed in any way (UTC), being renamed included; $null when that cannot be read. A
+# copy takes this time over from what it copies: only the directory it was put into shows that it is new. Windows only.
+function Get-HarnessFileChangeUtc([string]$Path) { $at = [HarnessFileId]::ChangeTime($Path); ($at -gt 0) ? [DateTime]::FromFileTimeUtc($at) : $null }
 
 # Resolves junctions and symbolic links level by level and returns the real path; parts that do not exist are
 # appended literally. Off Windows a backslash is a legal character of a name to the system and to .NET, while the cmdlets
@@ -599,6 +614,6 @@ function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Par
     "(?:$quoted|$plain|$($script:WindowsStart)(?:$WindowsBody)*|$($script:LuaCutPath))"
 }
 
-Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
+Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
     Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
     Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

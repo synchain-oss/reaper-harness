@@ -1,0 +1,13 @@
+{
+  "schema": "luna-preview-1",
+  "source": { "seconds": 8 },
+  "plugins": {
+    "verb": { "lunaId": "com.my-company.vst3.0123456789abcdef0123456789abcdef", "bundle": "My Reverb.vst3" },
+    "gain": { "lunaId": "com.my-company.vst3.fedcba9876543210fedcba9876543210", "bundle": "My Gain.vst3" }
+  },
+  "checks": [
+    { "id": "verb-changes", "plugins": ["verb"], "expect": { "changedAtLeastDb": -40 }, "realtime": true },
+    { "id": "gain-null", "plugins": ["gain"], "expect": { "same": true } },
+    { "id": "both-changes", "plugins": ["gain", "verb"], "expect": { "changedAtLeastDb": -60 }, "repeatIdentical": false }
+  ]
+}
