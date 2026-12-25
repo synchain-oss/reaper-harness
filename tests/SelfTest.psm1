@@ -738,6 +738,7 @@ $script:SeparatorsAllowed = @(
     , @('Scenarios.psm1', '[^"<>|?*:\r\n]|:[\\/]', 'the characters of a Windows path in such a text')
     , @('Locks.psm1', 'Local\ReaperHarness-gui', 'the name of a mutex, no path')
     , @('Locks.psm1', '\ALocal\\', 'what such a name looks like')
+    , @('Locks.psm1', 'Local\', 'the start of such a name, which its file does not have')
     , @('Locks.psm1', 'USAGE: -ExtraGuiLock ', 'a message about such names')
     , @('Locks.psm1', 'USAGE: ', 'a message about such names')
     , @('Suite.psm1', 'Local\ReaperHarness-rerun-', 'the name of a mutex, no path')
@@ -979,57 +980,128 @@ function New-Facts([hashtable]$Set = @{}) {
 }
 
 # ---------------------------------------------------------------- waiting for a GUI lock
-# Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits for it.
-function Get-LockCases {
+# Both kinds of lock on every platform: the named mutex, which the harness takes on Windows, and the locked file, which it
+# takes elsewhere. Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits.
+function Get-LockCases([string]$Tmp) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
-    # Free because it was given back. One whose thread ended without doing that is free as well, but abandoned
-    $givenBack = { param([string]$MutexName)
-        $free = [Threading.Mutex]::new($false, $MutexName); $left = $false
-        try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
-    $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
-    $waiting = { param([double]$AtMost, [string]$Prelude = '')
-        $shell = [powershell]::Create()
-        $null = $shell.AddScript('param($Path, $Names, $AtMost) ' + $Prelude + 'Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
-        $job = $shell.BeginInvoke()
-        $limit = [DateTime]::UtcNow.AddSeconds(60)
-        while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
-        [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
-    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    $module = (Get-Command Enter-HarnessLocks).Module
+    $kindNow = { param([object[]]$Set) & $module { param($ByFile, $FileDir) $script:UseFiles; $script:FileFolder; if ($null -ne $ByFile) { $script:UseFiles = $ByFile; $script:FileFolder = $FileDir } } @Set }
+    $lockFolder = Join-Path $Tmp 'lock files' # made by the module when it is needed
+    $pathOf = { param([string]$LockName) Join-Path $lockFolder ($LockName.Substring('Local\'.Length).ToLowerInvariant() + '.lock') }
+    $open = { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }
+    $were = & $kindNow @()
     try {
-        $halt = & $waiting 1800
-        $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
-        $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
-        & $add 'locks: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already' $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
-        $w = & $waiting 0.6
-        $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
-        $w = & $waiting 60
-    } finally { $holder.ReleaseMutex(); $holder.Dispose() }
-    $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
-    $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
-    & $add 'locks: the wait ends without the lock at its time limit, and with it as soon as that is given back' $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
+    foreach ($fileKind in $false, $true) {
+        $null = & $kindNow @($fileKind, $lockFolder)
+        $kind = $fileKind ? 'lock files' : 'locks'
+        # Free because it was given back. One whose holder ended without doing that is free as well: a mutex says so itself, and
+        # a file still has in it what is written there when it is taken
+        $givenBack = { param([string]$LockName)
+            if ($fileKind) { $f = & $open (& $pathOf $LockName); try { return $f.Length -eq 0 } finally { $f.Dispose() } }
+            $free = [Threading.Mutex]::new($false, $LockName); $left = $false
+            try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
+        $hold = { param([string]$LockName) if ($fileKind) { $null = [IO.Directory]::CreateDirectory($lockFolder); return (& $open (& $pathOf $LockName)) }; $m = [Threading.Mutex]::new($false, $LockName); $null = $m.WaitOne(); $m }
+        $letGo = { param($Taken) if (-not $fileKind) { $Taken.ReleaseMutex() }; $Taken.Dispose() }
+        $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
+        $waiting = { param([double]$AtMost, [string]$Prelude = '')
+            $shell = [powershell]::Create()
+            $null = $shell.AddScript('param($Path, $Names, $AtMost, $ByFile, $FileDir) ' + $Prelude + 'Import-Module $Path; & (Get-Module Locks) { param($f, $d) $script:UseFiles = $f; $script:FileFolder = $d } $ByFile $FileDir; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }')
+            foreach ($argument in (Join-Path $script:Src 'Locks.psm1'), $two, $AtMost, $fileKind, $lockFolder) { $null = $shell.AddArgument($argument) }
+            $job = $shell.BeginInvoke()
+            $limit = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+            [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
+        $holder = & $hold $two[1]
+        try {
+            $halt = & $waiting 1800
+            $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
+            $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
+            & $add "${kind}: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already" $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
+            $w = & $waiting 0.6
+            $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+            $w = & $waiting 60
+        } finally { & $letGo $holder }
+        $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
+        $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+        & $add "${kind}: the wait ends without the lock at its time limit, and with it as soon as that is given back" $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
 
-    # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
-    $holders = @($two | ForEach-Object { [Threading.Mutex]::new($false, $_) }); foreach ($h in $holders) { $null = $h.WaitOne() }
-    $freed = 0
-    try {
-        $w = & $waiting 63
-        Start-Sleep -Milliseconds 3300
-        $holders[0].ReleaseMutex(); $freed = 1
-        $limit = [DateTime]::UtcNow.AddSeconds(30)
-        while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
-    } finally { foreach ($h in $holders | Select-Object -Skip $freed) { $h.ReleaseMutex() }; foreach ($h in $holders) { $h.Dispose() } }
-    $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
-    & $add 'locks: a run that waits for one lock and then for another names each, with the time that is left' $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
-        $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
+        # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
+        $holders = @($two | ForEach-Object { & $hold $_ })
+        $freed = 0
+        try {
+            $w = & $waiting 63
+            Start-Sleep -Milliseconds 3300
+            & $letGo $holders[0]; $freed = 1
+            $limit = [DateTime]::UtcNow.AddSeconds(30)
+            while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+        } finally { foreach ($h in $holders | Select-Object -Skip $freed) { & $letGo $h } }
+        $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
+        & $add "${kind}: a run that waits for one lock and then for another names each, with the time that is left" $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
+            $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
 
-    # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
-    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
-    try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
-    finally { $holder.ReleaseMutex(); $holder.Dispose() }
-    $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
-    $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
-    & $add 'locks: a run that is stopped just when it has got the last one gives back all of them' $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+        # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
+        $holder = & $hold $two[1]
+        try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
+        finally { & $letGo $holder }
+        $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
+        $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
+        & $add "${kind}: a run that is stopped just when it has got the last one gives back all of them" $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+
+        # What Invoke-HarnessHost goes by before it starts REAPER: one real lock, and each thing a lock object says about it wrong once
+        $real = Enter-HarnessLocks -Names $two[0] -TimeoutSeconds 5 -Quiet
+        $says = { param([hashtable]$Instead) $entry = @{}; foreach ($part in $real.Held[0].PSObject.Properties) { $entry[$part.Name] = $part.Value }; foreach ($part in $Instead.get_Keys()) { $entry[$part] = $Instead[$part] }
+            Test-HarnessLockHeld -Lock ([pscustomobject]@{ Held = @([pscustomobject]$entry) }) -Name $two[0] }
+        $behind = $fileKind ? 'File' : 'Mutex'; $other = $fileKind ? 'Mutex' : 'File'
+        $believed = @(@{ Got = $false }, @{ Got = 'yes' }, @{ Name = $two[1] }, @{ $behind = $null }, @{ $behind = 'x' }, @{ $behind = $null; $other = $real.Held[0].$behind } | ForEach-Object { & $says $_ })
+        $asIs = & $says @{}; Exit-HarnessLocks $real; $believed += & $says @{}
+        & $add "${kind}: a lock object counts when it was got, for its own name, and with an open lock of this kind behind it, and only then ($($believed -join ' '))" $true ($asIs -and $believed.Count -eq 7 -and $believed -notcontains $true)
+    }
+
+    # ---- what only the files have; they are on since the loop above
+    $threw = { param([scriptblock]$Action) try { $null = & $Action; '' } catch { $_.Exception.Message } }
+    $name = "Local\ReaperHarness-selftest-$PID-File"
+    $first = Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet
+    $again = Enter-HarnessLocks -Names $name.ToUpperInvariant().Replace('LOCAL\', 'Local\') -TimeoutSeconds 0 -Quiet
+    $busy = Test-HarnessLockFree $name
+    $isHeld = Test-HarnessLockHeld -Lock $first -Name $name
+    Exit-HarnessLocks $first
+    & $add 'lock files: one that is held is held for this process too and in any case, and is free once it is given back' $true ($first -and -not $again -and -not $busy -and $isHeld -and (Test-HarnessLockFree $name) -and -not (Test-HarnessLockHeld -Lock $first -Name $name))
+    & $add 'lock files: names that differ only by case are one lock of the set, not two that wait for each other' $true ((Get-HarnessGuiLockSet -Extra 'Local\x-y', 'Local\X-Y').Count -eq 2)
+
+    # Another process has it, and is ended hard
+    $child = Start-HarnessLockChild "if (-not (Enter-HarnessLocks -Names '$name' -TimeoutSeconds 5 -Quiet)) { exit 2 }; 'has it'; [Console]::Out.Flush(); Start-Sleep -Seconds 60"
+    try { $heard = $child.StandardOutput.ReadLine(); $free = Test-HarnessLockFree $name; $none = Enter-HarnessLocks -Names $name -TimeoutSeconds 0.3 -Quiet }
+    finally { $child.Kill(); $child.WaitForExit(); $child.Dispose() }
+    $spoken = @(& { $script:next = Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet } 6>&1 | ForEach-Object { [string]$_ })
+    $overtaken = $null -ne $script:next; Exit-HarnessLocks $script:next; $script:next = $null
+    $quiet = @(& { Exit-HarnessLocks (Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet) } 6>&1)
+    & $add "lock files: another process keeps this one out; ended hard it leaves the lock to the next one, who is told ($heard)" $true ($heard -ceq 'has it' -and -not $free -and -not $none -and $overtaken -and $spoken.Count -eq 1 -and $spoken[0] -clike "*exited without releasing $name; taken over*" -and $quiet.Count -eq 0)
+
+    # File locks that lock nothing, and a file that cannot be opened at all: neither may pass for a lock, or for one that is busy
+    $lockless = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-LockFile' { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'ReadWrite') } { (& $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet }), (& $threw { Test-HarnessLockFree $name }) }
+    & $add 'lock files: where a second open is let in as well there is no lock, and that is refused, when it is only asked about too' $true ($lockless.Count -eq 2 -and -not @($lockless -cnotlike 'REFUSED: *locks nothing*').Count -and (& $givenBack $name))
+    # A full disk: the file opens, and cannot be written. The one taken before it has to be given back all the same
+    $onlyRead = { param([string]$Path) if (-not $Path.EndsWith('-full.lock')) { return [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }; [IO.File]::WriteAllText($Path, ''); [IO.File]::Open($Path, 'Open', 'Read', 'None') }
+    $spoken = @(& { Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-ProvenLockFile' $onlyRead { & $threw { Enter-HarnessLocks -Names $name, "$name-full" -TimeoutSeconds 5 -Quiet } } } 6>&1 | ForEach-Object { [string]$_ })
+    & $add "lock files: one that cannot be written is refused, by a message without its path, and the one before it is given back ($($spoken.Count) line)" $true ($spoken.Count -eq 1 -and $spoken[0] -clike '*cannot be written*' -and -not "$spoken".Contains($Tmp) -and (& $givenBack $name) -and (Test-HarnessLockFree $name))
+    $outside = & $threw { Enter-HarnessLocks -Names 'Local\../outside' -TimeoutSeconds 0 -Quiet }
+    & $add 'lock files: a name that is none does not lead to a file elsewhere' $true ($outside -clike 'USAGE:*' -and -not [IO.File]::Exists((Join-Path $Tmp 'outside.lock')))
+    $null = [IO.Directory]::CreateDirectory((& $pathOf "$name-dir"))
+    $unopened = & $threw { Enter-HarnessLocks -Names "$name-dir" -TimeoutSeconds 5 -Quiet }; $untold = & $threw { Test-HarnessLockFree "$name-dir" }
+    $flat = Join-Path $Tmp 'flat'; [IO.File]::WriteAllText($flat, '')
+    $null = & $kindNow @($true, (Join-Path $flat 'locks'))
+    $noPlace = & $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet }
+    & $add 'lock files: where their directory cannot be made there is no lock, and that is refused' $true ($noPlace -clike 'REFUSED: a lock file cannot be opened (*' -and -not $noPlace.Contains($Tmp))
+    & $add 'lock files: one that cannot be opened is refused at once, by a message without its path, and is neither busy nor free' $true ($unopened -clike 'REFUSED: a lock file cannot be opened (*' -and $untold -ceq $unopened -and -not $unopened.Contains($Tmp))
+    $null = & $kindNow @($true, '')
+    $homeless = @('', 'here' | ForEach-Object { $homeNow = $_; Invoke-WithModuleStub 'Enter-HarnessLocks' 'Get-LockHome' { $homeNow }.GetNewClosure() { & $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 0 -Quiet } } })
+    $home2 = Join-Path $Tmp 'home'
+    $null = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Get-LockHome' { $home2 }.GetNewClosure() { Exit-HarnessLocks (Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet) }
+    & $add 'lock files: they are in .reaper-harness/locks of the home directory, stay there, and without a home directory there is no lock' $true (
+        @($homeless -clike 'REFUSED: there is no home directory*').Count -eq 2 -and @(Get-ChildItem -LiteralPath (Join-Path $home2 '.reaper-harness/locks') -Force).Name -ceq "reaperharness-selftest-$PID-file.lock")
+    } finally { $null = & $kindNow $were } # the groups after this one run in the same process
+    & $add 'the harness takes named mutexes on Windows and locked files elsewhere' $false ($were[0] -eq (-not $IsWindows))
     $cases
 }
 
@@ -7752,7 +7824,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
@@ -7842,6 +7914,7 @@ function Invoke-HarnessSelfTest {
         Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, $stale.Target, ($stale.Cleared ? '' : ' (could not be cleared)'))
     }
     $scratch = New-SelfTestScratch
+    & (Get-Command Enter-HarnessLocks).Module { param($FileDir) $script:FileFolder = $FileDir } (Join-Path $scratch 'locks') # off Windows: not in the home directory
     $savedRoaming = $env:APPDATA
     $cases = New-CaseList
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -7853,7 +7926,7 @@ function Invoke-HarnessSelfTest {
         }
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
-            { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
+            { Get-HostCases }, { Get-LockCases $scratch }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
             { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
@@ -7861,6 +7934,7 @@ function Invoke-HarnessSelfTest {
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
     } finally {
         $env:APPDATA = $savedRoaming
+        & (Get-Command Enter-HarnessLocks).Module { $script:FileFolder = '' }
         $why = Remove-HarnessTempDir -Path $scratch -WaitSeconds 10
         if ($why) { Write-Host "  the scratch directory was not removed: $why" }
     }
