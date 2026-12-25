@@ -26,6 +26,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacProcess.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Json.psm1') -ErrorAction Stop
@@ -41,11 +43,14 @@ Import-Module (Join-Path $PSScriptRoot 'Renders.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
 
 $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
+$script:MacBlock = 512 # what a configuration that says nothing about the block size asks for
+$script:LateCrashSec = 5 # not measured yet: how long macOS takes to write a crash report
 
 # Where the installer of REAPER puts it, the default of -ReaperExe. The entry scripts ask for it in their body, never in
 # param(): ProgramFiles is a variable of Windows, and a default that throws there ends the script before it can say why.
 function Get-HarnessDefaultReaperExe {
     Assert-HarnessPlatform # asking for -ReaperExe where no REAPER is started would only mislead
+    if (Test-HarnessMac) { return '/Applications/REAPER.app' }
     if ([string]::IsNullOrWhiteSpace($env:ProgramFiles)) { Stop-Usage '-ReaperExe is required: ProgramFiles is not set in the environment, so there is no default path to reaper.exe' }
     Join-Path $env:ProgramFiles 'REAPER (x64)/reaper.exe'
 }
@@ -70,7 +75,8 @@ function Get-HarnessPreflight {
     $out = [ordered]@{ Reasons = $why; ReaperVersion = ''; Plugins = [ordered]@{} }
     $hit = Get-HarnessSkipMarkerHit $SkipMarkers
     if ($hit) { $why.Add("skip marker present: $(Split-Path -Leaf $hit) (someone is using this machine; REAPER is not started)"); return [pscustomobject]$out }
-    if (Test-Path -LiteralPath $ReaperExe -PathType Leaf) { $out.ReaperVersion = [string](Get-Item -LiteralPath $ReaperExe).VersionInfo.ProductVersion } else { $why.Add('reaper.exe not found') }
+    if (Test-HarnessMac) { try { $out.ReaperVersion = Get-HarnessMacReaperVersion $ReaperExe } catch { $why.Add(($_.Exception.Message -replace '^PLUGIN: ', '')) } }
+    elseif (Test-Path -LiteralPath $ReaperExe -PathType Leaf) { $out.ReaperVersion = [string](Get-Item -LiteralPath $ReaperExe).VersionInfo.ProductVersion } else { $why.Add('reaper.exe not found') }
     if (-not (Test-Path -LiteralPath $PluginDir -PathType Container)) { $why.Add('the plugin directory (-PluginDir) does not exist') }
     else {
         $names = @{}
@@ -279,6 +285,45 @@ function Select-HarnessScenarios {
         $negative = @($negative | Where-Object { $exactIds.Contains($_.id) })
     }
     [pscustomobject]@{ Positive = $positive; Negative = $negative }
+}
+
+# What the run was on. .NET gives the version macOS itself shows (15.6.1), and that of Windows with its build number
+function Get-HarnessPlatform {
+    $systemName = (Test-HarnessMac) ? 'macOS' : (Test-HarnessWindows) ? 'Windows' : 'Linux'
+    [ordered]@{ system = $systemName; version = [string][Environment]::OSVersion.Version; architecture = ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture).ToLowerInvariant() }
+}
+
+# macOS: a crash report that comes late counts for the launch after it, and the last launch of a round has none after it
+function Add-LateCrashRow($OfRound, $RowList) {
+    if (-not (Test-HarnessMac) -or -not $OfRound.Launches -or @($RowList | Where-Object { $_.id -ceq 'crash-report' }).Count) { return }
+    $late = Wait-HarnessMacCrash $script:LateCrashSec
+    if ($null -ne $late -and -not $late) { return }
+    $row = [ordered]@{ id = 'crash-report'; kind = 'internal'; status = 'INCOMPLETE'; seconds = 0
+        detail = ($late ? 'macOS wrote a crash report about REAPER after the last launch of this round had been looked at' : 'the crash reports could not be listed after the last launch of this round, so whether macOS wrote one cannot be told') }
+    $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
+    $RowList.Add($row)
+    Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
+}
+
+# Pure function: which of the scenarios cannot be run on macOS, as "id (why)". What is left needs no sound device that
+# runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening, with whatever
+# block size the device has. A scenario that is picked and cannot be run is refused, never left out in silence.
+function Get-HarnessMacUnfit([object[]]$Scenarios) {
+    foreach ($s in $Scenarios) {
+        $why = switch -CaseSensitive ([string]$s.kind) {
+            { $_ -cin 'hang', 'guard' } { '' }
+            { $_ -cin 'render', 'savereopen' } {
+                $legs = @($s; if ($s.PSObject.Properties['compare'] -and $s.compare.Kind -ceq 'variant') { $s.compare }) # a variant renders its reference in a mode and with blocks of its own
+                if (@($legs | Where-Object { $_.Mode -ceq 'online' }).Count) { 'an online render' }
+                elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device' }
+                elseif (@($legs | Where-Object { $_.Block -ne $script:MacBlock }).Count) { 'a block size cannot be asked for there' } else { '' }
+            }
+            { $_ -cin 'device', 'transport' } { 'it needs the silent sound device' }
+            'instances' { 'handles cannot be counted there' }
+            default { "nothing is known about the kind '$_' there" }
+        }
+        if ($why) { "$($s.id) ($why)" }
+    }
 }
 
 # What -List and its options ask for, from run.ps1's bound parameters (Bound). Every option is one plain string, so a bad
@@ -531,6 +576,7 @@ function Invoke-HarnessSuite {
         [hashtable]$SelfTestHooks = @{} # self-test only: Launcher (a stand-in for REAPER), ModuleSampler, Stopper, RoundFault (runs after the rows of a round)
     )
     $null = Initialize-HarnessCfg $CfgDir # refuses (REFUSED) before anything is touched
+    Assert-HarnessCfgSpelling $CfgDir
     Assert-HarnessResultDir $ResultDir # the same, for the directory the run writes to
     if ($Repeat -lt 1) { Stop-Usage '-Repeat must be at least 1' }
     if ($BuildLabel -and $BuildLabel -cnotmatch $script:LabelPattern) { Stop-Usage "-BuildLabel must match $($script:LabelPattern)" }
@@ -583,7 +629,7 @@ function Invoke-HarnessSuite {
     $Shas = [ordered]@{}
     foreach ($id in $pre.Plugins.get_Keys()) { $Shas[$id] = $pre.Plugins[$id].Sha256 }
     $result = [ordered]@{
-        schema = 1; tool = 'reaper-harness'; toolVersion = $tool.version; toolCommit = $tool.commit; config = $conf.Name; buildLabel = ($BuildLabel ? $BuildLabel : (Get-HarnessDefaultLabel $Shas))
+        schema = 1; tool = 'reaper-harness'; toolVersion = $tool.version; toolCommit = $tool.commit; platform = (Get-HarnessPlatform); config = $conf.Name; buildLabel = ($BuildLabel ? $BuildLabel : (Get-HarnessDefaultLabel $Shas))
         selection = ($List ? $null : [ordered]@{
             only = ($Only ? (Hide-HarnessPaths $Only) : $null); tags = [string[]]$TagFilter; rerun = ($Rerun ? 'failed' : $null)
             noNegative = [bool]$NoNegative; repeat = $Repeat
@@ -596,6 +642,9 @@ function Invoke-HarnessSuite {
         listing = ($List ? ($classList ? [ordered]@{ kind = 'classes'; plugins = @() } : [ordered]@{ kind = 'params'; values = ($List.Params ? @($List['Values']) : $null); readAt = $null; plugins = @() }) : $null)
     }
     if ($pre.Reasons.Count) { return [pscustomobject]$result }
+    # Not earlier: neg-skip-marker comes in here again with the first scenario of the configuration, whatever that is
+    $unfit = @(if (Test-HarnessMac) { Get-HarnessMacUnfit (@($picked.Positive) + @($picked.Negative)) })
+    if ($unfit.Count) { Stop-Usage "$($unfit.Count) of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: $(@($unfit | Select-Object -First 10) -join ', ')$(($unfit.Count -gt 10) ? " and $($unfit.Count - 10) more" : '')" }
     $infos = [ordered]@{}
     foreach ($id in $pre.Plugins.get_Keys()) { if ($pre.Plugins[$id].Info) { $infos[$id] = $pre.Plugins[$id].Info } }
     Assert-HarnessStateIdentity -States $states -Infos $infos # a block of another plugin: usage error, nothing started
@@ -770,6 +819,7 @@ function Invoke-HarnessSuite {
                 }
                 if ($SelfTestHooks['RoundFault']) { & $SelfTestHooks['RoundFault'] }
                 $mods = Get-HarnessModuleCheck -Ctx $ctx
+                Add-LateCrashRow $ctx $rows # before the files of a round that is all green are deleted
                 if (-not $KeepWork -and @($rows | Where-Object { $_.status -ne 'PASS' }).Count -eq 0 -and $mods.Status -eq 'PASS') {
                     # All green: delete this round's files one by one (never recursively); otherwise keep them for inspection
                     foreach ($f in $ctx.Files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -ErrorAction SilentlyContinue } }
@@ -784,6 +834,7 @@ function Invoke-HarnessSuite {
                 $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                 $rows.Add($row)
                 Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
+                Add-LateCrashRow $ctx $rows
             }
             $launches += $ctx.Launches
             if (-not (Get-ChildItem -LiteralPath $work -Force)) { Remove-Item -LiteralPath $work -ErrorAction SilentlyContinue }

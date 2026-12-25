@@ -13,7 +13,8 @@
 # nothing. The PDC JSFX reports "Delay (samples)" as PDC and, being compensated, leaves the timing alone; with
 # "Report delay as PDC" off it delays the audio instead.
 #   Set-FakeReaper -Spec @{ Pwsh; CfgDir; Plugins (REAPER name -> @{ Bundle; Cid; File (a single .vst3 file, its own
-#       binary, instead of a bundle) }); Seen (a list) }
+#       binary, instead of a bundle); Program (a bundle as macOS has it, with this program: its fx_ident is the bundle) });
+#       Seen (a list) }
 #       Classes (a list of @{ Name; Ident; FxIdent; Params; FxName }): REAPER's installed-FX list, in order, for the
 #       classes step: Name and Ident as EnumInstalledFX gives them, FxIdent as fx_ident gives it once added ($null: it
 #       cannot be added by that name), FxName as TrackFX_GetFXName gives it (default Name), Params its parameter count.
@@ -132,7 +133,10 @@ function Get-FakeModuleSampler {
     }
 }
 # The private binary of an entry of Spec.Plugins: inside its bundle, or the file itself (File)
-function Get-FakeBinary($p) { $p['File'] ? [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle) : [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle, 'Contents', 'x86_64-win', $p.Bundle) }
+function Get-FakeBinary($p) {
+    $inside = $p['File'] ? @() : ($p['Program'] ? @('Contents', 'MacOS', $p.Program) : @('Contents', 'x86_64-win', $p.Bundle))
+    [IO.Path]::Combine([string[]](@($script:Spec.CfgDir, 'plugins', $p.Bundle) + $inside))
+}
 function Get-FakePdcText($fx) { $script:Spec['PdcUnread'] ? '' : "$(Get-FakePdc $fx)" }
 
 function Get-FakeBinaries {
@@ -212,7 +216,7 @@ function Find-FakePlugin([string]$AddName) {
     }
     $p = $script:Spec.Plugins[$AddName]
     if (-not $p) { return $null }
-    [pscustomobject]@{ Kind = 'VST'; Name = $AddName; Bundle = $p.Bundle; Cid = $p.Cid; Binary = (Get-FakeBinary $p); Ident = (Get-FakeBinary $p) + "<1234567890{$($p.Cid)" }
+    [pscustomobject]@{ Kind = 'VST'; Name = $AddName; Bundle = $p.Bundle; Cid = $p.Cid; Binary = (Get-FakeBinary $p); Ident = ($p['Program'] ? [IO.Path]::Combine($script:Spec.CfgDir, 'plugins', $p.Bundle) : (Get-FakeBinary $p)) + "<1234567890{$($p.Cid)" }
 }
 
 function New-FakeParams([string]$kind) {

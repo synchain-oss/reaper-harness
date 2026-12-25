@@ -10,7 +10,7 @@
 #       checks the configuration directory; with -Config and -PluginDir also runs the same preflight as run.ps1
 # -Init only takes over a directory that does not exist, an empty one, or one initialised before (with the
 # sentinel); a directory with content but no sentinel is refused and nothing is written. A -CfgDir under AppData (or
-# pointing there) is always refused, -Init included.
+# pointing there) is always refused, -Init included, and so is one with other characters than plain ASCII in its path.
 # Exit codes: 0 ready to run, 2 the check itself failed on an unexpected error or was stopped with Ctrl+C, 3 run.ps1 would be SKIPPED, 64 refused
 # by a guard or usage error.
 [CmdletBinding()]
@@ -46,6 +46,7 @@ try {
 
     try {
         if ($Init) {
+            Assert-HarnessCfgSpelling $CfgDir # before anything is made
             $made = New-HarnessCfgDir $CfgDir
             Write-Host "initialised: sentinel and reaper.ini ready ($(Split-Path -Leaf $made.Dir))"
             Exit-Script 0
@@ -60,6 +61,7 @@ try {
             if (-not $CfgDir) { Exit-Script 0 }
         }
         $null = Assert-HarnessCfgDir $CfgDir # a bad path is refused; a missing sentinel is refused too
+        Assert-HarnessCfgSpelling $CfgDir
         Write-Host '[OK] configuration directory (outside the default resource directory, with sentinel and reaper.ini)'
         $problems = [Collections.Generic.List[string]]::new()
         if ($conf -and $PluginDir) {

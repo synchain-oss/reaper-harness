@@ -21,6 +21,9 @@ runs: the scan cache in it makes later starts fast.
 The first launch in a new directory makes REAPER scan the plugin path. With the scan shield (see SAFETY.md) it does
 not load third-party plugins, but it still lists them, which can take a minute on a machine with many plugins.
 
+The real path of the directory, with every link in it followed, may only have plain ASCII characters. In any other
+(`D:\é\cfg`) REAPER 7.82 does not find the plugins under test, so `doctor.ps1` and `run.ps1` refuse it (exit 64).
+
 ## 2. Write a configuration
 
 Start from `tests/fixtures/config.json` and [CONFIG.md](CONFIG.md). Check it without REAPER:
@@ -288,7 +291,8 @@ file was written.
 After Ctrl+C, `run.ps1` (the self-test included), `doctor.ps1` and `report.ps1` print `INCOMPLETE: stopped before it was
 finished` and exit 2; a run that had printed its verdict already keeps the code of the verdict. That is the exit code of
 a PowerShell started for the script (`pwsh run.ps1 ...`). At a prompt, or in a script of yours that calls them, PowerShell
-stops your command as well and does not set `$LASTEXITCODE`: go by the last line there.
+stops your command as well and does not set `$LASTEXITCODE`: go by the last line there. A REAPER the run had started is
+ended. When that fails, a line before the last one names the process.
 
 ## Acceptance report
 
@@ -401,7 +405,8 @@ pwsh run.ps1 -SelfTest -Portable
 
 Well over 1500 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
 under the system temporary directory and compares a listing of the real default resource directory before and
-after. Some cases show real message boxes for a moment; they take the GUI locks like a real run.
+after. Some cases show real message boxes for a moment; they take the GUI locks like a real run. The path of the
+temporary directory may only have plain ASCII characters; set `TMP` for the call when your user name has others.
 `-CollisionSample <file.ps1>` additionally checks that a script you know to have a case collision is caught.
 
 The full self-test is refused on Linux and macOS (exit 64). `-Portable` runs the groups that need nothing of Windows, on

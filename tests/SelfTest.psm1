@@ -15,10 +15,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Src = Join-Path $PSScriptRoot '../src'
-foreach ($m in 'Guard', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'MacFiles', 'MacProcess', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
-$script:CaseFiles = 'StopCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$script:CaseFiles = 'StopCases.psm1', 'MacFileCases.psm1', 'MacProcessCases.psm1', 'MacPluginCases.psm1', 'MacScanCases.psm1', 'MacRunCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 foreach ($m in $script:CaseFiles) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
@@ -95,6 +95,11 @@ $script:SubstLetters = 'Z', 'Y', 'X', 'W', 'V', 'U' # letters the self-test borr
 # The scratch directory of a run, by its real path: some cases compare a path in it with one whose links were resolved,
 # and the temporary directory can be reached through a link (on macOS it always is).
 function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
+
+# The scripts are run with private configuration directories below the temporary directory, so its path has to be one they take
+function Assert-SelfTestTemp([string]$Place = [IO.Path]::GetTempPath()) {
+    if (-not (Test-HarnessPlainPath (Resolve-HarnessRealPath $Place))) { throw "USAGE: the self-test needs a temporary directory with only plain ASCII characters in its path: set $($IsWindows ? 'TMP' : 'TMPDIR') to one for this call" }
+}
 
 # A subst mapping is visible to the whole logon session: when the self-test is ended hard (Ctrl+C twice, a watchdog,
 # a closed terminal) the "subst /d" in its finally block never runs, and the letter keeps pointing at a scratch
@@ -492,6 +497,14 @@ function Get-InitCases([string]$Tmp, [string]$RepoRoot) {
     & $add '-Init entry point: doctor.ps1 -Init creates a new directory and exits 0; doctor.ps1 -CfgDir then reports it ready' $false (
         $run.Exit -eq 0 -and (Test-Path -LiteralPath (Join-Path $viaDoctorNew $sentinel)) -and
         (Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'doctor.ps1'), '-CfgDir', $viaDoctorNew)).Exit -eq 0)
+    $viaAccent = Join-Path $Tmp "init-doctor-$([char]0xE9)"
+    $viaAccentArgs = @('-NoProfile', '-NonInteractive', '-File', (Join-Path $RepoRoot 'doctor.ps1'), '-CfgDir', $viaAccent)
+    $run = Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments ($viaAccentArgs + '-Init')
+    & $add '-Init entry point: doctor.ps1 -Init refuses a path with other characters than plain ASCII, exits 64 and makes nothing' $true (
+        $run.Exit -eq 64 -and $run.Out -match 'REFUSED:.*plain ASCII' -and -not (Test-Path -LiteralPath $viaAccent))
+    $null = New-HarnessCfgDir $viaAccent # as an earlier version made it
+    $run = Invoke-Native -Exe (Get-Process -Id $PID).Path -Arguments $viaAccentArgs
+    & $add '-Init entry point: doctor.ps1 does not report such a directory ready either' $true ($run.Exit -eq 64 -and $run.Out -match 'REFUSED:.*plain ASCII' -and $run.Out -notmatch '\[OK\]')
     $cases
 }
 
@@ -738,6 +751,7 @@ $script:SeparatorsAllowed = @(
     , @('Scenarios.psm1', '[^"<>|?*:\r\n]|:[\\/]', 'the characters of a Windows path in such a text')
     , @('Locks.psm1', 'Local\ReaperHarness-gui', 'the name of a mutex, no path')
     , @('Locks.psm1', '\ALocal\\', 'what such a name looks like')
+    , @('Locks.psm1', 'Local\', 'the start of such a name, which its file does not have')
     , @('Locks.psm1', 'USAGE: -ExtraGuiLock ', 'a message about such names')
     , @('Locks.psm1', 'USAGE: ', 'a message about such names')
     , @('Suite.psm1', 'Local\ReaperHarness-rerun-', 'the name of a mutex, no path')
@@ -839,6 +853,17 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'platform: so is whatever has to stay out of the default resource directory (a result directory, its listing)' $true (
         (& $elsewhere { Test-Refused { Assert-HarnessResultDir $newResults } $noRun }) -and (& $elsewhere { Test-Refused { Get-HarnessDefaultCfgSnapshot } $noRun }))
     & $add 'platform: the refusals wrote nothing' $true (-not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults) -and (Get-TreeFingerprint $home1) -ceq $before)
+    # What a run asks of the path of its configuration directory, once that is known to be a private one
+    $speltAs = { param([string]$RealDir) Invoke-WithGuardStub 'Assert-HarnessOutsideDefaultDir' { $RealDir }.GetNewClosure() { Test-Refused { Assert-HarnessCfgSpelling 'as given' } '*other characters than plain ASCII*' } }
+    $odd = @("D:\cfg $([char]0xE9)", "D:\$([char]0x914D)$([char]0x7F6E)\cfg", "/Users/runner/cf$([char]0xFC)", "D:\a`tb")
+    & $add 'cfg path: one with an accent, a Chinese letter or a control character anywhere in it is refused, by what a link in it leads to' $true (@($odd | Where-Object { & $speltAs $_ }).Count -eq $odd.Count)
+    $plainOnes = @('D:\cfg', 'D:\My Tests (1)\cfg [x] ~#&+''!', '/Users/runner/reaper cfg')
+    & $add 'cfg path: any plain ASCII character is taken, blanks and brackets too' $false (@($plainOnes | Where-Object { & $speltAs $_ }).Count -eq 0)
+    $runAt = { param([string]$RealDir)
+        $asReal = { $RealDir }.GetNewClosure()
+        Invoke-WithModuleStub 'Invoke-HarnessSuite' 'Initialize-HarnessCfg' { } { Invoke-WithModuleStub 'Invoke-HarnessSuite' 'Assert-HarnessResultDir' { throw 'it went on' } {
+                Invoke-WithGuardStub 'Assert-HarnessOutsideDefaultDir' $asReal { try { Invoke-HarnessSuite @suiteArgs } catch { $_.Exception.Message } } } } }
+    & $add 'cfg path: a run in such a directory is refused before anything else, and one in a plain directory goes on' $true ((& $runAt $odd[0]) -clike 'REFUSED: *plain ASCII*' -and (& $runAt $plainOnes[1]) -ceq 'it went on')
     & $add 'platform: a path with a backslash is refused off Windows, where the system and PowerShell read it as two places' $true (& $elsewhere { Test-Refused { Resolve-HarnessRealPath "$home1\b.ini" } '*backslash*' })
     $nothingLeft = try { Test-HarnessLaunchEnvironment @{ REAPER_HARNESS_JOB = ($IsWindows ? '\\\\' : '/') } $home1 } catch { "threw: $($_.Exception.Message)" }
     & $add "work path: one of separators only is refused like any other outside ($nothingLeft)" $true ($nothingLeft -ceq 'the value of REAPER_HARNESS_JOB is not a path inside the work directory')
@@ -889,6 +914,10 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
     } finally { [Environment]::SetEnvironmentVariable($tempName, ($null -eq $savedTemp ? [NullString]::Value : $savedTemp)); Remove-DirLink $toBehind }
     & $add 'temporary directory: behind a link the scratch directory of the self-test has its real path, its leftovers are known by it, and it is deleted; the variable is as before' $true (
         $realPlace -and $ownGone -and [Environment]::GetEnvironmentVariable($tempName) -ceq $savedTemp)
+
+    $oddTemp = Join-Path $Tmp "paths-temp-$([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($oddTemp)
+    & $add 'temporary directory: the self-test asks for another one when its path has other characters than plain ASCII, and takes this one' $true (
+        (Test-Usage { Assert-SelfTestTemp $oddTemp } '*temporary directory with only plain ASCII*') -and -not (Test-Usage { Assert-SelfTestTemp $Tmp } '*'))
 
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
@@ -979,57 +1008,128 @@ function New-Facts([hashtable]$Set = @{}) {
 }
 
 # ---------------------------------------------------------------- waiting for a GUI lock
-# Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits for it.
-function Get-LockCases {
+# Both kinds of lock on every platform: the named mutex, which the harness takes on Windows, and the locked file, which it
+# takes elsewhere. Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits.
+function Get-LockCases([string]$Tmp) {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
-    # Free because it was given back. One whose thread ended without doing that is free as well, but abandoned
-    $givenBack = { param([string]$MutexName)
-        $free = [Threading.Mutex]::new($false, $MutexName); $left = $false
-        try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
-    $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
-    $waiting = { param([double]$AtMost, [string]$Prelude = '')
-        $shell = [powershell]::Create()
-        $null = $shell.AddScript('param($Path, $Names, $AtMost) ' + $Prelude + 'Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
-        $job = $shell.BeginInvoke()
-        $limit = [DateTime]::UtcNow.AddSeconds(60)
-        while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
-        [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
-    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    $module = (Get-Command Enter-HarnessLocks).Module
+    $kindNow = { param([object[]]$Set) & $module { param($ByFile, $FileDir) $script:UseFiles; $script:FileFolder; if ($null -ne $ByFile) { $script:UseFiles = $ByFile; $script:FileFolder = $FileDir } } @Set }
+    $lockFolder = Join-Path $Tmp 'lock files' # made by the module when it is needed
+    $pathOf = { param([string]$LockName) Join-Path $lockFolder ($LockName.Substring('Local\'.Length).ToLowerInvariant() + '.lock') }
+    $open = { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }
+    $were = & $kindNow @()
     try {
-        $halt = & $waiting 1800
-        $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
-        $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
-        & $add 'locks: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already' $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
-        $w = & $waiting 0.6
-        $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
-        $w = & $waiting 60
-    } finally { $holder.ReleaseMutex(); $holder.Dispose() }
-    $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
-    $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
-    & $add 'locks: the wait ends without the lock at its time limit, and with it as soon as that is given back' $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
+    foreach ($fileKind in $false, $true) {
+        $null = & $kindNow @($fileKind, $lockFolder)
+        $kind = $fileKind ? 'lock files' : 'locks'
+        # Free because it was given back. One whose holder ended without doing that is free as well: a mutex says so itself, and
+        # a file still has in it what is written there when it is taken
+        $givenBack = { param([string]$LockName)
+            if ($fileKind) { $f = & $open (& $pathOf $LockName); try { return $f.Length -eq 0 } finally { $f.Dispose() } }
+            $free = [Threading.Mutex]::new($false, $LockName); $left = $false
+            try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
+        $hold = { param([string]$LockName) if ($fileKind) { $null = [IO.Directory]::CreateDirectory($lockFolder); return (& $open (& $pathOf $LockName)) }; $m = [Threading.Mutex]::new($false, $LockName); $null = $m.WaitOne(); $m }
+        $letGo = { param($Taken) if (-not $fileKind) { $Taken.ReleaseMutex() }; $Taken.Dispose() }
+        $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
+        $waiting = { param([double]$AtMost, [string]$Prelude = '')
+            $shell = [powershell]::Create()
+            $null = $shell.AddScript('param($Path, $Names, $AtMost, $ByFile, $FileDir) ' + $Prelude + 'Import-Module $Path; & (Get-Module Locks) { param($f, $d) $script:UseFiles = $f; $script:FileFolder = $d } $ByFile $FileDir; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }')
+            foreach ($argument in (Join-Path $script:Src 'Locks.psm1'), $two, $AtMost, $fileKind, $lockFolder) { $null = $shell.AddArgument($argument) }
+            $job = $shell.BeginInvoke()
+            $limit = [DateTime]::UtcNow.AddSeconds(60)
+            while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+            [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
+        $holder = & $hold $two[1]
+        try {
+            $halt = & $waiting 1800
+            $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
+            $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
+            & $add "${kind}: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already" $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
+            $w = & $waiting 0.6
+            $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+            $w = & $waiting 60
+        } finally { & $letGo $holder }
+        $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
+        $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+        & $add "${kind}: the wait ends without the lock at its time limit, and with it as soon as that is given back" $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
 
-    # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
-    $holders = @($two | ForEach-Object { [Threading.Mutex]::new($false, $_) }); foreach ($h in $holders) { $null = $h.WaitOne() }
-    $freed = 0
-    try {
-        $w = & $waiting 63
-        Start-Sleep -Milliseconds 3300
-        $holders[0].ReleaseMutex(); $freed = 1
-        $limit = [DateTime]::UtcNow.AddSeconds(30)
-        while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
-    } finally { foreach ($h in $holders | Select-Object -Skip $freed) { $h.ReleaseMutex() }; foreach ($h in $holders) { $h.Dispose() } }
-    $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
-    & $add 'locks: a run that waits for one lock and then for another names each, with the time that is left' $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
-        $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
+        # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
+        $holders = @($two | ForEach-Object { & $hold $_ })
+        $freed = 0
+        try {
+            $w = & $waiting 63
+            Start-Sleep -Milliseconds 3300
+            & $letGo $holders[0]; $freed = 1
+            $limit = [DateTime]::UtcNow.AddSeconds(30)
+            while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+        } finally { foreach ($h in $holders | Select-Object -Skip $freed) { & $letGo $h } }
+        $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
+        & $add "${kind}: a run that waits for one lock and then for another names each, with the time that is left" $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
+            $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
 
-    # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
-    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
-    try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
-    finally { $holder.ReleaseMutex(); $holder.Dispose() }
-    $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
-    $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
-    & $add 'locks: a run that is stopped just when it has got the last one gives back all of them' $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+        # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
+        $holder = & $hold $two[1]
+        try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
+        finally { & $letGo $holder }
+        $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
+        $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
+        & $add "${kind}: a run that is stopped just when it has got the last one gives back all of them" $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+
+        # What Invoke-HarnessHost goes by before it starts REAPER: one real lock, and each thing a lock object says about it wrong once
+        $real = Enter-HarnessLocks -Names $two[0] -TimeoutSeconds 5 -Quiet
+        $says = { param([hashtable]$Instead) $entry = @{}; foreach ($part in $real.Held[0].PSObject.Properties) { $entry[$part.Name] = $part.Value }; foreach ($part in $Instead.get_Keys()) { $entry[$part] = $Instead[$part] }
+            Test-HarnessLockHeld -Lock ([pscustomobject]@{ Held = @([pscustomobject]$entry) }) -Name $two[0] }
+        $behind = $fileKind ? 'File' : 'Mutex'; $other = $fileKind ? 'Mutex' : 'File'
+        $believed = @(@{ Got = $false }, @{ Got = 'yes' }, @{ Name = $two[1] }, @{ $behind = $null }, @{ $behind = 'x' }, @{ $behind = $null; $other = $real.Held[0].$behind } | ForEach-Object { & $says $_ })
+        $asIs = & $says @{}; Exit-HarnessLocks $real; $believed += & $says @{}
+        & $add "${kind}: a lock object counts when it was got, for its own name, and with an open lock of this kind behind it, and only then ($($believed -join ' '))" $true ($asIs -and $believed.Count -eq 7 -and $believed -notcontains $true)
+    }
+
+    # ---- what only the files have; they are on since the loop above
+    $threw = { param([scriptblock]$Action) try { $null = & $Action; '' } catch { $_.Exception.Message } }
+    $name = "Local\ReaperHarness-selftest-$PID-File"
+    $first = Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet
+    $again = Enter-HarnessLocks -Names $name.ToUpperInvariant().Replace('LOCAL\', 'Local\') -TimeoutSeconds 0 -Quiet
+    $busy = Test-HarnessLockFree $name
+    $isHeld = Test-HarnessLockHeld -Lock $first -Name $name
+    Exit-HarnessLocks $first
+    & $add 'lock files: one that is held is held for this process too and in any case, and is free once it is given back' $true ($first -and -not $again -and -not $busy -and $isHeld -and (Test-HarnessLockFree $name) -and -not (Test-HarnessLockHeld -Lock $first -Name $name))
+    & $add 'lock files: names that differ only by case are one lock of the set, not two that wait for each other' $true ((Get-HarnessGuiLockSet -Extra 'Local\x-y', 'Local\X-Y').Count -eq 2)
+
+    # Another process has it, and is ended hard
+    $child = Start-HarnessLockChild "if (-not (Enter-HarnessLocks -Names '$name' -TimeoutSeconds 5 -Quiet)) { exit 2 }; 'has it'; [Console]::Out.Flush(); Start-Sleep -Seconds 60"
+    try { $heard = $child.StandardOutput.ReadLine(); $free = Test-HarnessLockFree $name; $none = Enter-HarnessLocks -Names $name -TimeoutSeconds 0.3 -Quiet }
+    finally { $child.Kill(); $child.WaitForExit(); $child.Dispose() }
+    $spoken = @(& { $script:next = Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet } 6>&1 | ForEach-Object { [string]$_ })
+    $overtaken = $null -ne $script:next; Exit-HarnessLocks $script:next; $script:next = $null
+    $quiet = @(& { Exit-HarnessLocks (Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet) } 6>&1)
+    & $add "lock files: another process keeps this one out; ended hard it leaves the lock to the next one, who is told ($heard)" $true ($heard -ceq 'has it' -and -not $free -and -not $none -and $overtaken -and $spoken.Count -eq 1 -and $spoken[0] -clike "*exited without releasing $name; taken over*" -and $quiet.Count -eq 0)
+
+    # File locks that lock nothing, and a file that cannot be opened at all: neither may pass for a lock, or for one that is busy
+    $lockless = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-LockFile' { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'ReadWrite') } { (& $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet }), (& $threw { Test-HarnessLockFree $name }) }
+    & $add 'lock files: where a second open is let in as well there is no lock, and that is refused, when it is only asked about too' $true ($lockless.Count -eq 2 -and -not @($lockless -cnotlike 'REFUSED: *locks nothing*').Count -and (& $givenBack $name))
+    # A full disk: the file opens, and cannot be written. The one taken before it has to be given back all the same
+    $onlyRead = { param([string]$Path) if (-not $Path.EndsWith('-full.lock')) { return [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }; [IO.File]::WriteAllText($Path, ''); [IO.File]::Open($Path, 'Open', 'Read', 'None') }
+    $spoken = @(& { Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-ProvenLockFile' $onlyRead { & $threw { Enter-HarnessLocks -Names $name, "$name-full" -TimeoutSeconds 5 -Quiet } } } 6>&1 | ForEach-Object { [string]$_ })
+    & $add "lock files: one that cannot be written is refused, by a message without its path, and the one before it is given back ($($spoken.Count) line)" $true ($spoken.Count -eq 1 -and $spoken[0] -clike '*cannot be written*' -and -not "$spoken".Contains($Tmp) -and (& $givenBack $name) -and (Test-HarnessLockFree $name))
+    $outside = & $threw { Enter-HarnessLocks -Names 'Local\../outside' -TimeoutSeconds 0 -Quiet }
+    & $add 'lock files: a name that is none does not lead to a file elsewhere' $true ($outside -clike 'USAGE:*' -and -not [IO.File]::Exists((Join-Path $Tmp 'outside.lock')))
+    $null = [IO.Directory]::CreateDirectory((& $pathOf "$name-dir"))
+    $unopened = & $threw { Enter-HarnessLocks -Names "$name-dir" -TimeoutSeconds 5 -Quiet }; $untold = & $threw { Test-HarnessLockFree "$name-dir" }
+    $flat = Join-Path $Tmp 'flat'; [IO.File]::WriteAllText($flat, '')
+    $null = & $kindNow @($true, (Join-Path $flat 'locks'))
+    $noPlace = & $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet }
+    & $add 'lock files: where their directory cannot be made there is no lock, and that is refused' $true ($noPlace -clike 'REFUSED: a lock file cannot be opened (*' -and -not $noPlace.Contains($Tmp))
+    & $add 'lock files: one that cannot be opened is refused at once, by a message without its path, and is neither busy nor free' $true ($unopened -clike 'REFUSED: a lock file cannot be opened (*' -and $untold -ceq $unopened -and -not $unopened.Contains($Tmp))
+    $null = & $kindNow @($true, '')
+    $homeless = @('', 'here' | ForEach-Object { $homeNow = $_; Invoke-WithModuleStub 'Enter-HarnessLocks' 'Get-LockHome' { $homeNow }.GetNewClosure() { & $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 0 -Quiet } } })
+    $home2 = Join-Path $Tmp 'home'
+    $null = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Get-LockHome' { $home2 }.GetNewClosure() { Exit-HarnessLocks (Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet) }
+    & $add 'lock files: they are in .reaper-harness/locks of the home directory, stay there, and without a home directory there is no lock' $true (
+        @($homeless -clike 'REFUSED: there is no home directory*').Count -eq 2 -and @(Get-ChildItem -LiteralPath (Join-Path $home2 '.reaper-harness/locks') -Force).Name -ceq "reaperharness-selftest-$PID-file.lock")
+    } finally { $null = & $kindNow $were } # the groups after this one run in the same process
+    & $add 'the harness takes named mutexes on Windows and locked files elsewhere' $false ($were[0] -eq (-not $IsWindows))
     $cases
 }
 
@@ -1853,6 +1953,7 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a variant whose scenario id is that of another scenario'; E = { param($c) $s = & $scenario $c 'bus'; $s['compare'] = [ordered]@{ block = 256 }; $s['variants'] = @([ordered]@{ id = 'device' }) }; M = "scenario id 'bus-device' is used twice" }
         @{ L = 'a scenario with the id of the learn row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'learn' }; M = "scenario id 'learn' is the id of a row the tool writes" }
         @{ L = 'a scenario with the id of the round-error row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'round-error' }; M = "scenario id 'round-error' is the id of a row the tool writes" }
+        @{ L = 'a scenario with the id of the crash-report row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'crash-report' }; M = "scenario id 'crash-report' is the id of a row the tool writes" }
         @{ L = 'two display texts for one learned setting'; E = { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = '0.3' } }; M = "plugin 'gain' parameter 'Gain' at 0.25 is asked to show both '0.3' and '0.25'" }
         @{ L = 'variants on a device scenario (only renders have variants)'; E = { param($c) (& $scenario $c 'bus-device')['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
         @{ L = 'variants in a negative case'; E = { param($c) $c['negative'][0]['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
@@ -2709,6 +2810,27 @@ function Get-PluginCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'scan directories: the root of a drive in vstpath64 is that root, with or without its separator, and never the current directory there' $true (
         @($rootDirs | Where-Object { $_ -ceq $scanRoot }).Count -eq 1 -and @($rootDirs | Where-Object { $_ -ieq $scanCfg }).Count -eq 0)
     & $add 'scan directories: any other directory is listed once, without the separators at its end' $false (@($rootDirs | Where-Object { $_ -like "$scanOther*" }).Count -eq 1 -and $scanOther -cin $rootDirs)
+    # The ini in bytes: REAPER has UTF-8 in it
+    $iniMod = (Get-Command Set-HarnessPluginPath).Module; $keyHere = & $iniMod { (Get-ScanPlaces).PathKey }
+    $pinnedHere = { $scanCfg }.GetNewClosure() # made here: a closure only takes the variables of the scope it is made in
+    $inScanCfg = { param([scriptblock]$Doing) Invoke-WithModuleStub 'Get-HarnessForeignScanDirs' 'Get-HarnessPinnedCfgDir' $pinnedHere $Doing }
+    $farDir = Join-Path $scanRoot "Pl$([char]0xFC)gins $([char]0x97F3) l$([char]0xE0)" # its last byte is a space (A0) to whoever reads byte by byte
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($false))
+    $farDirs = & $inScanCfg { Get-HarnessForeignScanDirs }
+    [IO.File]::WriteAllText((Join-Path $scanCfg 'reaper.ini'), "[REAPER]`n$keyHere=$farDir`n", [Text.UTF8Encoding]::new($true))
+    $farMarked = & $inScanCfg { Get-HarnessForeignScanDirs }
+    & $add 'scan directories: one with other letters than ASCII in its name is looked into, also when the ini begins with a byte order mark' $true ($farDir -cin $farDirs -and $farDir -cin $farMarked)
+    $iniPuts = [Collections.Generic.List[string]]::new()
+    $notePut = { param($Section, $Key, $Value) $iniPuts.Add($Value) }.GetNewClosure()
+    $null = & $inScanCfg { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: such a directory is written back byte for byte as it was' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).StartsWith("$farDir;", [StringComparison]::Ordinal))
+    $farCfg = Join-Path $Tmp "cfg $([char]0x97F3) $([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($farCfg); [IO.File]::WriteAllText((Join-Path $farCfg 'reaper.ini'), "[REAPER]`n")
+    $iniPuts.Clear(); $pinnedFar = { $farCfg }.GetNewClosure()
+    $null = Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Get-HarnessPinnedCfgDir' $pinnedFar { Invoke-WithModuleStub 'Set-HarnessPluginPath' 'Set-HarnessIniValue' $notePut { Set-HarnessPluginPath } }
+    & $add 'plugin path: the private plugins directory is written as UTF-8 too' $true ($iniPuts.Count -eq 1 -and [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($iniPuts[0])).EndsWith((Join-Path $farCfg 'plugins'), [StringComparison]::Ordinal))
+    [IO.File]::WriteAllBytes((Join-Path $scanCfg 'reaper.ini'), [Text.Encoding]::Latin1.GetBytes("[REAPER]`n$keyHere=$($scanRoot)Pl$([char]0xFC)gins`n"))
+    $otherBytes = try { $null = & $inScanCfg { Get-HarnessForeignScanDirs }; 'nothing' } catch { $_.Exception.Message }
+    & $add 'plugin path: one that is not UTF-8 stops the run and says which line it is' $true ($otherBytes -clike "PLUGIN: $keyHere in the private reaper.ini is not UTF-8*")
     # Plugin path order
     $pv = { param($cur) Get-HarnessPluginPathValue -Current $cur -Private 'P:\cfg\plugins' }
     & $add 'plugin path: the private plugins directory is last, after both system VST3 directories (written even when missing)' $false ((& $pv '') -ceq '%COMMONPROGRAMFILES%\VST3;%LOCALAPPDATA%\Programs\Common\VST3;P:\cfg\plugins')
@@ -5391,6 +5513,9 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'render files: with a tail, a stem one frame short is a gap, and it is named' $true ((Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 10) -ceq 'the render gap-short.wav has 9 frames, not 10: the tail was not rendered as asked')
     & $add 'render files: with a tail, a file whose header cannot be read is a gap; without one no header is read' $true (
         (Get-HarnessRenderGap $wavFile @() 10) -clike 'the render gap.wav cannot be read: WAV: *' -and $null -eq (Get-HarnessRenderGap $wavFile @($stemFile) 0))
+    $cutStem = Join-Path $Tmp 'gap-cut.wav'; [IO.File]::WriteAllBytes($cutStem, [IO.File]::ReadAllBytes($gapStem)[0..99])
+    & $add 'render files: without an exit code every file has to be finished, however long it is' $true (
+        $null -eq (Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 0 -Whole) -and (Get-HarnessRenderGap $gapMaster @($gapStem, $cutStem) 0 -Whole) -clike 'the render gap-cut.wav cannot be read: WAV: *')
     # The time the step gets, and what the driver is told
     $timed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $win }, [pscustomobject]@{ Samples = 9600; Windows = $null }) }
     & $add 'transport timeout: 20 s more for every window opened and closed, 60 s a state with reports' $false (& $holds {
@@ -6056,7 +6181,7 @@ function Get-WiringCases([string]$RepoRoot) {
     # Shots of a held window: the service is made, started and stopped by the host alone, around the process it started
     $hostFnText = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Host.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessHost' }, $true).Extent.Text
     $procAt = $hostFnText.IndexOf('$proc = $Launcher ?')
-    $watchAt = $hostFnText.IndexOf("`n    try {", [Math]::Max(0, $procAt))
+    $watchAt = $hostFnText.LastIndexOf("`n    try {", [Math]::Max(0, $procAt))
     $newAt = $hostFnText.IndexOf('[HarnessCapture]::new(')
     $startAt = $hostFnText.IndexOf('$service.Start()')
     $killAt = $hostFnText.IndexOf('$stillRunning = -not $proc.WaitForExit(5000)')
@@ -6065,8 +6190,8 @@ function Get-WiringCases([string]$RepoRoot) {
     $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1')))
     $printers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName).Contains('PrintWindow(') } | ForEach-Object { $_.Name })
     $makers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch '\[HarnessCapture\]::new|\.Start\(\)' } | ForEach-Object { $_.Name })
-    & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, inside its watch after the process start, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
-        $procAt -gt 0 -and $procAt -lt $watchAt -and $watchAt -lt $newAt -and $newAt -lt $startAt -and $startAt -lt $killAt -and $killAt -lt $stopAt -and $stopAt -lt $doneAt -and
+    & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, after the process start, which is inside the watch as well, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
+        $watchAt -gt 0 -and $watchAt -lt $procAt -and $hostFnText.IndexOf("`n    }", $watchAt) -gt $newAt -and $procAt -lt $newAt -and $newAt -lt $startAt -and $startAt -lt $killAt -and $killAt -lt $stopAt -and $stopAt -lt $doneAt -and
         $hostFnText.Substring($killAt, $stopAt - $killAt) -cmatch '\} finally \{' -and @([regex]::Matches($hostFnText, '\[HarnessCapture\]::new\(')).Count -eq 1 -and
         ($makers -join ',') -ceq 'Host.psm1' -and $printers.Count -eq 0)
     $serviceArgs = '[HarnessCapture]::new([uint32]$ownPid, [long]($startUtc ? $startUtc.ToFileTimeUtc() : 0), $script:PluginOnlyWindow, [string[]]@($Captures.Req), [string[]]@($Captures.Png),' +
@@ -6398,7 +6523,9 @@ function Get-WiringCases([string]$RepoRoot) {
     $self = & $callsIn (Join-Path $PSScriptRoot 'SelfTest.psm1') 'Invoke-HarnessSelfTest'
     $clearAt = @(& $at $self 'Clear-HarnessSelftestSubst')
     $makeAt = @(& $at $self 'New-SelfTestScratch')
-    & $add 'wiring: the self-test clears subst residue before it creates its scratch directory' $false ($clearAt.Count -eq 1 -and $makeAt.Count -eq 1 -and $clearAt[0] -lt $makeAt[0])
+    $askAt = @(& $at $self 'Assert-SelfTestTemp')
+    & $add 'wiring: the self-test looks at the temporary directory, then clears subst residue, and only then creates its scratch directory' $false (
+        $askAt.Count -eq 1 -and $clearAt.Count -eq 1 -and $makeAt.Count -eq 1 -and $askAt[0] -lt $clearAt[0] -and $clearAt[0] -lt $makeAt[0])
     # The self-test itself: no group is left out of the run, and none of its cases out of the count
     $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
     $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
@@ -7752,9 +7879,12 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
-    'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 44; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-RenderCases' = 37; 'Get-PluginCases' = 58; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
+    'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
+    'Get-MacProcessCases' = ($IsWindows ? 17 : 50) # nor a process list or programs like these
+    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 21); 'Get-MacRunCases' = ($IsWindows ? 10 : 25)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
@@ -7792,6 +7922,16 @@ function Get-SummaryLine([object[]]$CaseList, [bool]$OnlyPortable, [string]$Os, 
     ($OnlyPortable ? ', portable part,' : ''), $Os, ($red -eq 0 ? 'passed' : 'FAILED'), ($CaseList.Count - $skipped), $red, $skipped, $negative, ($CaseList.Count - $negative), $Seconds
 }
 
+# Prints the cases. A label may quote what a call answered, and that can name a directory of this machine, with the name of
+# whoever runs it in the path: such a line goes out with its paths masked. Paths that were made up for a case stay.
+function Write-CaseLines([object[]]$CaseList, [string]$ScratchHere, [string]$RepoRoot) {
+    $here = @($ScratchHere, $RepoRoot, [Environment]::GetFolderPath('UserProfile') | Where-Object { $_ })
+    foreach ($c in $CaseList) {
+        $printedLabel = ($here | Where-Object { $c.Label.Contains($_, [StringComparison]::OrdinalIgnoreCase) }) ? (Hide-HarnessPaths $c.Label) : $c.Label
+        Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $printedLabel)
+    }
+}
+
 function Get-SummaryCases {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
@@ -7827,6 +7967,10 @@ function Get-SummaryCases {
         (Get-SummaryLine $lines $true 'Linux' 7) -ceq 'reaper-harness self-test, portable part, on Linux: passed (2 cases ran, 0 failed, 1 not run for real on this platform; 0 negative, 3 positive, 7 s)' -and
         (Get-SummaryLine $lines $false 'Windows' 7) -clike 'reaper-harness self-test on Windows: passed (*')
     & $add 'summary line: one red case makes it FAILED and is counted' $true ((Get-SummaryLine @($about[0], $lines[2]) $false 'Windows' 7) -clike '*: FAILED (2 cases ran, 1 failed, 0 not run*; 1 negative, 1 positive, *')
+    $printed = @(foreach ($told in "it said 'X/a/b.wav'", 'at x/a/b.wav', 'Y/c.txt', "$([Environment]::GetFolderPath('UserProfile'))/d", "'/tmp/made up'") {
+            Write-CaseLines @([pscustomobject]@{ Label = $told.Replace('X/', "$PSScriptRoot/one/").Replace('x/', "$("$PSScriptRoot".ToUpperInvariant())/one/").Replace('Y/', "$PSScriptRoot/two/"); Bad = $true; Passed = $false }) "$PSScriptRoot/one" "$PSScriptRoot/two" 6>&1 })
+    & $add 'case lines: one that names the scratch directory, the repository or the home directory is printed without the path' $true (($printed[0..3] -join '|') -ceq "  [FAIL] negative: it said '<path>'|  [FAIL] negative: at <path>|  [FAIL] negative: <path>|  [FAIL] negative: <path>")
+    & $add 'case lines: any other is printed as it is' $false ("$($printed[4])" -ceq "  [FAIL] negative: '/tmp/made up'")
     & $add 'summary: no warning outside GitHub Actions, and none when everything ran' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag '') -and $null -eq (Get-NotRunWarning -NotRun 0 -ActionsFlag 'true'))
     & $add 'summary: no warning from the portable part, where the cases about Windows are expected not to run' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag 'true' -OnlyPortable $true))
     $cases
@@ -7835,13 +7979,16 @@ function Get-SummaryCases {
 function Invoke-HarnessSelfTest {
     param([Parameter(Mandatory)][string]$RepoRoot, [string]$CollisionSample = '', [string[]]$ExtraGuiLock = @(), [switch]$PortableOnly)
     $null = Get-HarnessGuiLockSet -Extra $ExtraGuiLock # a bad name is a usage error before anything starts
+    Assert-SelfTestTemp
     $before = $PortableOnly ? $null : (Get-HarnessDefaultCfgSnapshot) # the full self-test is refused off Windows here
     # A self-test ended hard leaves subst letters pointing at deleted scratch directories: cleaned first (only those
     # pointing at scratch directories of the self-test; any other mapping is left alone), reported on the console
     foreach ($stale in ($PortableOnly ? @() : (Clear-HarnessSelftestSubst))) {
-        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, $stale.Target, ($stale.Cleared ? '' : ' (could not be cleared)'))
+        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, (Hide-HarnessPaths $stale.Target), ($stale.Cleared ? '' : ' (could not be cleared)'))
     }
     $scratch = New-SelfTestScratch
+    & (Get-Command Enter-HarnessLocks).Module { param($FileDir) $script:FileFolder = $FileDir } (Join-Path $scratch 'locks') # off Windows: not in the home directory
+    if ($IsMacOS) { & (Get-Command Install-HarnessPlugins).Module { Set-Item function:script:Test-HarnessMac { $false } } } # the made-up plugins are bundles for Windows
     $savedRoaming = $env:APPDATA
     $cases = New-CaseList
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -7853,23 +8000,24 @@ function Invoke-HarnessSelfTest {
         }
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
-            { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
+            { Get-HostCases }, { Get-LockCases $scratch }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
-            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot },
+            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot }, { Get-MacFileCases $scratch }, { Get-MacProcessCases $scratch }, { Get-MacPluginCases $scratch }, { Get-MacScanCases $scratch }, { Get-MacRunCases $scratch },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
     } finally {
         $env:APPDATA = $savedRoaming
+        & (Get-Command Enter-HarnessLocks).Module { $script:FileFolder = '' }
         $why = Remove-HarnessTempDir -Path $scratch -WaitSeconds 10
-        if ($why) { Write-Host "  the scratch directory was not removed: $why" }
+        if ($why) { Write-Host "  the scratch directory was not removed: $(Hide-HarnessPaths $why)" }
     }
     if (-not $PortableOnly) {
         $after = Get-HarnessDefaultCfgSnapshot
         $cmp = Compare-HarnessDefaultCfgSnapshot -Before $before -After $after
         $cases.Add([pscustomobject]@{ Label = "the real default resource directory is unchanged after the self-test ($($cmp.Count) entries, $($cmp.Unreadable.Count) unreadable)"; Bad = $false; Passed = $cmp.Same })
     }
-    foreach ($c in $cases) { Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $c.Label) }
+    Write-CaseLines $cases $scratch $RepoRoot
     Write-Host (Get-SummaryLine $cases $PortableOnly ($IsWindows ? 'Windows' : $IsMacOS ? 'macOS' : 'Linux') $sw.Elapsed.TotalSeconds)
     $warning = Get-NotRunWarning -NotRun (Get-NotRunCount $cases) -ActionsFlag $env:GITHUB_ACTIONS -OnlyPortable $PortableOnly.IsPresent
     if ($warning) { Write-Host $warning }

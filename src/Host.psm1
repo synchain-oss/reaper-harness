@@ -20,6 +20,9 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacProcess.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacWindows.psm1') -ErrorAction Stop
 
 if (-not ('HarnessWin' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -115,6 +118,16 @@ function Get-HarnessModalVerdict {
     [pscustomobject]@{ Action = 'Fatal'; Name = $name }
 }
 
+# The same for a dialog on macOS (MacWindows.psm1), by the same titles. Nothing is clicked there, so the save prompt is a
+# dialog like any other, and stuck. Whether macOS tells titles is Told: without them a dialog may as well be a window that
+# shows progress, so REAPER is left to its time limit, and the reason says that there was one.
+function Get-HarnessMacPanelVerdict([string]$Told, [string]$Title) {
+    if ($Told -cne 'told') { return [pscustomobject]@{ Action = 'Benign'; Name = 'dialog-without-title' } }
+    $verdict = Get-HarnessModalVerdict -Class '#32770' -Visible $true -Title $Title
+    if ($verdict.Action -ceq 'PressNo') { $verdict.Action = 'Fatal' }
+    $verdict
+}
+
 # A title may contain a project path, and a path may contain spaces (a user name, for one), so nothing short of the
 # next double quote or the end of the title can be taken for its end: from its start (Get-HarnessPathPattern in
 # Guard.psm1) up to there it becomes <path>. Then the title is cut to 40 characters.
@@ -150,6 +163,7 @@ function Get-HarnessProcessModulePaths($Process) {
     try {
         $Process.Refresh()
         if ($Process.HasExited) { return $null }
+        if (Test-HarnessMac) { return Get-HarnessMacLoadedFiles $Process.Id } # .NET lists hardly any there
         $names = @($Process.Modules | ForEach-Object { $_.FileName } | Where-Object { $_ })
     } catch { return $null }
     , $names
@@ -191,8 +205,9 @@ function Test-HarnessSameFile([string]$A, [string]$B) {
 # name from anywhere else? Expected: binary leaf name -> expected full path. Seen: leaf name -> full paths seen
 # loaded in the process (any spelling). SameFile: scriptblock (a, b) -> whether two paths are the same file
 # (string comparison first, file identity second; injectable for the self-test).
-# Per binary: Private (only the expected file seen), Foreign (some other file of that name seen, whether or not the
-# private one was too), Unseen (not seen at all). Verdict: Proven when all are Private; Foreign when any is Foreign;
+# On macOS a name stands for a bundle: another file of the private one changes nothing, any file of another one is Foreign.
+# Per binary: Private (the expected file seen and none of that name from elsewhere), Foreign (some other file of that name
+# seen, whether or not the private one was too), Unseen (neither). Verdict: Proven when all are Private; Foreign when any is Foreign;
 # otherwise Unseen. Nothing expected is Unseen as well: with no binary checked nothing has been proven.
 function Get-HarnessModuleVerdict {
     param([Parameter(Mandatory)][hashtable]$Expected, [hashtable]$Seen = @{}, [scriptblock]$SameFile = $null)
@@ -201,7 +216,7 @@ function Get-HarnessModuleVerdict {
     $rows = [ordered]@{}
     foreach ($leaf in @($Expected.get_Keys() | Sort-Object)) {
         $paths = @($Seen.ContainsKey($leaf) ? $Seen[$leaf] : @())
-        $foreign = @($paths | Where-Object { -not (& $same $_ $Expected[$leaf]) })
+        $foreign = @($paths | Where-Object { -not (& $same (Get-HarnessIdentPath $_) (Get-HarnessIdentPath $Expected[$leaf])) })
         $private = @($paths | Where-Object { & $same $_ $Expected[$leaf] })
         $rows[$leaf] = $foreign.Count ? 'Foreign' : ($private.Count ? 'Private' : 'Unseen')
     }
@@ -211,6 +226,9 @@ function Get-HarnessModuleVerdict {
 }
 
 function Stop-HostRefuse([string]$Why) { throw [System.InvalidOperationException]::new("REFUSED: $Why") }
+
+# For a run that was stopped: it has no result any more to say it in
+function Write-LeftRunning([string]$note) { [Console]::Error.WriteLine($note) }
 
 # Starts REAPER and waits for it to exit. Status: Exited / Timeout (TimeoutSec reached) / Killed (KillAfterSec
 # reached, for the negative cases) / Modal (a stuck dialog) / Error (watching it failed, Error says how: its counters
@@ -227,7 +245,8 @@ function Stop-HostRefuse([string]$Why) { throw [System.InvalidOperationException
 # The caller then records INCOMPLETE, keeps its locks and starts nothing more: the next start would run next to it.
 # WatchFiles: label -> path; when a file appears the process handle and memory counters are sampled once (the Lua
 # driver uses this to mark the start and end of a loop).
-# WatchModules: binary leaf names; on every poll the full paths of loaded modules with these names are collected
+# WatchModules: names of binaries as Get-HarnessModuleName gives them; on every poll the full paths of loaded modules
+# with these names are collected
 # (Modules: leaf -> paths seen, ModuleScans: how many polls read the module list: one that got no list, or an empty one,
 # does not count, since the list of a running process always has its executable). PluginModules: every
 # loaded .vst3 / .clap binary seen during those polls, watched or not (shows whether any other plugin was loaded).
@@ -241,6 +260,11 @@ function Stop-HostRefuse([string]$Why) { throw [System.InvalidOperationException
 # Captures: the shots of a step's held windows (Capture.psm1, built by the caller first). The capture service runs on a
 # thread of its own from right after the start until the process has exited or was ended, and looks only at this PID's
 # windows. CaptureStopped: whether it stopped in time ($null without captures).
+# Off Windows, where Assert-HarnessPlatform lets nobody get to yet, REAPER is started, found and ended by MacProcess.psm1.
+# It is not a child of this process, so there is no exit code (CrashReport: whether macOS wrote a report about it, $null
+# when that is not known), and only its dialogs are looked at (MacWindows.psm1): none is clicked or closed, and when they
+# cannot be looked at nothing is started. One that cannot be found after the start may run all the same: that is
+# StillRunning with the Pid 0. So is one that left a process of its own.
 function Invoke-HarnessHost {
     param(
         [Parameter(Mandatory)][string]$ReaperExe,
@@ -261,7 +285,9 @@ function Invoke-HarnessHost {
         [object[]]$Captures = @()
     )
     if (-not (Test-HarnessLockHeld -Lock $Lock -Name (Get-HarnessDefaultGuiLock))) { Stop-HostRefuse 'REAPER is only started while holding the default GUI lock: pass the object from Enter-HarnessLocks as -Lock' }
-    $cfgArgs = @('-nosplash', '-newinst', '-cfgfile', (Get-HarnessCfgArgument))
+    if (-not $IsWindows -and $Captures.Count) { Stop-HostRefuse 'shots of a window are taken on Windows only' }
+    if (-not $IsWindows -and -not $Launcher) { $null = Get-HarnessMacPanels $PID }
+    $cfgArgs = @('-nosplash', '-newinst', '-cfgfile', (Get-HarnessCfgArgument)) + @($IsWindows ? @() : '-noactivate')
     foreach ($element in $ReaperArgs) {
         $text = [string]$element
         if ($text.Contains('"')) { Stop-HostRefuse '-ReaperArgs contains a double quote: the arguments are passed one by one and need no quoting of their own' }
@@ -274,11 +300,6 @@ function Invoke-HarnessHost {
     # Unset: names taken out of the inherited environment; what this launch sets comes after, so it wins
     foreach ($k in $Unset) { $null = $psi.Environment.Remove($k) }
     foreach ($k in $Environment.get_Keys()) { $psi.Environment[[string]$k] = [string]$Environment[$k] }
-    $startedUtc = [DateTime]::UtcNow # taken before the start: files written by this launch are never older
-    $proc = $Launcher ? (& $Launcher $psi) : [Diagnostics.Process]::Start($psi)
-    $ownPid = $proc.Id
-    if ($null -ne $StartedList) { $StartedList.Add([pscustomobject]@{ Pid = $ownPid; StartUtc = (Get-HarnessProcessStartUtc $proc) }) }
-    $sw = [Diagnostics.Stopwatch]::StartNew()
     $status = $null
     $modal = $null
     $dismissed = [Collections.Generic.List[string]]::new()
@@ -294,7 +315,27 @@ function Invoke-HarnessHost {
     $service = $null
     $captureStopped = $null
     $stillRunning = $false
+    $watched = $false # a stopped pipeline (Ctrl+C) runs no catch, only the finally below
+    $startedUtc = [DateTime]::UtcNow # taken before the start: files written by this launch are never older
+    $mark = $cfgArgs[2..3] -join ' ' # how REAPER is told from every other process where it is started through open
+    $mac = $null; $proc = $null; $ownPid = 0; $ownStart = $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     try {
+        # The start is in here too: nothing may come between it and the finally
+        $mac = ($IsWindows -or $Launcher) ? $null : (Start-HarnessMacReaper $psi $mark)
+        if ($mac -and -not $mac.Process) {
+            $watched = $true
+            return [pscustomobject]@{
+                Status = 'Error'; ExitCode = $null; Seconds = [math]::Round(([DateTime]::UtcNow - $startedUtc).TotalSeconds, 1); Pid = 0; StartedUtc = $startedUtc; ExitedUtc = [DateTime]::UtcNow
+                Modal = $null; Dismissed = @(); Windows = @(); Marks = [ordered]@{}; SampleLost = @(); Modules = @{}; ModuleScans = 0
+                PluginModules = @(); StillRunning = $true; Error = ($mac.Why -replace '\s+', ' '); CaptureStopped = $null; CrashReport = $null
+            }
+        }
+        $proc = $Launcher ? (& $Launcher $psi) : ($mac ? $mac.Process : [Diagnostics.Process]::Start($psi))
+        $ownPid = $proc.Id
+        $ownStart = Get-HarnessProcessStartUtc $proc
+        if ($null -ne $StartedList) { $StartedList.Add([pscustomobject]@{ Pid = $ownPid; StartUtc = $ownStart }) }
+        $sw.Restart() # the limits count from here, not from before the start
         # The PID cannot name another process while the service runs: $proc holds the handle of the process started here
         # until after the stop below, and Windows does not hand out the number of a process while a handle to it is open.
         # The service checks the start time as well, and leaves by itself once the process is gone or at its deadline
@@ -314,15 +355,16 @@ function Invoke-HarnessHost {
                 if ($paths.Count) {
                     $modScans++
                     foreach ($modPath in $paths) {
-                        $leaf = [IO.Path]::GetFileName($modPath)
-                        foreach ($w in $WatchModules) { if ([string]::Equals($leaf, $w, [StringComparison]::OrdinalIgnoreCase)) { $null = $modSeen[$w].Add($modPath) } }
-                        if ($leaf -match '\.(vst3|clap)$') { $null = $plugSeen.Add($modPath) }
+                        $leaf = Get-HarnessModuleName $modPath
+                        # Up to the first / it is the name of the bundle (macOS), where the program can be called something else
+                        foreach ($w in $WatchModules) { if ([string]::Equals($leaf.Split('/')[0], $w.Split('/')[0], [StringComparison]::OrdinalIgnoreCase)) { $null = $modSeen[$w].Add($modPath) } }
+                        if ($leaf -match '\.(vst3|clap)(/Contents/MacOS/[^/]+)?$') { $null = $plugSeen.Add($modPath) }
                     }
                 }
             }
-            foreach ($row in [HarnessWin]::Windows([uint32]$ownPid)) {
+            foreach ($row in ($IsWindows ? [HarnessWin]::Windows([uint32]$ownPid) : ($mac ? (Get-HarnessMacPanels $ownPid) : @()))) {
                 $f = $row -split "`t", 4
-                $verdict = Get-HarnessModalVerdict -Class $f[2] -Visible ($f[1] -eq '1') -Title $f[3]
+                $verdict = $IsWindows ? (Get-HarnessModalVerdict -Class $f[2] -Visible ($f[1] -eq '1') -Title $f[3]) : (Get-HarnessMacPanelVerdict $f[2] $f[3])
                 if ($verdict.Action -eq 'Ignore') { continue }
                 $null = $titles.Add($verdict.Name + ($verdict.Name -eq 'unknown-dialog' ? ':' + (ConvertTo-HarnessSafeTitle $f[3]) : ''))
                 $h = [long]$f[0]
@@ -330,7 +372,7 @@ function Invoke-HarnessHost {
                     if ([HarnessWin]::Press($h, $script:IdNo)) { $dismissed.Add($verdict.Name) }
                 } elseif ($verdict.Action -eq 'Fatal') {
                     if (-not $firstSeen.ContainsKey($h)) { $firstSeen[$h] = $now }
-                    elseif ($now - $firstSeen[$h] -ge 0.5) { $modal = $verdict.Name; [HarnessWin]::Close($h); $status = 'Modal'; break }
+                    elseif ($now - $firstSeen[$h] -ge 0.5) { $modal = $verdict.Name; if ($IsWindows) { [HarnessWin]::Close($h) }; $status = 'Modal'; break }
                 }
             }
             if ($status) { break }
@@ -347,38 +389,48 @@ function Invoke-HarnessHost {
                 if (-not $marks.Contains($label) -and $label -notin $lost -and (Test-Path -LiteralPath $WatchFiles[$label])) { $lost.Add($label) }
             }
         }
+        $watched = $true
     } catch {
+        if (-not $proc) { throw } # nothing was started
         # The process runs on and nobody else knows it: treated like a timeout below, and the status says what happened
         $status = 'Error'
         $hostError = $_.Exception.Message -replace '\s+', ' '
+        $watched = $true
     } finally {
         try {
-            if ($status) {
+            if ($mac -and -not $proc) { $proc = $mac.Process }
+            if ($proc -and ($status -or -not $watched)) {
+                $ownPid = $proc.Id # stopped right after the start, neither is known yet
+                if ($mac -and $null -eq $ownStart) { $ownStart = Get-HarnessProcessStartUtc $proc }
                 # Only the PID started here is ever ended. A stop that fails is not judged here: what counts is whether the
                 # process is still there afterwards, so a failed stop of a live process shows up below and one that had
                 # already exited is no failure
-                try { if ($Stopper) { & $Stopper $ownPid } else { Stop-Process -Id $ownPid -Force -ErrorAction Stop } } catch { $null = $_ }
+                try { if ($Stopper) { & $Stopper $ownPid } elseif ($mac) { Stop-HarnessMacReaper $ownPid $ownStart $mark } else { Stop-Process -Id $ownPid -Force -ErrorAction Stop } } catch { $null = $_ }
                 $stillRunning = -not $proc.WaitForExit(5000)
             }
+            # One that ended by itself can leave a process of its own behind as well
+            if ($mac -and $proc -and -not $stillRunning -and $proc.HasExited) { $stillRunning = try { -not (Wait-HarnessMacGone $mark) } catch { $true } }
+            if ($stillRunning -and -not $watched) { Write-LeftRunning "stopped, but the REAPER this run started (process $ownPid) or a process it had started may still be running" }
         } finally {
             # After the process has exited or was ended, whatever ended the watch (a stopped pipeline too): a PrintWindow
             # that waits on a hung REAPER returns once that process is gone. Stop never throws
             if ($service) { $captureStopped = $service.Stop(5000) }
         }
     }
-    $exit = ($proc.HasExited -and -not $status) ? $proc.ExitCode : $null
+    $exit = (-not $mac -and $proc.HasExited -and -not $status) ? $proc.ExitCode : $null # .NET has none for a process open started
     # When the process exited. If the reported ExitTime cannot be read (the process has not exited, a stand-in has
     # no such property) or cannot be trusted (the year 1601 on some machines), Resolve-HarnessExitedUtc uses the
     # moment the exit was noticed: that only widens the bound
     $seenGoneUtc = [DateTime]::UtcNow
     $reportedUtc = try { $proc.ExitTime.ToUniversalTime() } catch { $null }
     $exitedUtc = Resolve-HarnessExitedUtc -Reported $reportedUtc -NotBeforeUtc $startedUtc -NoticedUtc $seenGoneUtc
+    $crashed = ($mac -and -not $stillRunning) ? (Test-HarnessMacCrash) : $null
     $modules = @{}
     foreach ($leaf in $modSeen.get_Keys()) { $modules[$leaf] = @($modSeen[$leaf]) }
     [pscustomobject]@{
         Status = $status ?? 'Exited'; ExitCode = $exit; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); Pid = $ownPid; StartedUtc = $startedUtc; ExitedUtc = $exitedUtc
         Modal = $modal; Dismissed = $dismissed.ToArray(); Windows = @($titles); Marks = $marks; SampleLost = $lost.ToArray(); Modules = $modules; ModuleScans = $modScans
-        PluginModules = @($plugSeen); StillRunning = $stillRunning; Error = $hostError; CaptureStopped = $captureStopped
+        PluginModules = @($plugSeen); StillRunning = $stillRunning; Error = $hostError; CaptureStopped = $captureStopped; CrashReport = $crashed
     }
 }
 
@@ -408,5 +460,5 @@ function Get-HarnessOwnProcessesLeft {
     }
 }
 
-Export-ModuleMember -Function Get-HarnessModalVerdict, ConvertTo-HarnessSafeTitle, Resolve-HarnessExitedUtc, Invoke-HarnessHost, Get-HarnessReaperProcessIds, Get-HarnessProcessSample,
+Export-ModuleMember -Function Get-HarnessModalVerdict, Get-HarnessMacPanelVerdict, ConvertTo-HarnessSafeTitle, Resolve-HarnessExitedUtc, Invoke-HarnessHost, Get-HarnessReaperProcessIds, Get-HarnessProcessSample,
     Get-HarnessMarkProblem, Get-HarnessModuleVerdict, Get-HarnessProcessModulePaths, Test-HarnessSameFile, Get-HarnessProcessStartUtc, Get-HarnessOwnProcessesLeft

@@ -18,6 +18,7 @@
 #                               the separators of the platform it runs on
 #   Get-HarnessFileIdentity     file identity of a directory (volume serial + file ID): however a path is spelled,
 #                               the same directory has the same identity
+# What macOS says about files is in MacFiles.psm1. The checks for it are here, and off until the refusal above is lifted.
 #   Get-HarnessPathPattern      where a local path starts in a text and how far it goes, for whatever masks paths
 #   Find-HarnessVariableCaseCollisions / Find-HarnessControlChars / Test-HarnessScriptLint
 #                               variable names must not differ only by case (PowerShell variable names are case
@@ -25,6 +26,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 
 # The identity comes from an open handle (FILE_ID_INFO), so 8.3 short names, case, trailing separators, subst
 # drives, junctions and symbolic links all collapse to the same value. That is more reliable than comparing string
@@ -117,15 +119,18 @@ function Assert-HarnessPlatform {
 
 # Identity string of the directory (or file) a path points to; $null if the path does not exist; 'ERROR:<code>' if
 # it exists but cannot be opened (callers must treat that as "cannot prove").
-function Get-HarnessFileIdentity([string]$Path) { [HarnessFileId]::Get($Path) }
+function Get-HarnessFileIdentity([string]$Path) { $IsWindows ? [HarnessFileId]::Get($Path) : (Get-HarnessPosixIdentity $Path) }
 
 # How many names a file has on its volume, below 1 when that cannot be read. A function of its own so that the self-test
 # can stand in for a count that cannot be read: nothing it can do to a real file makes that happen.
-function Get-HarnessFileLinkCount([string]$Path) { [HarnessFileId]::LinkCount($Path) }
+function Get-HarnessFileLinkCount([string]$Path) { $IsWindows ? [HarnessFileId]::LinkCount($Path) : (Get-HarnessPosixLinkCount $Path) }
 
 # When a file or directory was last changed in any way (UTC), being renamed included; $null when that cannot be read. A
-# copy takes this time over from what it copies: only the directory it was put into shows that it is new. Windows only.
-function Get-HarnessFileChangeUtc([string]$Path) { $at = [HarnessFileId]::ChangeTime($Path); ($at -gt 0) ? [DateTime]::FromFileTimeUtc($at) : $null }
+# copy takes this time over from what it copies: only the directory it was put into shows that it is new.
+function Get-HarnessFileChangeUtc([string]$Path) {
+    if (-not $IsWindows) { return Get-HarnessPosixChangeUtc $Path }
+    $at = [HarnessFileId]::ChangeTime($Path); ($at -gt 0) ? [DateTime]::FromFileTimeUtc($at) : $null
+}
 
 # Resolves junctions and symbolic links level by level and returns the real path; parts that do not exist are
 # appended literally. Off Windows a backslash is a legal character of a name to the system and to .NET, while the cmdlets
@@ -202,6 +207,7 @@ function Assert-HarnessOutsideDefaultDir([string]$CfgDir) {
     Assert-HarnessPlatform # -Init, the check and the run all come through here, and so does every single start
     if ([string]::IsNullOrWhiteSpace($CfgDir)) { Stop-Refuse 'no -CfgDir given (only an explicit absolute path is accepted)' }
     if (-not [IO.Path]::IsPathFullyQualified($CfgDir)) { Stop-Refuse '-CfgDir must be an absolute path' }
+    if (-not (Test-HarnessWindows)) { return Assert-HarnessOutsideMacPlaces $CfgDir }
     $spelled = [IO.Path]::GetFullPath($CfgDir)
     Assert-HarnessLocalDrive $spelled
     $appData = $env:APPDATA
@@ -225,6 +231,37 @@ function Assert-HarnessOutsideDefaultDir([string]$CfgDir) {
             if ($id -and $id.StartsWith('ERROR:')) { Stop-Refuse "the file identity of the configuration directory or one of its parents cannot be read ($id), so it cannot be proven not to be AppData" }
             if ($id -ceq $baseId) { Stop-Refuse 'the configuration directory is under AppData (or points there; detected by file identity): the default REAPER resource directory is never touched' }
         }
+    }
+    $real
+}
+
+# The same for macOS: not in the default resource directory, which can be a link to anywhere, and not in one of the
+# directories Get-HarnessMacPlaces closes, by path and by file identity, as given
+# and after expanding links, and on the volume of the home directory. Another volume can be an external or a network drive:
+# macOS asks before a program may read those too, and they can be gone in the middle of a run.
+function Assert-HarnessOutsideMacPlaces([string]$CfgDir) {
+    $own = Get-HarnessAccountHome
+    $places = Get-HarnessMacPlaces $own
+    $closed = @($places.Closed) + $places.Default
+    $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($CfgDir))
+    $real = Remove-HarnessEndSeparator (Resolve-HarnessRealPath $full)
+    $said = 'the configuration directory is in Library, Desktop, Documents or Downloads of your home directory or in the default REAPER resource directory (or points there): the latter is never touched, and in the others macOS may keep REAPER from its private configuration'
+    foreach ($base in @($closed) + @($closed | ForEach-Object { Resolve-HarnessRealPath $_ })) {
+        if ((Test-HarnessUnder $full $base) -or (Test-HarnessUnder $real $base)) { Stop-Refuse $said }
+    }
+    $closedIds = @($closed | ForEach-Object { Get-HarnessFileIdentity $_ }) # one that does not exist has none
+    if (-not $closedIds.Count -or @($closedIds -clike 'ERROR:*').Count) { Stop-Refuse 'the file identity of Library, Desktop, Documents or Downloads of your home directory or of the default REAPER resource directory cannot be read, so the configuration directory cannot be proven to be outside them' }
+    $ownVolume = Get-HarnessPosixDevice $own
+    foreach ($start in $full, $real) {
+        $volume = $null # of the nearest part that is there
+        for ($p = $start; $p; $p = [IO.Path]::GetDirectoryName($p)) {
+            $id = Get-HarnessFileIdentity $p
+            if (-not $id) { continue } # not there yet
+            if ($id.StartsWith('ERROR:')) { Stop-Refuse "the file identity of the configuration directory or one of its parents cannot be read ($id), so it cannot be proven to be outside the directories it must not be in" }
+            if ($id -cin $closedIds) { Stop-Refuse "$said (detected by file identity)" }
+            if (-not $volume) { $volume = Get-HarnessPosixDevice $p }
+        }
+        if (-not $volume -or $volume -cne $ownVolume) { Stop-Refuse '-CfgDir must be on the volume of your home directory: not on an external drive, a disk image or a network drive' }
     }
     $real
 }
@@ -294,14 +331,39 @@ function Assert-HarnessCfgDir {
     [pscustomobject]@{ Dir = $real; Ini = $ini }
 }
 
+# Only plain ASCII characters in the real path, with every link followed: REAPER is given that one. In any other REAPER 7.82
+# on Windows does not find the private plugins directory, and the plugin under test would be reported as one that does not
+# load. This is about what a run can find out, not about whose directory it is, so it is asked once, before a run and by
+# doctor.ps1.
+function Test-HarnessPlainPath([string]$Path) { $Path -cnotmatch '[^ -~]' }
+function Assert-HarnessCfgSpelling([string]$CfgDir) {
+    if (-not (Test-HarnessPlainPath (Assert-HarnessOutsideDefaultDir $CfgDir))) { Stop-Refuse 'the real path of the configuration directory, with every link followed, has other characters than plain ASCII ones: REAPER does not find the plugins under test in such a directory, so make one somewhere else' }
+}
+
 # Whether the directory holds the sentinel doctor.ps1 -Init wrote (first line is exactly the magic).
 function Test-HarnessSentinel([string]$Folder) {
     $sentinel = Join-Path $Folder $script:SentinelName
     (Test-Path -LiteralPath $sentinel -PathType Leaf) -and ("$(Get-Content -LiteralPath $sentinel -TotalCount 1)".Trim() -ceq $script:SentinelMagic)
 }
 
+# The sound device for the private ini: @{ Section; Named (key -> value) }. On Windows the silent one, which runs at the
+# rate and with the blocks asked for. On macOS none like it is known: the output is the default device, which nothing here
+# plays to and which is asked for no rate and no block size, because they belong to the whole Mac; and there is no input,
+# for which macOS would ask the user.
+function Get-HarnessAudioValues([int]$Rate, [int]$Frames) {
+    if (Test-HarnessMac) {
+        return [pscustomobject]@{ Section = 'REAPER'; Named = [ordered]@{ coreaudioindevnew = '<none>'; coreaudiooutdevnew = '<default system devices>'; coreaudiosrateuse = '0'; coreaudiobsuse = '0' } }
+    }
+    [pscustomobject]@{ Section = 'audioconfig'; Named = [ordered]@{ mode = '4'; dummy_srate = [string]$Rate; dummy_blocksize = [string]$Frames } }
+}
+# What a launch with that device can be said to have run at: nothing, where nothing was asked for
+function Get-HarnessRanAt([int]$Rate, [int]$Frames) {
+    $known = -not (Test-HarnessMac)
+    [ordered]@{ sr = ($known ? $Rate : $null); block = ($known ? $Frames : $null) }
+}
+
 # For doctor.ps1 -Init: after the path checks, creates the directory, the private plugin directory, a minimal
-# reaper.ini (dummy audio device, version check off) and the sentinel. Only three kinds of directory are taken over:
+# reaper.ini (the sound device above, version check off) and the sentinel. Only three kinds of directory are taken over:
 # one that does not exist yet, an empty one, and one that already has the sentinel (initialised before; an existing ini
 # is left alone).
 # A directory with content but no sentinel is always refused and nothing is written, and there is no switch to
@@ -320,7 +382,10 @@ function New-HarnessCfgDir {
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $real 'plugins')
     $ini = Join-Path $real 'reaper.ini'
     if (-not (Test-Path -LiteralPath $ini)) {
-        [IO.File]::WriteAllText($ini, "[REAPER]`npromptendrec=0`nverchk=0`n[audioconfig]`nmode=4`ndummy_srate=48000`ndummy_blocksize=512`n", [Text.UTF8Encoding]::new($false))
+        $sound = Get-HarnessAudioValues 48000 512
+        $iniText = "[REAPER]`npromptendrec=0`nverchk=0`n"
+        foreach ($named in $sound.Named.get_Keys()) { $iniText = Set-HarnessIniText -Text $iniText -Section $sound.Section -Key $named -Value $sound.Named[$named] }
+        [IO.File]::WriteAllText($ini, $iniText, [Text.UTF8Encoding]::new($false))
     }
     [IO.File]::WriteAllText((Join-Path $real $script:SentinelName), "$($script:SentinelMagic)`n", [Text.UTF8Encoding]::new($false))
     Assert-HarnessCfgDir $real
@@ -419,9 +484,12 @@ function Set-HarnessIniValue {
 }
 
 # The default resource directory REAPER uses without -cfgfile, i.e. %APPDATA%\REAPER. Only used to take listings and
-# to build the "must be refused" negative case; never written. Where it is on another platform is not known here, so
-# whoever has to stay out of it (report.ps1 and the self-test too) is refused there.
-function Get-HarnessDefaultCfgDir { Assert-HarnessPlatform; Join-Path $env:APPDATA 'REAPER' }
+# to build the "must be refused" negative case; never written. Where a run is refused, so is whoever has to stay out of it
+# (report.ps1 and the self-test too).
+function Get-HarnessDefaultCfgDir {
+    Assert-HarnessPlatform
+    (Test-HarnessWindows) ? (Join-Path $env:APPDATA 'REAPER') : (Get-HarnessMacPlaces (Get-HarnessAccountHome)).Default
+}
 
 # Listing of everything under the default resource directory, read only. Files are recorded as "size|write-time
 # ticks"; directories only as present: NTFS updates the time stamps of subdirectories in the parent listing lazily,
@@ -614,6 +682,6 @@ function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Par
     "(?:$quoted|$plain|$($script:WindowsStart)(?:$WindowsBody)*|$($script:LuaCutPath))"
 }
 
-Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
-    Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
+Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Test-HarnessPlainPath, Assert-HarnessCfgSpelling, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
+    Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Get-HarnessAudioValues, Get-HarnessRanAt, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
     Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

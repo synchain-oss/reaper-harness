@@ -25,6 +25,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Wav.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
@@ -148,13 +149,12 @@ function Get-HarnessVstFullState([AllowNull()][AllowEmptyString()][string]$Curre
     $InformOfflineState ? ($v -bor 256) : ($v -band -bnot 256)
 }
 
-# Private ini: Dummy audio device (silent), sample rate and block size; no save prompt after recording;
+# Private ini: the sound device (Get-HarnessAudioValues; on Windows with this sample rate and block size); no save prompt after recording;
 # anticipative FX processing on or off; "Run FX when stopped" and "Inform plug-ins of offline rendering state" on or off
 # (written every time, so they are never left over from an earlier scenario).
 function Set-HarnessAudioConfig([int]$Sr, [int]$Block, [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [bool]$InformOfflineState = $true) {
-    $null = Set-HarnessIniValue -Section audioconfig -Key mode -Value 4
-    $null = Set-HarnessIniValue -Section audioconfig -Key dummy_srate -Value $Sr
-    $null = Set-HarnessIniValue -Section audioconfig -Key dummy_blocksize -Value $Block
+    $sound = Get-HarnessAudioValues $Sr $Block
+    foreach ($named in $sound.Named.get_Keys()) { $null = Set-HarnessIniValue -Section $sound.Section -Key $named -Value $sound.Named[$named] }
     $null = Set-HarnessIniValue -Section REAPER -Key promptendrec -Value 0
     $null = Set-HarnessIniValue -Section REAPER -Key workrender -Value (Get-HarnessWorkrender (Get-HarnessIniValue -Section REAPER -Key workrender) $AnticipativeFx)
     $null = Set-HarnessIniValue -Section REAPER -Key runallonstop -Value (Get-HarnessRunAllOnStop (Get-HarnessIniValue -Section REAPER -Key runallonstop) $RunFxWhenStopped)
@@ -299,15 +299,25 @@ function Invoke-HarnessLaunchOnce {
 # Did this launch end normally; if not, how it ended (the start of these texts is what the negative cases match, so a
 # process that is still there has a text of its own: the watchdog did not do its job).
 function Get-HarnessHostFailure($Run) {
+    if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning -and -not $Run.Pid) { return "which process REAPER is could not be told ($($Run.Error)): the GUI locks stay held and REAPER is not started again" }
+    if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning -and $Run.Status -ceq 'Exited') { return 'REAPER ended by itself, but a process it had started may still be running: the GUI locks stay held and REAPER is not started again' }
     if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning) { return "the watchdog could not end process $($Run.Pid) ($($Run.Status) after $($Run.Seconds) s): the GUI locks stay held and REAPER is not started again" }
     switch ($Run.Status) {
         'Blocked' { return 'an earlier REAPER of this round could not be ended; REAPER was not started' }
         'LockBusy' { return 'the GUI locks were not available in time; REAPER was not started' }
         'SkipMarker' { return 'a skip marker appeared; REAPER was not started' }
-        'Timeout' { return "timed out after $($Run.Seconds) s and was ended" }
+        'Timeout' {
+            $untold = $Run.PSObject.Properties['Windows'] -and 'dialog-without-title' -cin @($Run.Windows)
+            return "timed out after $($Run.Seconds) s and was ended" + ($untold ? '; it had a dialog or a window that shows progress open, and macOS tells which only to a terminal that may record the screen' : '')
+        }
         'Killed' { return "killed at the deadline ($($Run.Seconds) s)" }
         'Modal' { return "stuck on dialog $($Run.Modal) (seen: $($Run.Windows -join ', ')), ended" + ($Run.PSObject.Properties['NotRetried'] ? "; not retried: $($Run.NotRetried)" : '') }
         'Error' { return "watching the process failed and it was ended: $($Run.Error)" }
+    }
+    if ($null -eq $Run.ExitCode) { # macOS: what the launch should have left is looked at by the caller all the same
+        $crashed = $Run.PSObject.Properties['CrashReport'] ? $Run.CrashReport : $null
+        if ($null -eq $crashed) { return 'no exit code: whether it ended well cannot be told' }
+        return $crashed ? 'macOS wrote a crash report about REAPER, for this launch or one before it' : $null
     }
     if ($Run.ExitCode -ne 0) { return "exit code $($Run.ExitCode)" }
     $null
@@ -400,16 +410,17 @@ function New-HarnessRun {
 }
 
 # What a render left undone: its file or a further file (a stem) is not there, or (Frames above 0: a render with a
-# tail) one of them has not exactly Frames frames. $null when nothing is missing. Files are named by their leaf.
-function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames = 0) {
+# tail) one of them has not exactly Frames frames, or (Whole: no exit code said that REAPER got to the end) one of them is
+# not finished. $null when nothing is missing. Files are named by their leaf.
+function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames = 0, [switch]$Whole) {
     if (-not (Test-Path -LiteralPath $Wav)) { return 'the render produced no file' }
     $missing = @($Also | Where-Object { -not (Test-Path -LiteralPath $_) } | ForEach-Object { Split-Path -Leaf $_ })
     if ($missing.Count) { return "the render produced no stem file $($missing -join ', ')" }
-    if ($Frames -gt 0) {
+    if ($Frames -gt 0 -or $Whole) {
         foreach ($out in @($Wav) + $Also) {
             $leaf = Split-Path -Leaf $out
             try { $n = (Read-HarnessWavHeader $out).Frames } catch { return "the render $leaf cannot be read: $($_.Exception.Message)" }
-            if ($n -ne $Frames) { return "the render $leaf has $n frames, not ${Frames}: the tail was not rendered as asked" }
+            if ($Frames -gt 0 -and $n -ne $Frames) { return "the render $leaf has $n frames, not ${Frames}: the tail was not rendered as asked" }
         }
     }
     $null
@@ -432,7 +443,7 @@ function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Lab
     if ($ProbeEnv.Count) { $launchArgs.Environment = $ProbeEnv }
     $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs $launchArgs -Outputs (@($Wav) + $Also + (Get-HarnessEnvDirs $ProbeEnv)) -Plugins (Get-HarnessProjectPlugins $Ctx $Project)
     $why = Get-HarnessHostFailure $Run
-    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames }
+    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames -Whole:($null -eq $Run.ExitCode) }
     [pscustomobject]@{ Run = $Run; Why = $why }
 }
 
@@ -459,6 +470,11 @@ function Invoke-HarnessLuaStep {
     $Ctx.Files.Add($jobFile); $Ctx.Files.Add($resultFile); foreach ($f in @($Watch.get_Values()) + @($ReportEnv.get_Values())) { $Ctx.Files.Add($f) }
     $full = @{ step = $Step; result = $resultFile; extensions = @($Ctx.LuaExtensions) }
     foreach ($k in $Job.get_Keys()) { $full[$k] = $Job[$k] }
+    if (Test-HarnessMac) { # nobody answers the save prompt there, so the driver changes to this empty project before it quits
+        $full.harnessBlank = Join-Path $Ctx.Work '_blank.rpp' # no scenario id begins like that
+        $Ctx.Files.Add($full.harnessBlank)
+        Write-HarnessText -Path $full.harnessBlank -Text "<REAPER_PROJECT 0.1 `"7.0`" 0`n>`n"
+    }
     Write-HarnessText -Path $jobFile -Text (ConvertTo-HarnessLuaTable $full)
     $launchHost = @{
         ReaperArgs = @($Ctx.Driver); Environment = $environment; WatchFiles = $Watch
@@ -703,7 +719,7 @@ function Invoke-HarnessReportRender($Ctx, $s, $r, $Layout, [hashtable]$ProbeEnv 
         -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -ProbeEnv $ProbeEnv -Plugins $Layout.Plugins -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count 2 -ProcessId $lua.Run.Pid
     $why = $lua.Why
-    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames }
+    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames -Whole:($null -eq $lua.Run.ExitCode) }
     if ($why) { return [pscustomobject]@{ Why = $why; Outcome = $null; Facts = $null } }
     $rep = Test-HarnessReportCriteria -Criteria $s.report -Start $taken[0] -End $taken[1]
     $bad = [Collections.Generic.List[string]]::new()

@@ -18,6 +18,8 @@ INCOMPLETE (exit code 2), see Fixed.
 - `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
   read, which launches with a tested binary did not, and which binaries a list never showed
   ([RESULTS.md](docs/RESULTS.md)).
+- `platform` in the result file: the system, its version and the architecture the run was on, without a machine name
+  ([RESULTS.md](docs/RESULTS.md)).
 - `run.ps1 -SelfTest -Portable`: the part of the self-test that runs on every platform, without a desktop, a GUI lock or
   the default resource directory ([USAGE.md](docs/USAGE.md#self-test)). CI runs it on Linux. A group that ran fewer cases
   than it should fails it, and fails the full self-test too.
@@ -34,13 +36,17 @@ INCOMPLETE (exit code 2), see Fixed.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
 - A run that waits for a GUI lock says which one and for how long at most, and Ctrl+C ends that wait at once. Before, it
   waited without a word and could not be stopped until the lock was free or the time was up.
-- `LunaConfig`, `LunaJudge`, `LunaSuite` and `LunaTools` are names of the harness's own modules now. A configuration
-  with an extension module of such a name is refused (exit 64); rename the file.
+- The scenario id `crash-report` is refused, on every platform: it is the id of a row the tool writes now. Rename the
+  scenario.
+- `LunaConfig`, `LunaJudge`, `LunaSuite`, `LunaTools`, `MacFiles`, `MacProcess` and `MacWindows` are names of the harness's
+  own modules now, on every platform. A configuration with an extension module of such a name is refused (exit 64); rename the file.
 
 ### Fixed
 
 - `run.ps1`, its self-test, `doctor.ps1` and `report.ps1` end with exit code 2 when they are stopped with Ctrl+C before
   they came to a verdict. They ended with 0, which means PASS.
+- Ctrl+C during a run ends the REAPER that run had started, or says which process may still be running. Before, REAPER
+  stayed open.
 - A run whose modules hand back no exit code says INCOMPLETE and ends with 2. It ended with 0.
 - An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
   error (exit 2).
@@ -48,6 +54,12 @@ INCOMPLETE (exit code 2), see Fixed.
   inside the work directory, a launch could be handed the root as a path inside it; as `-CfgDir`, the current directory
   was checked and used instead. The same root in `vstpath64` of the private configuration is now the root for the scan
   shield too, which had looked for untested plugins in the current directory.
+- A directory in `vstpath64` of the private configuration with other letters than ASCII in its name (`D:\Plugins é`) is
+  shielded like any other. It was looked for under a garbled name and not found, so REAPER loaded what was in it, and
+  nothing said so. A path there that is not UTF-8 ends the run as INCOMPLETE and says so.
+- A `-CfgDir` with other characters than plain ASCII in its real path is refused by `doctor.ps1` and `run.ps1` (exit 64).
+  REAPER does not find the plugins under test in such a directory, and the run said FAIL: the plugin did not load. Make
+  the directory again at another place.
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead

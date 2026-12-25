@@ -36,6 +36,82 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
+Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run. What is
+known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.md):
+
+- The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be in it, nor where
+  it leads when it is a link (a synchronised directory, for one), nor anywhere in
+  `~/Library`, `~/Desktop`, `~/Documents` or `~/Downloads`: macOS asks the user before a program may read the last three,
+  and a REAPER that is not let in does not find its private configuration and uses the default one. It has to be on the
+  volume of the home directory, so not on an external, a network or an image drive. All of that is asked of the path as
+  given and after expanding links, by path without regard to case and by file identity (volume and inode), and what
+  cannot be read is refused. Hard links and symbolic links in it are refused as on Windows. *Cases: `mac files:`.*
+- `~` is the home directory macOS has for the account. A `HOME` or a `CFFIXED_USER_HOME` that leads to another directory
+  is refused: REAPER gets them too, and which one it would use for its default resource directory is not known.
+  *Cases: `mac files:`.*
+- REAPER is started through `/usr/bin/open`, which does not say which process came of it. It is found in the list of
+  processes by the full path of the private configuration file in its command line, never by its name, and not mistaken
+  for a process it started itself. While any process carries that path no other REAPER is started. When none comes, or
+  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. An
+  `open` that does not end is ended, and what it had started is looked for all the same. REAPER is
+  ended by its process ID, after asking again whether that process still carries the path and started when ours did, and
+  is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
+  (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
+  `mac process:`.*
+- `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
+  `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
+  *Cases: `mac plugin:`.*
+- No silent sound device is known there. The private `reaper.ini` has the default output and asks it for no rate and
+  no block size, because they belong to the whole Mac, and it has no input, for which macOS would ask the user.
+  Whether REAPER sets the rate of the device all the same when it opens a project with another one has not been
+  measured, which has to be done on a real Mac before the refusal is lifted. So only what needs no device at a given
+  rate can be run: offline renders, also at 1x, and saving and reopening. Any other scenario that is picked is a usage
+  error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds of an
+  extension); none is left out in silence. The block size is the one the device has and is not known: a scenario that
+  asks for another than the default, for itself or for what it is compared with, is refused the same way, and the
+  manifest of kept renders has none. Neither the manifest nor a parameter listing says at which rate and block size a
+  plugin was learned. *Cases: `mac run:`.*
+- What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
+  tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
+  names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
+  same name. A bundle that does not name one is refused, and so is a single file. Another bundle of the same name counts
+  as loaded from elsewhere (`Foreign`) whatever its program is called, and the round is INCOMPLETE. Another library in the
+  private bundle is not counted among the other plugins, and is no proof either. An answer of `lsof` without a file of
+  the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
+- The scan shield covers what REAPER for macOS could look into: the plugin path of the private `reaper.ini`
+  (`vstpath_arm64`), and `Audio/Plug-Ins/VST3` and `VST` in `/Library` and in `~/Library`. Every `*.vst3`, `*.vst` and
+  `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
+  of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
+  private plugins directory is last in the path. A directory that is there and cannot be listed is counted once as not
+  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is
+  not known. That such a line keeps REAPER from loading the plugin, and that the time it goes by is that of the bundle, has
+  not been seen on a Mac yet, and has to be before the refusal is lifted. *Cases: `mac scan:`.*
+- REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
+  `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
+  `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
+  there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
+  that come inside an app, and those of macOS itself (`/System/Library/Components`), are in none of these directories:
+  they are not shielded, REAPER looks at those of macOS, and the result does not count them. *Cases: `mac scan:`.*
+- There is no exit code for a process started that way. A launch is a good one when REAPER ended by itself, macOS wrote no
+  new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
+  whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
+  `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
+  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
+  counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
+  makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
+- Dialogs are found by the process ID in the list macOS has of the windows on the screen: those of REAPER from the level
+  of modal panels (8) up to that of pop-up menus (101), where menus and tooltips begin. They are judged by their titles as
+  [below](#dialogs), the evaluation reminder with its one new start too, but nothing is clicked or closed there. So the
+  save prompt would be a stuck dialog like any other; it does not come up, because the driver changes to an empty project
+  before it quits, which asks nothing. macOS tells the titles only to a program that may record the screen (the terminal
+  the harness runs in). Without that a dialog cannot be told from a window that shows progress: REAPER is left to its time
+  limit, and the reason says that there was one. When the windows cannot be listed at all, over a remote login for one,
+  nothing is started, and a launch it happens to is ended. A dialog on another desktop (Space) is not in the list, and is
+  left to the time limit too. Shots of a window are refused. That the titles and levels of these windows are the ones written
+  here, and that the empty project keeps the save prompt away, has not been seen with the harness on a Mac yet, and has to
+  be before the refusal is lifted. *Cases: `mac process:`, `mac run:`.*
+- The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
+
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
 preview stays within these limits. The self-test cases behind them start with `luna run:`, `luna-tools:`, `luna judge:`,
 `luna config:` or `wiring:`; none of them can reach a real LUNA, because a run only takes the pinned luna-tools as its
@@ -101,6 +177,12 @@ directory, `%APPDATA%\REAPER`, and writes your own configuration. So before ever
    times, so that walk is left out of the check before every start on purpose. A hard link made below the top level
    after the pin is therefore not seen by that process.
 
+One more thing is asked, once at the start of a run and by `doctor.ps1`, before `-Init` makes anything: the real path,
+with every link followed, has only plain ASCII characters. That is the path REAPER is given. This keeps nobody's files
+safe; it keeps a verdict from being wrong. In a directory with `é` or a Chinese letter in its path REAPER 7.82 does not
+find the private plugins directory, and the run said FAIL, that the plugin does not load, about a plugin that loads
+([validation record](validation/2026-12-25-paths-beyond-ascii.md)). *Cases: `cfg path:`, `-Init entry point:`.*
+
 `doctor.ps1 -Init` only takes over a directory that does not exist, an empty one, or one it initialised before.
 A directory with content but no sentinel (for example a portable REAPER) is refused and nothing is written; there
 is no switch to override that. The top level is checked by rule 5 there as well, before anything is written.
@@ -165,14 +247,24 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   rounds of `-Repeat` is not looked for again; what it changes in the default directory while a round runs still
   shows when that round's two listings are compared, but a change made between two rounds or after the last one is
   never compared: the next round's first listing simply starts from it.
-- The default lock is `Local\ReaperHarness-gui`, a kernel mutex. `-ExtraGuiLock
+- The default lock is `Local\ReaperHarness-gui`, on Windows a kernel mutex. `-ExtraGuiLock
   <Local\name>` adds more (for example the lock another tool on the same machine uses for its GUI tests); locks can
   only be added, never removed. All locks of a set are taken in a fixed order, all or nothing, so two runs with
   different sets cannot deadlock. If they cannot be taken within `limits.lockWaitSec` the scenario is INCOMPLETE
   and REAPER is not started. Nothing ever starts REAPER without the locks. While a run waits it names the lock it waits
   for, each one once; Ctrl+C ends the wait at once and gives back the locks it had already.
+- A run that is stopped while REAPER runs (Ctrl+C) ends the REAPER it started, as after a timeout: nobody would watch it
+  any more, and the next run would find it. When that fails the last lines name the process. *Cases: `a run stopped while
+  REAPER runs`.*
 - `Local\` names only exclude within one logon session; do not run the harness from SSH, a scheduled task or
   another user's session at the same time.
+- Off Windows, where nothing takes a GUI lock yet, the same names stand for files that are locked (`flock`) as long as
+  they are open: `.reaper-harness/locks/reaperharness-gui.lock` in the user's home directory, the name in lower case
+  without `Local\`. A named mutex of .NET would only exclude within one terminal window there. The kernel gives such a
+  lock back too when its holder is killed. A lock that would keep nobody out (file locks switched off for .NET, a network
+  drive without them) is found by opening the file a second time and refused, and so is a lock file that cannot be
+  opened or written: neither counts as free or as busy. The files are never deleted. Runs of another user, or with
+  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
   marker is checked again while holding the locks, right before each launch. Use it to pause automated runs while
   someone is testing on the machine by hand.
@@ -477,7 +569,7 @@ PASS about the wrong build.
 
 The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
 it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
-(`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
+(`*.dll`, `*.vst3`, `*.clap`, on macOS `*.vst` and `*.dylib` too, any case) is refused before REAPER starts, as is one that is or holds a link or junction
 (nothing is copied through one), and one over 2000 files, 2000 directories or 256 MiB (its walk stops as soon as a
 count is past its limit, so very many directories cannot keep the preflight busy). Windows reads some names as others
 (`Helper.dll.` and `Helper.dll ` as `Helper.dll`, `...` as the directory itself), so a resource name may not end in
@@ -529,8 +621,11 @@ plugins directory (`*.vst3` bundles and files, `*.dll`) an empty, current entry 
 Only the private cache is written; the plugins and the system directories are only listed. The key is the file
 name with every character other than ASCII letters, digits and `.` replaced by `_`; the stamp is the binary's last
 write time as FILETIME in little-endian hex. Names with non-ASCII characters have no known key and are counted as
-`unshielded` in the result. CLAP plugins are not shielded; the result lists every `.vst3` and `.clap` module seen
-loaded, so a third-party plugin in the process is visible.
+`unshielded` in the result. The directories are read out of the private `reaper.ini` as UTF-8, the way REAPER 7.82 reads
+them ([validation record](validation/2026-12-25-paths-beyond-ascii.md)); a plugin path that is not UTF-8 stops the run
+before REAPER starts, because what is in such a directory could not be shielded. *Cases: `scan directories:`,
+`plugin path:`.* CLAP plugins are not shielded; the result lists every `.vst3`
+and `.clap` module seen loaded, so a third-party plugin in the process is visible.
 
 ## Learning the plugin blocks
 

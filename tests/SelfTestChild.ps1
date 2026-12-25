@@ -241,7 +241,7 @@ Exit-HarnessLocks $otherOnly
 $released = Enter-HarnessLocks -Names @($standInGui) -TimeoutSeconds 5 -Quiet
 Exit-HarnessLocks $released
 Write-Case 'lock: a lock object already released is refused' $true (& $refusedLock $released)
-Write-Case 'lock: an object that only names the default lock is refused (no mutex behind it, or nothing held at all)' $true ((& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @() })) -and (& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @([pscustomobject]@{ Name = $standInGui; Mutex = $null }) })) -and (& $refusedLock 'a string') -and (& $refusedLock @{ Held = @() }) -and (& $refusedLock ([pscustomobject]@{ Held = @('x') })))
+Write-Case 'lock: an object that only names the default lock is refused (no mutex behind it, or nothing held at all)' $true ((& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @() })) -and (& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @([pscustomobject]@{ Name = $standInGui; Mutex = $null; File = $null; Got = $true }) })) -and (& $refusedLock 'a string') -and (& $refusedLock @{ Held = @() }) -and (& $refusedLock ([pscustomobject]@{ Held = @('x') })))
 $bothHeld = Enter-HarnessLocks -Names @($otherName, $standInGui) -TimeoutSeconds 5 -Quiet
 $run = Invoke-HarnessHost -ReaperExe 'stand-in' -Lock $bothHeld -TimeoutSec 30 -Launcher (New-StandIn 'exit 0' @{})
 Exit-HarnessLocks $bothHeld
@@ -997,8 +997,8 @@ Write-Case 'install: each bundle is copied into the private plugins directory; t
 Set-Content -LiteralPath (Join-Path $rows[0].Private 'stale.txt') -Value x
 $rows = Install-HarnessPlugins -Plugins $conf.Plugins -PluginDir $suite.PluginDir
 Write-Case 'install: an older private copy is replaced as a whole (nothing of it is left)' $false (-not (Test-Path -LiteralPath (Join-Path $rows[0].Private 'stale.txt')))
-$mine = Join-Path $Work 'mine'
-$null = Set-HarnessIniValue -Section REAPER -Key vstpath64 -Value "$mine;%COMMONPROGRAMFILES%\VST3\"
+$mine = Join-Path $Work "mine $([char]0xE9) $([char]0x97F3)"
+$null = Set-HarnessIniValue -Section REAPER -Key vstpath64 -Value ([Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes("$mine;%COMMONPROGRAMFILES%\VST3\"))) # as REAPER has it there
 $null = Set-HarnessPluginPath
 $vst = [regex]::Match([IO.File]::ReadAllText($pinned.Ini), '(?m)^vstpath64=(.*)$').Groups[1].Value
 Write-Case 'plugin path: the private plugins directory is written last, after the system VST3 directories; other entries are kept as written' $false ($vst -ceq "$mine;%COMMONPROGRAMFILES%\VST3\;%LOCALAPPDATA%\Programs\Common\VST3;$($pinned.Dir)\plugins")
@@ -1695,9 +1695,10 @@ Write-Case "end to end: keep: a JSFX in the manifest: its file, the parameters a
 Write-Case 'end to end: keep: a render without a tail and without a reported residual: tailSeconds 0, tailFrames 0 and no end level in its line, comparison null; each FX has the version of its plugin, null for a JSFX' $false (
     $kRender['tailSeconds'] -eq 0 -and $kRender['tailFrames'] -eq 0 -and $kRender.Contains('endPeakDb') -and $null -eq $kRender['endPeakDb'] -and $kEntry.Contains('comparison') -and $null -eq $kEntry['comparison'] -and
     $gainFx['version'] -ceq '1.0.0' -and $delayFx.Contains('version') -and $null -eq $delayFx['version'])
-Write-Case 'end to end: keep: every line names the REAPER, the harness version and commit, the build label, and the configuration file with its full sha256' $false (
+Write-Case 'end to end: keep: every line names the REAPER, the harness version and commit, the build label, and the configuration file with its full sha256; the result names the system too' $false (
     @($entries | Where-Object { $_['reaper'] -cne $r.reaper -or $_['toolVersion'] -cne '0.2.1' -or $_['toolCommit'] -cne $r.toolCommit -or $_['buildLabel'] -cne $r.buildLabel -or
-            $_['config']['name'] -cne 'variant-config.json' -or $_['config']['sha256'] -cne (& $hashOf $keepCfg.Config) }).Count -eq 0 -and $r.toolVersion -ceq '0.2.1' -and $r.PSObject.Properties['toolCommit'])
+            $_['config']['name'] -cne 'variant-config.json' -or $_['config']['sha256'] -cne (& $hashOf $keepCfg.Config) }).Count -eq 0 -and $r.toolVersion -ceq '0.2.1' -and $r.PSObject.Properties['toolCommit'] -and
+    $r.platform.system -ceq 'Windows' -and $r.platform.version -ceq [string][Environment]::OSVersion.Version -and $r.platform.architecture -cin 'x64', 'arm64')
 $kFacts = (& $keepRow 'kept').facts['kept']
 Write-Case 'end to end: keep: the row of a kept render repeats its line, paths relative to the result directory; a row without keep has no such facts' $false (
     $kFacts['output']['path'] -ceq "renders/$keepStamp/run1/kept.wav" -and $kFacts['stems'][0]['path'] -ceq "renders/$keepStamp/run1/kept-stem-Voice.wav" -and $kFacts['output']['sha256'] -ceq $kOut['sha256'] -and

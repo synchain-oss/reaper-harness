@@ -568,6 +568,7 @@ function Get-HarnessReaperProcessIds { }
 function Get-HarnessGuiLockSet { , @($script:Standing.Lock) }
 if (-not $IsWindows) { function Assert-HarnessResultDir { }; function Get-HarnessFileIdentity { param($Path) $Path }; function Get-HarnessFileChangeUtc { param($Path) (Get-Item -LiteralPath $Path -Force).LastWriteTimeUtc } }
 '@)
+    [IO.File]::AppendAllText((Join-Path $stoppable 'src/Locks.psm1'), "`n`$script:FileFolder = Join-Path `$PSScriptRoot '../locks'`n")
     [IO.File]::AppendAllText((Join-Path $stoppable 'src/LunaTools.psm1'), @'
 
 $script:Standing = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'standing.json'))) -AsHashtable
@@ -578,6 +579,11 @@ function Get-LunaToolsProgram([string]$Node, [string]$Directory) { $Node, '-NoPr
         $reader = [IO.StreamReader]::new($stream); try { @($reader.ReadToEnd().Split("`n") | Where-Object { $_ }).Count } finally { $reader.Dispose() } }
     # Free because it was given back. One whose thread ended without doing that is free as well, but abandoned
     $givenBack = { param([string]$Lock)
+        # Off Windows a lock is a file, which has something in it for as long as nobody has given it back
+        if (-not $IsWindows) {
+            try { $file = [IO.File]::Open((Join-Path $stoppable "locks/$($Lock.Substring('Local\'.Length).ToLowerInvariant()).lock"), 'Open', 'ReadWrite', 'None') } catch { return $false }
+            try { return $file.Length -eq 0 } finally { $file.Dispose() }
+        }
         $free = [Threading.Mutex]::new($false, $Lock); $left = $false
         try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
     # Ctrl+C stops a pipeline; so does Stop(), which returns when every finally has run
