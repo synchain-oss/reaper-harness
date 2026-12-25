@@ -197,7 +197,7 @@ function Invoke-LunaCall($Run, [string]$Command, [hashtable]$Options = @{}, [dou
     try { Invoke-HarnessLunaTool -Tool $Run.Tool -Command $Command -Options $Options -TimeoutSec $TimeoutSec -First:$First }
     catch {
         if ($_.Exception.Message -cnotlike 'REFUSED: *') { throw }
-        Stop-LunaRun "the files of luna-tools changed during the run: $($_.Exception.Message.Substring(9))"
+        Stop-LunaRun "the files of luna-tools changed during the run: $(Hide-HarnessPaths $_.Exception.Message.Substring(9))"
     }
 }
 
