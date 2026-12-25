@@ -9,8 +9,8 @@ your own REAPER setup.
 > either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
 > line may still change between 0.x versions.
 >
-> **macOS:** in development, runs are refused today. **LUNA preview:** planned, not available yet
-> ([what has to hold first](docs/SAFETY.md#macos-and-luna)).
+> **macOS:** in development, runs are refused today. **LUNA preview:** a command of its own, so far tried
+> with LUNA 3.1.4 on one Windows PC ([how to use it](docs/LUNA.md)).
 
 [中文说明](README.zh-CN.md)
 
@@ -108,6 +108,7 @@ conventions, and what never to do.
 - [docs/SAFETY.md](docs/SAFETY.md): what it guarantees and why
 - [docs/RESULTS.md](docs/RESULTS.md): the result file
 - [docs/EXTENDING.md](docs/EXTENDING.md): extension modules and Lua steps
+- [docs/LUNA.md](docs/LUNA.md): the LUNA preview
 
 REAPER is a trademark of Cockos Incorporated. This project is not affiliated with or endorsed by
 Cockos.

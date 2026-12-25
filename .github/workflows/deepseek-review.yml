@@ -94,7 +94,8 @@ jobs:
         桌面会话里，旁边就是使用者日常用的 REAPER 与已装插件，所以安全不变量比功能更重要。
 
         范围：现在只在 Windows 上运行 REAPER。macOS（先 VST3，后 AU）在开发中，Windows 以外一律拒绝启动 REAPER；
-        LUNA preview 已计划，还没有代码。文档把这两样写成已经能用 = 【重要】。
+        LUNA preview 有自己的命令 luna.ps1，仍是预览，只在一台 Windows 电脑的 LUNA 3.1.4 上试过。
+        文档写成 macOS 已经能用，或 LUNA preview 试过的范围比 docs/validation/ 的记录大 = 【重要】。
 
         ## 审查前先读（约定，不是建议）
         - `CLAUDE.md`：协作规范、公开仓规则与工具的安全不变量。它在工作区里是 base 分支的版本（共享 workflow 删掉

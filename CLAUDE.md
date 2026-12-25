@@ -5,7 +5,7 @@
 ## §0 基本约定
 
 - 项目：在 Windows 上用 REAPER 无人值守测试 VST3 插件的通用工具（MIT）。插件项目只提供一份 JSON 配置；工具在私有的 REAPER 配置目录里生成工程，经 Lua 脚本驱动 REAPER（Dummy 音频设备）渲染，用 PowerShell 里的 C# 对拍器逐样本比较，给出结局。它跑在使用者自己的桌面会话里，旁边就是使用者日常用的 REAPER 与已装插件：安全不变量（§4）比任何功能都重要。
-- 范围（维护者 2026-12-22 定）：现在只在 Windows 上运行 REAPER。以后也支持 macOS，并加一个 LUNA preview（顺序：macOS 先 VST3 后 AU）；两者今天都不能用：Windows 以外一律拒绝启动 REAPER（退出码 64），LUNA 还没有任何命令。对外只写「macOS 开发中，现在拒绝运行」「LUNA preview 已计划，还不能用」，不许诺、不写日期。各自的规则见 §4。
+- 范围（维护者 2026-12-22 定）：现在只在 Windows 上运行 REAPER。以后也支持 macOS，并加一个 LUNA preview（顺序：macOS 先 VST3 后 AU）；macOS 今天不能用：Windows 以外一律拒绝启动 REAPER（退出码 64）。LUNA preview 已有自己的命令 `luna.ps1`（用法见 `docs/LUNA.md`），仍是预览，只在一台 Windows 电脑的 LUNA 3.1.4 上试过（`docs/validation/2026-12-23-luna-preview.md`）。对外只写「macOS 开发中，现在拒绝运行」「LUNA preview 是预览，只在一台 Windows 电脑上试过」，不许诺、不写日期；试过的范围以 `docs/validation/` 的记录为准，不往大了说。各自的规则见 §4。
 - 我方提交身份只有 `DLsnows <noreply@synchain.ca>`；对外联络只有 `contact@synchain.ca`。
 - 对外回复用对方的语言；内部沟通用中文。
 - 语言政策：`README.md` 英文，`README.zh-CN.md` 是它的全量中文镜像（两份同改）；`docs/` 英文；代码注释与程序输出（结局说明、错误、用法）英文；本文件、PR 标题与正文、评论中文。
@@ -109,15 +109,17 @@
 - 第 1、2、3 条的**做法**是为 Windows 写的，每一道护栏都算，包括：默认资源目录的位置、盘符与磁盘类型、文件身份与链接数、发现使用者已在运行的 REAPER、按 PID 找窗口与对话框、互斥体、看门狗。第 4 条里「加载的是私有副本」的证明也是（读 REAPER 进程的模块清单）。
 - 所以 Windows 以外一律拒绝启动 REAPER，没有开关。放开 macOS 之前，上一条说的每一道护栏（没点名的也算）都要先有等价的做法：有坏样例与正例的自测，并在真 Mac 上验证过、记进 `docs/validation/`。缺一项就继续拒绝。放开的 PR 同改 `docs/SAFETY.md`。
 
-### LUNA preview（已计划，还没有代码）
+### LUNA preview（已有代码，仍是预览）
 
-LUNA 是使用者自己打开的程序，不是工具启动的，第 2 条本来不许碰它。只开下面这个窄口子，写它的第一个 PR 就要全部守住并配自测；第 4 到 7 条对它同样成立：
+LUNA 是使用者自己打开的程序，不是工具启动的，第 2 条本来不许碰它。只开下面这个窄口子，每一条都有自测，语义一条不许削弱；第 4 到 7 条对它同样成立，改到它的 PR 同改 `docs/SAFETY.md` 与对应自测：
 
-- 只经它自己的单独命令去连，只走 SDK 连接，由钉死版本的 luna-tools 操作。`run.ps1`、`doctor.ps1`、`report.ps1` 和扩展都不连 LUNA。
+- 只经它自己的单独命令 `luna.ps1` 去连，只走 SDK 连接，由钉死版本的 luna-tools 操作（`luna-tools.lock.json` 记着 commit 与每个文件的 SHA-256；换版本用 `scripts/pin-luna-tools.ps1` 重写它，不手改）。`run.ps1`、`doctor.ps1`、`report.ps1` 和扩展都不连 LUNA。
 - 只创建和删除自己的临时工程。已有别的工程开着就拒绝，不替人存盘或关闭。
-- 绝不点击、关闭或结束 LUNA，不改它的任何设置。
+- 绝不点击、关闭或结束 LUNA，不改它的任何设置。唯一碰到它进程的地方是按进程名读启动时间（判断插件是不是在它启动之后又装过），只读；这是第 2 条「不按进程名找进程」仅有的例外，不许扩大。
 - 默认不运行。结果是单独的文件，绝不进 REAPER 的结局。
 - 实时导出会出声，必须由使用者用显式的开关打开；没有开关就不做。
+- 自测碰不到真 LUNA：程序只由 `src/LunaTools.psm1` 里的一处给出，文件在开跑时和每次调用前都和钉死的比对；自测没有那份文件，只用 `tests/FakeLunaTools.ps1` 顶替。不许给自测或 `luna.ps1` 加绕过它的参数或环境变量。
+- 停 luna-tools 先关它的标准输入再等它清理，等满时限才按自己启动的那个进程结束，并算作有残留；残留只报出清理命令，不替人执行。
 - LUNA Builder SDK 是专有的，绝不进仓库：它的文件、抄来的代码与文档都不行，也不写出它的文件名（检查见 §3）。
 
 ## §5 标签
