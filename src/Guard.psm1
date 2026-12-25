@@ -339,13 +339,18 @@ function Test-HarnessSentinel([string]$Folder) {
 
 # The sound device for the private ini: @{ Section; Named (key -> value) }. On Windows the silent one, which runs at the
 # rate and with the blocks asked for. On macOS none like it is known: the output is the default device, which nothing here
-# plays to and which keeps its own rate and block size, because they belong to the whole Mac; and there is no input, for
-# which macOS would ask the user.
+# plays to and which is asked for no rate and no block size, because they belong to the whole Mac; and there is no input,
+# for which macOS would ask the user.
 function Get-HarnessAudioValues([int]$Rate, [int]$Frames) {
     if (Test-HarnessMac) {
         return [pscustomobject]@{ Section = 'REAPER'; Named = [ordered]@{ coreaudioindevnew = '<none>'; coreaudiooutdevnew = '<default system devices>'; coreaudiosrateuse = '0'; coreaudiobsuse = '0' } }
     }
     [pscustomobject]@{ Section = 'audioconfig'; Named = [ordered]@{ mode = '4'; dummy_srate = [string]$Rate; dummy_blocksize = [string]$Frames } }
+}
+# What a launch with that device can be said to have run at: nothing, where nothing was asked for
+function Get-HarnessRanAt([int]$Rate, [int]$Frames) {
+    $known = -not (Test-HarnessMac)
+    [ordered]@{ sr = ($known ? $Rate : $null); block = ($known ? $Frames : $null) }
 }
 
 # For doctor.ps1 -Init: after the path checks, creates the directory, the private plugin directory, a minimal
@@ -669,5 +674,5 @@ function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Par
 }
 
 Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
-    Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Get-HarnessAudioValues, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
+    Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Get-HarnessAudioValues, Get-HarnessRanAt, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
     Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

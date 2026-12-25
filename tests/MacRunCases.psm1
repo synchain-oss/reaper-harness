@@ -127,7 +127,11 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
         $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.platform.system -ceq 'macOS' -and $result.platform.version -cmatch '^\d+\.\d' -and $result.platform.architecture -cin 'arm64', 'x64' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
         $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved same-block neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
     $kept = try { [IO.File]::ReadAllText("$own/results/$($result.manifest)") } catch { "$_" }
-    & $add 'the manifest of the renders it kept says that no block size was asked for' $true ($kept -clike '*"render":{"sr":48000,"block":null,"mode":"offline",*')
+    & $add 'the manifest of the renders it kept says that no block size was asked for, nor for learning a rate' $true ($kept -clike '*"render":{"sr":48000,"block":null,"mode":"offline",*' -and $kept -clike '*"pdcReadAt":{"sr":null,"block":null}*')
+    & $set; $list = & $script (@('run.ps1', '-List', 'params', '-Config', $file, '-ResultDir', "$own/listed") + $common)
+    $listFile = @(try { [IO.Directory]::GetFiles("$own/listed", '*-list-params.json') } catch { }); $listResult = ($listFile.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($listFile[0]))) : $null
+    & $add "a listing runs no scenario, so none is in its way, and it does not say at which rate it read ($($list.Out))" $false (
+        $list.Exit -eq 0 -and $listResult.listing.plugins.Count -eq 1 -and $listResult.listing.readAt.Contains('sr') -and $null -eq $listResult.listing.readAt.sr -and $listResult.listing.readAt.Contains('block') -and $null -eq $listResult.listing.readAt.block)
     $told = & $script @('report.ps1', '-Result', $found[0], '-Out', "$own/results/report.md")
     $toldText = try { [IO.File]::ReadAllText("$own/results/report.md") } catch { '' }
     & $add "report.ps1 reads its result and writes the report ($($told.Exit): $($told.Out))" $false ($told.Exit -eq 0 -and $toldText -clike '# reaper-harness PASS*mac-run*')
