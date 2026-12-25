@@ -331,6 +331,14 @@ function Assert-HarnessCfgDir {
     [pscustomobject]@{ Dir = $real; Ini = $ini }
 }
 
+# Only plain ASCII characters in the path, also where a link in it leads. In any other REAPER 7.82 on Windows does not find
+# the private plugins directory, and the plugin under test would be reported as one that does not load. This is about what
+# a run can find out, not about whose directory it is, so it is asked once, before a run and by doctor.ps1.
+function Test-HarnessPlainPath([string]$Path) { $Path -cnotmatch '[^ -~]' }
+function Assert-HarnessCfgSpelling([string]$CfgDir) {
+    if (-not (Test-HarnessPlainPath (Assert-HarnessOutsideDefaultDir $CfgDir))) { Stop-Refuse 'the path of the configuration directory (or the one a link in it leads to) has other characters than plain ASCII ones: REAPER does not find the plugins under test in such a directory, so make one somewhere else' }
+}
+
 # Whether the directory holds the sentinel doctor.ps1 -Init wrote (first line is exactly the magic).
 function Test-HarnessSentinel([string]$Folder) {
     $sentinel = Join-Path $Folder $script:SentinelName
@@ -673,6 +681,6 @@ function Get-HarnessPathPattern([Parameter(Mandatory)][string]$WindowsBody, [Par
     "(?:$quoted|$plain|$($script:WindowsStart)(?:$WindowsBody)*|$($script:LuaCutPath))"
 }
 
-Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
+Export-ModuleMember -Function Test-HarnessReportEnvName, Get-HarnessSentinel, Get-HarnessFileIdentity, Get-HarnessFileChangeUtc, Resolve-HarnessRealPath, Remove-HarnessEndSeparator, Test-HarnessWindows, Assert-HarnessPlatform, Test-HarnessUnder, Assert-HarnessCfgDir, Test-HarnessPlainPath, Assert-HarnessCfgSpelling, Assert-HarnessResultDir, New-HarnessCfgDir, Initialize-HarnessCfg,
     Get-HarnessCfgArgument, Get-HarnessPinnedCfgDir, Get-HarnessAudioValues, Get-HarnessRanAt, Set-HarnessIniText, Set-HarnessIniValue, Get-HarnessIniTextValue, Get-HarnessIniValue, Get-HarnessDefaultCfgDir, Get-HarnessDefaultCfgSnapshot, Compare-HarnessDefaultCfgSnapshot,
     Find-HarnessVariableCaseCollisions, Find-HarnessControlChars, Test-HarnessScriptLint, Get-HarnessPathPattern

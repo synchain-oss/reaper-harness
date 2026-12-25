@@ -57,6 +57,9 @@ INCOMPLETE (exit code 2), see Fixed.
 - A directory in `vstpath64` of the private configuration with other letters than ASCII in its name (`D:\Plugins é`) is
   shielded like any other. It was looked for under a garbled name and not found, so REAPER loaded what was in it, and
   nothing said so. A path there that is not UTF-8 ends the run as INCOMPLETE and says so.
+- A `-CfgDir` with other characters than plain ASCII in its path is refused by `doctor.ps1` and `run.ps1` (exit 64).
+  REAPER does not find the plugins under test in such a directory, and the run said FAIL: the plugin did not load. Make
+  the directory again at another place.
 - The module check of a round no longer says PASS when nobody looked. A launch with a tested plugin binary whose module
   list was never read makes the round INCOMPLETE and is named; so does one that never showed its binary and showed
   another, untested plugin binary instead
