@@ -468,7 +468,7 @@ function Get-HarnessPluginPathValue {
     param([AllowEmptyString()][string]$Current = '', [Parameter(Mandatory)][string]$Private, [string[]]$System = $script:SystemVst3Dirs)
     $same = { param($a, $b) [string]::Equals($a.TrimEnd([IO.Path]::DirectorySeparatorChar), $b.TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) }
     $parts = [Collections.Generic.List[string]]::new()
-    foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim($script:IniBlanks) } | Where-Object { $_ })) {
         if (& $same ([Environment]::ExpandEnvironmentVariables($p)) $Private) { continue }
         if (-not ($parts | Where-Object { & $same $_ $p })) { $parts.Add($p) }
     }
@@ -479,6 +479,8 @@ function Get-HarnessPluginPathValue {
 
 $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\Common\VST3'
 
+$script:IniBlanks = [char[]]" `t`r"
+
 # The plugin path as the pinned private ini has it. The ini is read and written one character per byte, so that every byte
 # of it stays. On macOS a path in it is UTF-8 and has to be made out of those bytes, or a directory with an accent in its
 # name is not found and what is in it not shielded; Set-HarnessPluginPath does the opposite before it writes.
@@ -487,7 +489,7 @@ function Get-IniPluginPath([string]$PathKey) {
     $m = [regex]::Match($ini, "(?im)^$PathKey=(.*)`$")
     $kept = $m.Success ? $m.Groups[1].Value : ''
     if (Test-HarnessMac) { $kept = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) }
-    $kept.Trim() # after it: the last byte of a letter can look like a space of its own
+    $kept.Trim($script:IniBlanks) # after it, and of these only: any other space is part of a name, or the last byte of a letter
 }
 
 # Writes that order into the pinned private ini. Returns whether the ini changed.
@@ -628,7 +630,8 @@ function Update-MacUnitCache([string]$cfgDir) {
         $lines = [Collections.Generic.List[string]]::new([string[]]@($old -split '\r?\n' | Where-Object { $_ }))
         $has = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $keyOf = { param([string]$each) $part.Head ? ($each -split '=', 2)[0] : $each } # of an ini the key counts: REAPER may have written another value
-        foreach ($held in $lines) { $null = $has.Add((& $keyOf $held)) }
+        $counts = -not $part.Head # a line of another section says nothing about this one
+        foreach ($held in $lines) { if ($part.Head -and $held.StartsWith('[')) { $counts = $held -ceq $part.Head } elseif ($counts) { $null = $has.Add((& $keyOf $held)) } }
         $new = @($known.Units | ForEach-Object { & $asBytes $_.($part.Field) } | Where-Object { $has.Add((& $keyOf $_)) })
         if (-not $new.Count) { continue }
         $added += $new.Count

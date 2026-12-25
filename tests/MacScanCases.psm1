@@ -61,6 +61,9 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     $wroteAgain = & $pin { & $asMac { Set-HarnessPluginPath } }
     & $add "a directory with an accent in its name is looked into, and is written back as it was ($wrote $wroteAgain)" $true (
         $wrote -and -not $wroteAgain -and $nowThere.Contains("`nvstpath_arm64=$accented;/Library/Audio/") -and (& $asMac { Get-HarnessForeignScanDirs })[0] -ceq $accented)
+    $wide = "$own/Wide$([char]0x3000)"; [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64= $wide `n", [Text.UTF8Encoding]::new($false))
+    & $add 'a space that is not one of an ini is part of the name' $true ((& $asMac { Get-HarnessForeignScanDirs })[0] -ceq $wide -and (Get-HarnessPluginPathValue -Current " $wide ;$own/mine" -Private $private -System @()) -ceq "$wide;$own/mine;$private")
+    [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64=$accented`n", [Text.UTF8Encoding]::new($false))
     $asBefore = & $asMac { & $module { Get-IniPluginPath 'vstpath_arm64' } } @{ 'Test-HarnessMac' = { $false } }
     & $add 'on Windows it is read as before, one character per byte' $false ($asBefore.StartsWith("$own/Pl$([char]0xC3)$([char]0xBC)gins "))
 
@@ -139,11 +142,11 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     $null = [IO.Directory]::CreateDirectory("$units/Broken.component")
     $second = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
     & $add 'a second time there is nothing to add; a bundle without a list is told in the result' $true ($second.Added -eq 0 -and $second.Unshielded -eq 1 -and $asRead -ceq [IO.File]::ReadAllText($mainFile) + [IO.File]::ReadAllText($restFile))
-    [IO.File]::WriteAllText($mainFile, "[other]`na=1`n[auplugins]`nMaker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n"); [IO.File]::WriteAllText($restFile, "$gainLine`nAU Apple Apple 1 8 1 2 3`n")
+    [IO.File]::WriteAllText($mainFile, "Maker: My Gain=nor here`n[other]`na=1`nMaker: My Gain=not here`n[auplugins]`nMaker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n"); [IO.File]::WriteAllText($restFile, "$gainLine`nAU Apple Apple 1 8 1 2 3`n")
     $null = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
     $kept = [IO.File]::ReadAllText($mainFile); $keptRest = @([IO.File]::ReadAllLines($restFile))
     & $add 'what REAPER wrote there itself stays, and the new lines go into the right section' $true (
-        $kept.StartsWith("[other]`na=1`n[auplugins]`n") -and $kept.EndsWith("Maker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n") -and $kept.Contains("`nMaker: My Gain=<!inst>`n") -and -not $kept.Contains('Keys=<inst>') -and
+        $kept.StartsWith("Maker: My Gain=nor here`n[other]`na=1`nMaker: My Gain=not here`n[auplugins]`n") -and $kept.EndsWith("Maker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n") -and $kept.Contains("`nMaker: My Gain=<!inst>`n") -and -not $kept.Contains('Keys=<inst>') -and
         $keptRest.Count -eq 4 -and @($keptRest | Where-Object { $_ -ceq $gainLine }).Count -eq 1 -and 'AU Apple Apple 1 8 1 2 3' -cin $keptRest)
     $odd = [ordered]@{
         'no list' = ''; 'no units' = (& $array @()); 'a code of three' = (& $array @(, (& $unit 'M: a' 'auf'))); 'a code beyond ASCII' = (& $array @(, (& $unit 'M: b' "auf$([char]0xFC)")))
