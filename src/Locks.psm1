@@ -54,24 +54,34 @@ function Enter-HarnessLocks {
     param([Parameter(Mandatory)][string[]]$Names, [double]$TimeoutSeconds = 1800, [switch]$Quiet)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $held = [Collections.Generic.List[object]]::new()
+    $m = $null; $got = $all = $false
     try {
         foreach ($Full in $Names) {
-            $left = [Math]::Max(0.0, $TimeoutSeconds - $sw.Elapsed.TotalSeconds)
+            $got = $told = $false
             $m = [System.Threading.Mutex]::new($false, $Full)
-            try { $got = $m.WaitOne([TimeSpan]::FromSeconds($left)) }
-            catch [System.Threading.AbandonedMutexException] { $got = $true; Write-Abandoned $Full }
-            if (-not $got) {
-                $m.Dispose()
-                Exit-HarnessLocks ([pscustomobject]@{ Names = @(); Held = $held.ToArray(); Waited = 0 })
-                return $null
+            # In short waits: Ctrl+C cannot end one that is under way, and nobody would know that this waits, and for what
+            while ($true) {
+                $left = [Math]::Max(0.0, $TimeoutSeconds - $sw.Elapsed.TotalSeconds)
+                try { $got = $m.WaitOne([TimeSpan]::FromSeconds([Math]::Min(0.25, $left))) }
+                catch [System.Threading.AbandonedMutexException] { $got = $true; Write-Abandoned $Full }
+                if ($got -or $left -le 0.25) { break }
+                if (-not $Quiet -and -not $told) { $told = $true; Write-Host ('  [lock] another test holds {0}; waiting for it, at most {1:N0} min' -f $Full, [Math]::Ceiling($left / 60)) }
             }
+            if (-not $got) { return $null }
             $held.Add([pscustomobject]@{ Name = $Full; Mutex = $m })
+            $m = $null
         }
-    } catch {
-        Exit-HarnessLocks ([pscustomobject]@{ Names = @(); Held = $held.ToArray(); Waited = 0 })
-        throw
+        # Said in here: a stopped pipeline ends with this line, which then still gives the locks back
+        if (-not $Quiet -and $sw.Elapsed.TotalSeconds -ge 1) { Write-Host ('  [lock] waited {0:N1} s for {1}' -f $sw.Elapsed.TotalSeconds, ($Names -join ', ')) }
+        $all = $true
+    } finally {
+        # Not all of them, for whatever reason, Ctrl+C included: none is kept. From here to the caller's own try nobody
+        # sees to that; it is a few instructions
+        if (-not $all) {
+            if ($m) { if ($got) { $m.ReleaseMutex() }; $m.Dispose() }
+            Exit-HarnessLocks ([pscustomobject]@{ Names = @(); Held = $held.ToArray(); Waited = 0 })
+        }
     }
-    if (-not $Quiet -and $sw.Elapsed.TotalSeconds -ge 1) { Write-Host ('  [lock] waited {0:N1} s for {1}' -f $sw.Elapsed.TotalSeconds, ($Names -join ', ')) }
     [pscustomobject]@{ Names = $Names; Held = $held.ToArray(); Waited = $sw.Elapsed.TotalSeconds }
 }
 

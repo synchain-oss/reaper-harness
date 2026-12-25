@@ -5,9 +5,9 @@ next to their everyday REAPER setup and installed plugins, so its safety rules m
 and pull requests in English or Chinese are welcome; the maintainer answers in the language you use. The rules below
 are authoritative in English.
 
-Scope: macOS (VST3 first, Audio Units later) is in development, and runs are refused there today. A LUNA preview is
-planned and not available yet. The rules for both are in [docs/SAFETY.md](docs/SAFETY.md#macos-and-luna); please open an
-issue before you work on either.
+Scope: macOS (VST3 first, Audio Units later) is in development, and runs are refused there today. The LUNA preview
+([docs/LUNA.md](docs/LUNA.md)) has so far been tried with LUNA 3.1.4 on one Windows PC. The rules for both are in
+[docs/SAFETY.md](docs/SAFETY.md#macos-and-luna); please open an issue before you work on either.
 
 ## 1. Code of conduct
 
@@ -185,7 +185,7 @@ These parts of the process are planned but do not exist yet:
   the maintainer);
 - a release workflow, a build workflow and a formatting check (there is nothing to build: the harness is PowerShell,
   Lua and C# compiled at run time);
-- runs on macOS, and the LUNA preview.
+- runs on macOS.
 
 ## 8. Maintenance
 

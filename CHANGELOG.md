@@ -11,6 +11,10 @@ INCOMPLETE (exit code 2), see Fixed.
 
 ### Added
 
+- LUNA preview: `luna.ps1` lets a LUNA you opened export audio with and without your plugins and compares the files
+  ([LUNA.md](docs/LUNA.md)). It is a command of its own with its own configuration and results (`luna-preview-1`), Windows
+  only, and no part of a REAPER verdict. It needs your own copy of the LUNA Builder SDK and the pinned luna-tools. So far
+  it was tried with LUNA 3.1.4 on one Windows PC; the configuration and the results may still change.
 - `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
   read, which launches with a tested binary did not, and which binaries a list never showed
   ([RESULTS.md](docs/RESULTS.md)).
@@ -28,9 +32,16 @@ INCOMPLETE (exit code 2), see Fixed.
   there the same way (exit 64; before, an unexpected error, exit 2).
 - The last line of the self-test names the platform and says how many cases ran, failed and did not run for real there.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
+- A run that waits for a GUI lock says which one and for how long at most, and Ctrl+C ends that wait at once. Before, it
+  waited without a word and could not be stopped until the lock was free or the time was up.
+- `LunaConfig`, `LunaJudge`, `LunaSuite` and `LunaTools` are names of the harness's own modules now. A configuration
+  with an extension module of such a name is refused (exit 64); rename the file.
 
 ### Fixed
 
+- `run.ps1`, its self-test, `doctor.ps1` and `report.ps1` end with exit code 2 when they are stopped with Ctrl+C before
+  they came to a verdict. They ended with 0, which means PASS.
+- A run whose modules hand back no exit code says INCOMPLETE and ends with 2. It ended with 0.
 - An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
   error (exit 2).
 - The root of a drive (`D:\`) is no longer taken for the current directory of that drive. When the tool was started from

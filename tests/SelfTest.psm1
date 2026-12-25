@@ -15,9 +15,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:Src = Join-Path $PSScriptRoot '../src'
-foreach ($m in 'Guard', 'Host', 'Locks', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
+$script:CaseFiles = 'StopCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+foreach ($m in $script:CaseFiles) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
     try { $null = & $Action; $false } catch { $_.Exception.Message -like 'REFUSED:*' -and $_.Exception.Message -like $Like }
@@ -695,7 +697,7 @@ function Get-LintCases([string]$Tmp, [string]$RepoRoot, [string]$CollisionSample
         $sample = [IO.File]::ReadAllText($CollisionSample)
         & $add 'lint: the given -CollisionSample is found to have a collision' $true ((Find-HarnessVariableCaseCollisions -Text $sample).Count -gt 0)
     }
-    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1', 'report.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
+    $own = @('src', 'tests', 'lua', 'schema', 'run.ps1', 'doctor.ps1', 'report.ps1', 'luna.ps1', 'scripts/pin-luna-tools.ps1') | ForEach-Object { Join-Path $RepoRoot $_ }
     $real = Test-HarnessScriptLint -Paths $own
     & $add "lint: this repository's own scripts are clean ($($real -join '; '))" $false ($real.Count -eq 0)
     $cases
@@ -809,7 +811,7 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
                 "$($f.BaseName)=$(@($call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -ceq 'Required' }).Count)"
             }
         }) | Sort-Object -Unique
-    & $add "under: every caller that needs a path to stay inside says -Required, and no other ($($callSites -join ' '))" $true (($callSites -join ' ') -ceq 'Extensions=1 Guard=0 Plugins=1 Renders=1 Scenarios=1 Summary=0')
+    & $add "under: every caller that needs a path to stay inside says -Required, and no other ($($callSites -join ' '))" $true (($callSites -join ' ') -ceq 'Extensions=1 Guard=0 LunaSuite=0 LunaSuite=1 Plugins=1 Renders=1 Scenarios=1 Summary=0')
 
     $listed = Get-HarnessDefaultCfgSnapshot -Root "$home1/"
     & $add 'listing: entries are named relative to the root with the separator of the platform' $false ((@($listed.get_Keys()) -join '|') -ceq "locked|locked${sep}b.ini")
@@ -918,14 +920,6 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
         [IO.File]::WriteAllText((Join-Path $extHome 'c.json'), '{ "schema": 1, "name": "x", "extensions": { "modules": ["bad.psm1"] } }')
         $viaBad = & $within 'doctor.ps1' @{ Config = (Join-Path $extHome 'c.json') }
         & $add "entry point: doctor.ps1 masks the path in what an extension throws, on every platform (exit $($viaBad.Exit): $($viaBad.Out.Trim()))" $true ($viaBad.Exit -eq 64 -and $viaBad.Out.Trim() -clike "USAGE: *'bad.psm1'*cannot start in <path>")
-        # The try statement of run.ps1 around the self-test, run with a stand-in: the self-test itself is refused off Windows only
-        $selfTry = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'run.ps1'), [ref]$null, [ref]$null)).Find({
-                param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $n.Body.Find({ param($c) $c -is [System.Management.Automation.Language.CommandAst] -and $c.GetCommandName() -ceq 'Invoke-HarnessSelfTest' }, $true) }, $true)
-        $tryFile = Join-Path $home1 'selftest-try.ps1'
-        [IO.File]::WriteAllText($tryFile, "param([string]`$ThrownText)`nfunction Invoke-HarnessSelfTest { throw `$ThrownText }`n`$CollisionSample = ''; `$ExtraGuiLock = @(); `$Portable = `$false`n$($selfTry ? $selfTry.Extent.Text : '')`n")
-        $endsWith = { param([string]$ThrownText) $global:LASTEXITCODE = 0; $shownText = try { & $tryFile $ThrownText 6>&1 | Out-String } catch { $global:LASTEXITCODE = 1; '' }; "$LASTEXITCODE $shownText".Trim() }
-        & $add 'entry point: run.ps1 -SelfTest ends with 64 and the reason when the self-test is refused or given a bad option, and throws anything else' $true (
-            (& $endsWith 'REFUSED: a') -ceq '64 REFUSED: a' -and (& $endsWith 'USAGE: b') -ceq '64 USAGE: b' -and (& $endsWith 'boom') -ceq '1')
         $viaEmpty = & $within 'run.ps1' @{ Config = 'none.json'; CfgDir = $newCfg; PluginDir = $Tmp; ResultDir = $newResults; ReaperExe = '' }
         & $add "entry point: run.ps1 with an empty -ReaperExe exits 64 and says so, nothing is made (exit $($viaEmpty.Exit): $($viaEmpty.Out.Trim()))" $true (
             $viaEmpty.Exit -eq 64 -and $viaEmpty.Out -clike 'USAGE: -ReaperExe needs the path*' -and -not (Test-Path -LiteralPath $newCfg) -and -not (Test-Path -LiteralPath $newResults))
@@ -948,7 +942,7 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
 
     $scripts = @(Get-ChildItem -LiteralPath $RepoRoot -Filter '*.ps1' -File)
     $worked = @(foreach ($f in $scripts) { foreach ($d in (Find-ComputedDefaults ([IO.File]::ReadAllText($f.FullName)))) { "$($f.Name): $d" } })
-    & $add "entry scripts: every default in param() is a constant ($($worked -join '; '))" $false ($worked.Count -eq 0 -and @('doctor.ps1', 'report.ps1', 'run.ps1' | Where-Object { $_ -cnotin $scripts.Name }).Count -eq 0)
+    & $add "entry scripts: every default in param() is a constant ($($worked -join '; '))" $false ($worked.Count -eq 0 -and @('doctor.ps1', 'luna.ps1', 'report.ps1', 'run.ps1' | Where-Object { $_ -cnotin $scripts.Name }).Count -eq 0)
     $badDefaults = @(Find-ComputedDefaults 'param([string]$A = (Join-Path $env:ProgramFiles ''x''), [string]$B = $env:HOME, [string]$C = "$HOME/x", [string]$D = [IO.Path]::GetTempPath(), [int]$E = $PID, [string[]]$F = @(Get-Location))')
     & $add 'entry scripts: a default from the environment, a command, a .NET call or another variable is found' $true ($badDefaults.Count -eq 6)
     & $add 'entry scripts: constants, empty lists and no default at all are fine; the param() of a function inside is not meant' $false (
@@ -982,6 +976,61 @@ function New-Facts([hashtable]$Set = @{}) {
     $f.Comparable = $true; $f.Identical = $true; $f.BestLag = 0; $f.ExpectLag = 0; $f.MaxDiff = 0; $f.HeadDiff = 0; $f.PeakA = 0.5; $f.PeakB = 0.5
     foreach ($k in $Set.get_Keys()) { $f.$k = $Set[$k] }
     $f
+}
+
+# ---------------------------------------------------------------- waiting for a GUI lock
+# Another test holds a lock: here this thread does, and a runspace, which has a thread of its own, waits for it.
+function Get-LockCases {
+    $cases = New-CaseList
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
+    # Free because it was given back. One whose thread ended without doing that is free as well, but abandoned
+    $givenBack = { param([string]$MutexName)
+        $free = [Threading.Mutex]::new($false, $MutexName); $left = $false
+        try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
+    $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
+    $waiting = { param([double]$AtMost, [string]$Prelude = '')
+        $shell = [powershell]::Create()
+        $null = $shell.AddScript('param($Path, $Names, $AtMost) ' + $Prelude + 'Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
+        $job = $shell.BeginInvoke()
+        $limit = [DateTime]::UtcNow.AddSeconds(60)
+        while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+        [pscustomobject]@{ Shell = $shell; Job = $job; Said = [string]($shell.Streams.Information | Select-Object -First 1) } }
+    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    try {
+        $halt = & $waiting 1800
+        $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
+        $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
+        & $add 'locks: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already' $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
+        $w = & $waiting 0.6
+        $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+        $w = & $waiting 60
+    } finally { $holder.ReleaseMutex(); $holder.Dispose() }
+    $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
+    $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
+    & $add 'locks: the wait ends without the lock at its time limit, and with it as soon as that is given back' $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
+
+    # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
+    $holders = @($two | ForEach-Object { [Threading.Mutex]::new($false, $_) }); foreach ($h in $holders) { $null = $h.WaitOne() }
+    $freed = 0
+    try {
+        $w = & $waiting 63
+        Start-Sleep -Milliseconds 3300
+        $holders[0].ReleaseMutex(); $freed = 1
+        $limit = [DateTime]::UtcNow.AddSeconds(30)
+        while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+    } finally { foreach ($h in $holders | Select-Object -Skip $freed) { $h.ReleaseMutex() }; foreach ($h in $holders) { $h.Dispose() } }
+    $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
+    & $add 'locks: a run that waits for one lock and then for another names each, with the time that is left' $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
+        $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
+
+    # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
+    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
+    finally { $holder.ReleaseMutex(); $holder.Dispose() }
+    $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
+    $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
+    & $add 'locks: a run that is stopped just when it has got the last one gives back all of them' $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+    $cases
 }
 
 function Get-HostCases {
@@ -4316,6 +4365,10 @@ function Get-ExampleCases([string]$RepoRoot) {
     $probeSchemaOk = try { Test-Json -Json $probeText -Schema ([IO.File]::ReadAllText((Join-Path $RepoRoot 'schema/config.schema.json'))) -ErrorAction Stop } catch { $false }
     & $add 'example: the probe configuration names placeholders only and no local path, and the schema accepts it' $false (
         $probeText -cmatch '"bundle": "My Probe Test Build\.vst3"' -and $probeText -cnotmatch '[A-Za-z]:[\\/]' -and $probeSchemaOk)
+    $lunaFile = Join-Path $RepoRoot 'examples/luna-preview/luna.json'
+    $lunaConf = Read-HarnessLunaConfig $lunaFile # a problem is a usage error, which fails the group
+    & $add 'example: the LUNA preview configuration validates, with placeholders for its plugins and no local path' $false (
+        (@($lunaConf.Checks | ForEach-Object Id) -join ',') -ceq 'verb-changes,gain-null,both-changes' -and -not @($lunaConf.Plugins.get_Values() | Where-Object { $_.LunaId -cnotlike 'com.my-company.*' -or $_.Bundle -cnotlike 'My *' }) -and [IO.File]::ReadAllText($lunaFile) -cnotmatch '[A-Za-z]:[\\/]')
     $cases
 }
 
@@ -5891,7 +5944,7 @@ function Get-WiringCases([string]$RepoRoot) {
     # A parameter listing is read in the one learn launch of a guarded round, and nowhere else: the listing and the
     # learn launch are called only by Invoke-HarnessSuite, between its two listings of the default resource directory;
     # run.ps1, doctor.ps1 and report.ps1 start nothing themselves
-    $callers = { param([string[]]$Names) @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
+    $callers = { param([string[]]$Names) @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1'))) {
                 $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
                 foreach ($c in $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -in $Names }, $true)) {
                     $fn = $c.Parent
@@ -5958,7 +6011,7 @@ function Get-WiringCases([string]$RepoRoot) {
         @(& $at $retry 'Invoke-HarnessLaunchOnce').Count -eq 2 -and 'Invoke-HarnessHost' -notin $retry.Name -and 'Enter-HarnessLocks' -notin $retry.Name -and
         (@($hostCallers | Sort-Object) -join ',') -ceq 'Invoke-HarnessHost<-Invoke-HarnessLaunchOnce,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch,Invoke-HarnessLaunchOnce<-Invoke-HarnessLaunch')
     # Probe variables reach only the scenario's own render: exactly these three calls give -ProbeEnv (by name, one by one)
-    $probeEnvCalls = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
+    $probeEnvCalls = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1'))) {
             $tree = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
             $given = $tree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and
                     @($node.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] -and $_.ParameterName -eq 'ProbeEnv' }).Count }, $true)
@@ -5988,10 +6041,10 @@ function Get-WiringCases([string]$RepoRoot) {
         'Remove-Item Env:\X_ONE', 'Clear-Item -LiteralPath ''Env:X_ONE''', 'function f { $env:X_ONE = 2 }'
     $missed = @($writeSamples | Where-Object { (& $envWriteOf $_) -eq 0 })
     & $add "wiring: the rule finds every way of setting a variable of the process environment (missed: $($missed -join ', '))" $true ($missed.Count -eq 0 -and (& $envWriteOf '$p = $env:PATH; Get-Item Env:PATH; Remove-Item -LiteralPath $envFile') -eq 0)
-    $ownWrites = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'))) {
+    $ownWrites = @(foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1'))) {
             foreach ($w in (& $envWrites ([System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)))) { "$($f.Name): $w" }
         })
-    & $add "wiring: no file of src/, run.ps1, doctor.ps1 or report.ps1 sets a variable of its own environment ($($ownWrites -join ', '))" $false ($ownWrites.Count -eq 0)
+    & $add "wiring: no file of src/ and no entry script sets a variable of its own environment ($($ownWrites -join ', '))" $false ($ownWrites.Count -eq 0)
     # Every launch checks the environment it is given before it takes anything, and takes the plugin variables out of what it inherits
     $onceAst = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Scenarios.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessLaunchOnce' }, $true)
     $unsetGiven = @($onceAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true) | Where-Object {
@@ -6009,7 +6062,7 @@ function Get-WiringCases([string]$RepoRoot) {
     $killAt = $hostFnText.IndexOf('$stillRunning = -not $proc.WaitForExit(5000)')
     $stopAt = $hostFnText.IndexOf('$captureStopped = $service.Stop(5000)')
     $doneAt = $hostFnText.IndexOf('CaptureStopped = $captureStopped')
-    $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1')))
+    $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1')))
     $printers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName).Contains('PrintWindow(') } | ForEach-Object { $_.Name })
     $makers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch '\[HarnessCapture\]::new|\.Start\(\)' } | ForEach-Object { $_.Name })
     & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, inside its watch after the process start, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
@@ -6308,13 +6361,13 @@ function Get-WiringCases([string]$RepoRoot) {
             param($node)
             $node -is [System.Management.Automation.Language.TryStatementAst] -and
             @($node.Body.FindAll({ param($childNode) $childNode -is [System.Management.Automation.Language.CommandAst] -and $childNode.GetCommandName() -ceq 'Complete-HarnessRun' }, $true)).Count -gt 0
-        }, $true))
+        }, $true) | Sort-Object { $_.Extent.Text.Length } | Select-Object -First 1) # the one right around it
     $tryBody = $runTry.Count -eq 1 ? $runTry[0].Body : $null
     $tryCalls = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) : @()
     $invokeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Invoke-HarnessSuite' })
     $completeCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Complete-HarnessRun' })
     $saveCall = @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Save-HarnessRerunState' })
-    $earlyExit = $tryBody ? @($tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) : @()
+    $earlyExit = @(@($tryBody ? $tryBody.FindAll({ param($node) $node -is [System.Management.Automation.Language.ExitStatementAst] }, $true) : @()) + @($tryCalls | Where-Object { $_.GetCommandName() -ceq 'Exit-Script' }))
     & $add 'wiring: run.ps1 calls Save-HarnessRerunState after Complete-HarnessRun in the same try block, which has no exit' $false (
         $runTry.Count -eq 1 -and $invokeCall.Count -eq 1 -and $completeCall.Count -eq 1 -and $saveCall.Count -eq 1 -and $earlyExit.Count -eq 0 -and
         ($saveCall[0].Extent.Text -replace '\s+', ' ') -ceq 'Save-HarnessRerunState -Outcome $outcome -ConfigPath $params.Config' -and
@@ -6337,8 +6390,8 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'wiring: Save-HarnessRerunState re-checks Get-HarnessRerunPath after Enter-HarnessLocks before reading' $false (
         $saveFn.Count -eq 1 -and $saveTry.Count -eq 1 -and $saveLockCalls.Count -eq 1 -and $saveReadCalls.Count -eq 1 -and
         @($savePathCalls | Where-Object { $_.Extent.StartOffset -gt $saveLockCalls[0].Extent.StartOffset -and $_.Extent.StartOffset -lt $saveReadCalls[0].Extent.StartOffset }).Count -ge 1)
-    # Below 7.4 the real path resolution meets members that do not exist; both entry points say so up front
-    foreach ($script in 'run.ps1', 'doctor.ps1', 'report.ps1') {
+    # Below 7.4 the real path resolution meets members that do not exist; every entry point says so up front
+    foreach ($script in 'run.ps1', 'doctor.ps1', 'report.ps1', 'luna.ps1') {
         $wanted = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot $script), [ref]$null, [ref]$null)).ScriptRequirements.RequiredPSVersion
         & $add "wiring: $script requires PowerShell 7.4 (the minimum the README states)" $false ($wanted -eq [version]'7.4')
     }
@@ -6349,7 +6402,8 @@ function Get-WiringCases([string]$RepoRoot) {
     # The self-test itself: no group is left out of the run, and none of its cases out of the count
     $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
     $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
-    $testFunctions = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true))
+    $testFunctions = @(@($testTree) + @($script:CaseFiles | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) }) |
+            ForEach-Object { $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) })
     $uncalled = @($testFunctions.Name | Where-Object { $_ -clike 'Get-*Cases' -and $_ -cnotin $testCalls })
     $runner = @($testFunctions | Where-Object { $_.Name -ceq 'Invoke-HarnessSelfTest' })[0].Extent.Text
     & $add "wiring: the self-test runs every group of cases there is, and keeps what Invoke-CaseGroups returns for them with the numbers of the portable ones ($($uncalled -join ', '))" $true (
@@ -6369,6 +6423,51 @@ function Get-WiringCases([string]$RepoRoot) {
     & $add 'wiring: that check leaves alone what can be added off Windows as well' $false ('False,False,False,False,False,False,False,False' -ceq (& $flaggedIn @(
                 'if ($made)', 'if ($IsWindows -or $made)', 'if (-not $IsWindows -and $made)', 'if (-not $IsWindows -and $made) { $b = 1 } else', 'if ($made) { $b = 1 } else',
                 'if (!$IsWindows)', 'if (-not ($made -and -not $IsWindows)) { $b = 1 } else', 'if (-not $IsWindows -or ($IsWindows -eq $made))')))
+    # Nothing of the REAPER side reaches LUNA, and the LUNA preview reaches it only as luna-tools does by itself: no address of
+    # its own, and no command but the three the runner lets through
+    $lunaIn = { param([string]$CodeText) @([regex]::Matches(($CodeText -creplace '(?m)^\$script:OwnModules =.*$', ''), '(?i)luna')).Count }
+    $reaperSide = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1' | Where-Object Name -CNotLike 'Luna*') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1')) |
+            Where-Object { & $lunaIn ([IO.File]::ReadAllText($_.FullName)) } | ForEach-Object Name)
+    & $add "wiring: run.ps1, doctor.ps1, report.ps1 and the modules of the REAPER side do not know LUNA ($($reaperSide -join ', '))" $true ($reaperSide.Count -eq 0 -and (& $lunaIn "Import-Module LunaSuite") -eq 1 -and (& $lunaIn "`n`$script:OwnModules ='LunaSuite'`n") -eq 0)
+    $addressIn = { param([string]$CodeText) $CodeText -cmatch '--url|wss?:|\b4718\b|WebSocket|TcpClient|HttpClient|Invoke-(?:WebRequest|RestMethod)' }
+    $lunaSide = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter 'Luna*.psm1') + @(Get-Item (Join-Path $RepoRoot 'luna.ps1')))
+    & $add 'wiring: the LUNA preview names no address and opens no connection of its own' $true ($lunaSide.Count -eq 5 -and -not @($lunaSide | Where-Object { & $addressIn ([IO.File]::ReadAllText($_.FullName)) }) -and (& $addressIn "'--url', 'x'") -and (& $addressIn '[Net.WebSockets.ClientWebSocket]::new()'))
+    # Calls of the LUNA side, each with the function it stands in: a command by its name, without a directory, a module or .exe
+    # in front of it or behind it, a method by a dot and its name
+    $callsIn = { param([string]$CodeText, [string]$Searched)
+        @([System.Management.Automation.Language.Parser]::ParseInput($CodeText, [ref]$null, [ref]$null).FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -or $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true) | ForEach-Object {
+                $called = ($_ -is [System.Management.Automation.Language.CommandAst]) ? ([string]$_.GetCommandName() -replace '\A.*[\\/]' -replace '\.exe\z') : ".$(($_.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) ? $_.Member.Value : '?')"
+                if ($called -match "\A(?:$Searched)\z") { for ($up = $_.Parent; $up -and $up -isnot [System.Management.Automation.Language.FunctionDefinitionAst]; $up = $up.Parent) { }; "$($up ? $up.Name : 'no function'): $called" } }) }
+    $inLuna = { param([string]$Searched) @($lunaSide | ForEach-Object { & $callsIn ([IO.File]::ReadAllText($_.FullName)) $Searched } | Sort-Object) -join ', ' }
+    $programCalls = & $inLuna 'New-HarnessLunaTool|Get-LunaProgram|Assert-HarnessLunaTools|Invoke-HarnessLunaTool'
+    & $add "wiring: a run has one program, whose files Get-LunaProgram checked, and one place that calls it, where they are checked again ($programCalls)" $true (
+        $programCalls -ceq 'Get-LunaProgram: Assert-HarnessLunaTools, Invoke-HarnessLunaSuite: Get-LunaProgram, Invoke-HarnessLunaSuite: New-HarnessLunaTool, Invoke-HarnessLunaTool: Assert-HarnessLunaTools, Invoke-LunaCall: Invoke-HarnessLunaTool')
+    # A program can also be called by its bare name, or by what a variable or a text holds. So every command has to be a function
+    # of the harness or a cmdlet, and the blocks that are called by their variable are pinned
+    $ours = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') { foreach ($m in [regex]::Matches([IO.File]::ReadAllText($f.FullName), '(?m)^\s*function ([\w-]+)')) { $null = $ours.Add($m.Groups[1].Value) } }
+    $foreignIn = { param([string]$CodeText)
+        @([System.Management.Automation.Language.Parser]::ParseInput($CodeText, [ref]$null, [ref]$null).FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object {
+                $called = [string]$_.GetCommandName()
+                if (-not $called) { "$($_.InvocationOperator -eq 'Dot' ? '.' : '&') $($_.CommandElements[0].Extent.Text)" }
+                elseif (-not $ours.Contains($called) -and -not (Get-Command -Name ([WildcardPattern]::Escape($called)) -CommandType Cmdlet -ErrorAction Ignore)) { $called } }) }
+    $foreign = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal) # the same order on every platform
+    foreach ($f in $lunaSide) { foreach ($called in & $foreignIn ([IO.File]::ReadAllText($f.FullName))) { $null = $foreign.Add($called) } }
+    $foreign = @($foreign) -join ', '
+    & $add "wiring: the LUNA preview calls functions of the harness, cmdlets and its own blocks, and nothing else ($foreign)" $true ($foreign -ceq '& $equal, & $given, & $no, & $none, & $real, . $end')
+    $programs = "& 'LUNA.exe'", 'LUNA.exe', '& "$env:ProgramFiles/x/LUNA.exe"', '& $exe', '. $exe', '& $Tool.Node clean', 'node bin/luna-tools.mjs clean', '& C:/Windows/System32/taskkill.exe /IM LUNA.exe'
+    & $add 'wiring: that check sees a program called by its name, its path or a variable, and leaves cmdlets and functions alone' $true (-not @($programs | Where-Object { @(& $foreignIn $_).Count -ne 1 }).Count -and -not @(& $foreignIn 'Get-Item x | Where-Object Name; Enter-HarnessLocks a').Count)
+    # LUNA is never started, closed, ended or clicked. All that has to do with processes is pinned with its place: Node is asked
+    # for its version, luna-tools is started and ended when it hangs, and the process of LUNA is only read for its start time
+    $touching = '(?:Stop|Start|Debug|Wait)-Process|Get-Process|kill|spps|saps|start|gps|ps|Start-(?:Job|ThreadJob)|sajb|Invoke-(?:Item|Command|CimMethod|WmiMethod|HarnessHost)|ii|icm|Get-(?:Cim|Wmi)\w+|Remove-(?:Cim|Wmi)\w+|gcim|icim|rcim|gwmi|iwmi|rwmi|Add-Type|New-Object|(?:taskkill|tskill|wmic|cmd|explorer|powershell|pwsh)(?:\.exe)?|' +
+        '\.(?:Start|Kill|CloseMainWindow|GetProcess\w*|ShellExecute|Terminate|SendKeys|SendWait|AppActivate|GetDelegateForFunctionPointer|\?)'
+    $touched = & $inLuna $touching
+    & $add "wiring: the LUNA preview never starts, closes, ends or clicks LUNA ($touched)" $true ($touched -ceq 'Get-LunaNodeVersion: .Kill, Get-LunaNodeVersion: .Start, Get-LunaStartUtc: Get-Process, Invoke-HarnessLunaTool: .Start, Stop-LunaProcess: .Kill')
+    $harm = 'Get-Process -Name LUNA | Stop-Process -Force', 'Start-Process LUNA.exe', 'kill -Name LUNA', 'saps LUNA.exe', 'taskkill /IM LUNA.exe', '& taskkill.exe /IM LUNA.exe', '$p.Kill()', '$p.CloseMainWindow()', '[Diagnostics.Process]::GetProcessesByName("LUNA")',
+        '[Diagnostics.Process]::Start("LUNA.exe")', '$p.$way()', 'Get-CimInstance Win32_Process', 'Invoke-CimMethod -MethodName Terminate', 'Add-Type -Name Window', 'New-Object -ComObject WScript.Shell', '[Windows.Forms.SendKeys]::SendWait("x")', 'Invoke-Item LUNA.exe', 'cmd /c LUNA.exe',
+    'C:/Windows/System32/taskkill.exe /IM LUNA.exe', 'Microsoft.PowerShell.Management\Stop-Process -Name LUNA'
+    $unseen = @($harm | Where-Object { -not (& $callsIn "function Close-It { $_ }" $touching) })
+    & $add "wiring: that check sees each way to do it, and leaves other calls alone ($($unseen -join '; '))" $true (-not $unseen.Count -and (& $callsIn 'function Close-It { $p.Kill() }' $touching) -ceq 'Close-It: .Kill' -and -not (& $callsIn 'Start-Sleep 1; $a.Add(1); Get-ProcessName; $p.WaitForExit()' $touching))
     # Every source file starts with the licence identifier
     $noSpdx = @(Get-ChildItem -LiteralPath $RepoRoot -Recurse -File -Include '*.ps1', '*.psm1', '*.lua' | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' -and -not (@(Get-Content -LiteralPath $_.FullName -TotalCount 5) -match 'SPDX-License-Identifier: MIT') } | ForEach-Object { $_.Name })
     & $add "licence: every script names its SPDX licence in its first lines ($($noSpdx -join ', '))" $false ($noSpdx.Count -eq 0)
@@ -7329,6 +7428,7 @@ public static class HarnessAcceptanceLockRelease
         @{ L = 'bytes that are not UTF-8'; F = (& { $to = Join-Path $invDir 'latin.json'; [IO.File]::WriteAllBytes($to, [byte[]]@(123, 34, 97, 34, 58, 34, 233, 34, 125)); $to }); W = '*-Result is not valid JSON*' }
         @{ L = 'JSON of another tool'; F = (& $fileOf 'other.json' ([ordered]@{ schema = 1; tool = 'something-else'; runs = @() })); W = '*not a result file of reaper-harness*' }
         @{ L = 'JSON of another schema'; F = (& $fileOf 'schema2.json' ([ordered]@{ schema = 2; tool = 'reaper-harness'; runs = @() })); W = '*not a result file of reaper-harness*' }
+        @{ L = 'a result of the LUNA preview'; F = (& $fileOf 'luna.json' ([ordered]@{ schema = 'luna-preview-1'; toolVersion = '0'; verdict = 'PASS'; exitCode = 0; rows = @() })); W = '*not a result file of reaper-harness*' }
         @{ L = 'a listing'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.listing = [ordered]@{ scenarios = @() }; & $fileOf 'listing.json' $tweaked }); W = '*is a listing*' }
         @{ L = 'a result with a row that has no id'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.runs[0].scenarios[0].Remove('id'); & $fileOf 'noid.json' $tweaked }); W = '*no readable runs*' }
         @{ L = 'a marker with a culturally ignorable character'; F = (& { $tweaked = & $one1 (& $rowOf 'a'); $tweaked.tool = "reaper$([char]0x00AD)-harness"; & $fileOf 'marker.json' $tweaked }); W = '*not a result file of reaper-harness*' }
@@ -7652,9 +7752,10 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
+    'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
 # What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the
@@ -7752,8 +7853,9 @@ function Invoke-HarnessSelfTest {
         }
         $groups = @(
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
-            { Get-HostCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
+            { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
+            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }

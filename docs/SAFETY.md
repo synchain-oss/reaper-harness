@@ -25,8 +25,9 @@ not be touched is asked without regard to case on every platform. Whether it sta
 
 ## macOS and LUNA
 
-Neither can be used today. This section says what has to hold first; no self-test case stands behind it yet, except for
-the refusal above and for the last point, which `scripts/check-sdk.mjs` checks.
+On macOS nothing can be run today, and this section says what has to hold first. The LUNA preview has a command, tried so
+far with one version of LUNA on one Windows PC ([record](validation/2026-12-23-luna-preview.md)); what it keeps to is listed
+below, each point with what checks it.
 
 **macOS** (VST3 first, Audio Units later) is in development. What the rules below ask for holds on every platform. How
 they are kept is partly written for Windows. That includes the default resource directory, drives, file identities and
@@ -35,16 +36,44 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
-**LUNA preview** is planned; there is no command for it. LUNA would be a program you opened yourself, not one the harness
-started, so the preview has to stay within these limits:
+**LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
+preview stays within these limits. The self-test cases behind them start with `luna run:`, `luna-tools:`, `luna judge:`,
+`luna config:` or `wiring:`; none of them can reach a real LUNA, because a run only takes the pinned luna-tools as its
+program and the self-test does not have it.
 
-- it reaches LUNA only through a command of its own, and only over the SDK connection, by a pinned version of
-  luna-tools; the commands for REAPER never connect to LUNA;
-- it creates and removes only its own scratch session, and refuses when another session is open;
-- it never clicks, closes or ends LUNA and never changes its settings;
-- it is off by default, and its results are files of their own, never part of a REAPER verdict;
-- a realtime export makes sound, so it needs an explicit switch;
-- the LUNA Builder SDK is proprietary and never enters the repository. You would get your own copy from its vendor.
+- **It reaches LUNA only through `luna.ps1`, and only by luna-tools**, over the SDK connection. Every file luna-tools
+  runs (`package.json`, `bin/`, `src/`) has to have the SHA-256 in `luna-tools.lock.json`; one that differs, is missing,
+  was added or is a link is refused (64). They are compared again before every call, and a change ends the run as
+  INCOMPLETE. The harness opens no connection of its own and never gives luna-tools another address. *Cases: one change
+  to the checkout each, one while the run waits for the lock and one between two calls; no address in the LUNA modules;
+  `run.ps1`, `doctor.ps1`, `report.ps1` and the REAPER modules do not know LUNA.*
+- **It creates and removes only its own scratch sessions.** A session of yours that is open skips the whole run (3). A
+  scratch session that is left behind, or may be, is INCOMPLETE and stays: the run names the command and never runs it.
+  *Cases: a session open at the start or opened just before the first export; everything that can be left behind;
+  `clean` is never called.*
+- **luna-tools is asked to stop, not ended**, when it takes too long, after Ctrl+C and after an error: it still has to
+  close and delete its session. Only after ten minutes more is it ended, by its own process object, and that counts as
+  something left behind. *Cases: a stand-in that stops when asked, one that never does, and a run stopped in the middle
+  of an export, while luna-tools cleans up after its time limit, and while the run closes: it still gives back the GUI
+  locks and writes its result. One that waits for a lock stops at once and gives back the one it had. In LUNA a real
+  Ctrl+C was tried in the middle of an export, after which the exit code was 2.*
+- **It never clicks, closes or ends LUNA and never changes its settings.** It asks luna-tools for `status`, `plugins`
+  and `render` and nothing else. Of the LUNA process it reads the time it was started, and in the VST3 folder it only
+  reads. *Cases: any other command is refused before anything is started; the LUNA modules and `luna.ps1` hold no call
+  that starts, ends or closes a process or reaches a window, but for the pinned ones to Node and luna-tools, and no call
+  of a program by its name, its path or a variable.*
+- **It only runs when you call it, and its results are files of their own**, never part of a REAPER verdict. Each run
+  has a directory of its own below `-ResultDir`, which may not be a link that leads out of it. *Cases: `report.ps1`
+  refuses such a result; two runs that overlap; a link there from the start and one that comes later.* Like a REAPER run
+  it holds the GUI locks from start to end and does nothing while a skip marker exists or REAPER is running. *Cases: one
+  each, before, while waiting and in the middle.*
+- **A realtime export plays sound, so it needs `-AllowSound`**, and a warning comes first. *Cases: without the switch no
+  such export is asked for, and the runner refuses one; the warning comes before the first.*
+- **What LUNA and luna-tools say is not trusted.** Only listed fields of the right type and range are taken over. The only
+  text among them is the version of LUNA and of the SDK, when it looks like one; no message, no path and no name. *Cases: one broken answer each; all results and all screen output of the self-test's runs
+  are searched for local paths and for the texts of the stand-in.*
+- **The LUNA Builder SDK is proprietary and never enters the repository.** You get your own copy from its vendor. It is
+  handed over in the environment of luna-tools, never on a command line. `scripts/check-sdk.mjs` checks the repository.
 
 ## Your REAPER configuration is never touched
 
@@ -140,7 +169,8 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   <Local\name>` adds more (for example the lock another tool on the same machine uses for its GUI tests); locks can
   only be added, never removed. All locks of a set are taken in a fixed order, all or nothing, so two runs with
   different sets cannot deadlock. If they cannot be taken within `limits.lockWaitSec` the scenario is INCOMPLETE
-  and REAPER is not started. Nothing ever starts REAPER without the locks.
+  and REAPER is not started. Nothing ever starts REAPER without the locks. While a run waits it names the lock it waits
+  for, each one once; Ctrl+C ends the wait at once and gives back the locks it had already.
 - `Local\` names only exclude within one logon session; do not run the harness from SSH, a scheduled task or
   another user's session at the same time.
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
@@ -335,6 +365,11 @@ the guarded launch, which is no new way to start REAPER.
 - PASS, FAIL, INCOMPLETE (no conclusion: something did not run or could not be checked), SKIPPED (the suite did not
   run at all), REFUSED (a guard said no). INCOMPLETE is never counted as PASS; an empty set of outcomes is
   INCOMPLETE; SKIPPED mixed with PASS is INCOMPLETE.
+- A run that is stopped has no verdict, so it does not end like a PASS. With Ctrl+C PowerShell ends every script with 0;
+  `run.ps1` (the self-test included), `doctor.ps1` and `report.ps1` set 2 on the way out and say that they were stopped.
+  A run whose verdict was printed already keeps its code. What the run holds is given back as at any other end. *Cases: a
+  real Ctrl+C to each of them on Windows, before the verdict and after it; what was not stopped keeps its own code; called
+  by another script, the exit code of that process is left alone.*
 - A handler that throws gives INCOMPLETE, never PASS. So does any other unexpected error past the guards: it is
   something that could not be done, not a criterion that was checked, so the exit code is 2 and never 1. A round that
   breaks still gets the checks of the end of a round (a change in the default resource directory, or a process it left,
