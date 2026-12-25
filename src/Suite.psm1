@@ -286,6 +286,12 @@ function Select-HarnessScenarios {
     [pscustomobject]@{ Positive = $positive; Negative = $negative }
 }
 
+# What the run was on. .NET gives the version macOS itself shows (15.6.1), and that of Windows with its build number
+function Get-HarnessPlatform {
+    $systemName = (Test-HarnessMac) ? 'macOS' : (Test-HarnessWindows) ? 'Windows' : 'Linux'
+    [ordered]@{ system = $systemName; version = [string][Environment]::OSVersion.Version; architecture = ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture).ToLowerInvariant() }
+}
+
 # Pure function: which of the scenarios cannot be run on macOS, as "id (why)". What is left needs no sound device that
 # runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening. A scenario that
 # is picked and cannot be run is refused, never left out in silence.
@@ -608,7 +614,7 @@ function Invoke-HarnessSuite {
     $Shas = [ordered]@{}
     foreach ($id in $pre.Plugins.get_Keys()) { $Shas[$id] = $pre.Plugins[$id].Sha256 }
     $result = [ordered]@{
-        schema = 1; tool = 'reaper-harness'; toolVersion = $tool.version; toolCommit = $tool.commit; config = $conf.Name; buildLabel = ($BuildLabel ? $BuildLabel : (Get-HarnessDefaultLabel $Shas))
+        schema = 1; tool = 'reaper-harness'; toolVersion = $tool.version; toolCommit = $tool.commit; platform = (Get-HarnessPlatform); config = $conf.Name; buildLabel = ($BuildLabel ? $BuildLabel : (Get-HarnessDefaultLabel $Shas))
         selection = ($List ? $null : [ordered]@{
             only = ($Only ? (Hide-HarnessPaths $Only) : $null); tags = [string[]]$TagFilter; rerun = ($Rerun ? 'failed' : $null)
             noNegative = [bool]$NoNegative; repeat = $Repeat

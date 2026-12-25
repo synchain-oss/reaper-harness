@@ -115,7 +115,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $launchesOf = { @(try { [IO.File]::ReadAllLines("$own/log") } catch { }).Count }
     $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null
     & $add "a whole run passes: started through open, found and ended by its process, proven by lsof, and each negative case is what it should be ($($ran.Out))" $false (
-        $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
+        $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.platform.system -ceq 'macOS' -and $result.platform.version -cmatch '^\d+\.\d' -and $result.platform.architecture -cin 'arm64', 'x64' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
         $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
     & $set; $refused = & $script (@('run.ps1', '-Config', $file, '-ResultDir', "$own/none") + $common)
     & $add "with a scenario that cannot be run there nothing is started ($($refused.Out))" $true ($refused.Exit -eq 64 -and $refused.Out -clike 'USAGE: 5 of the picked*' -and (& $launchesOf) -eq 0 -and -not [IO.Directory]::Exists("$own/none"))
