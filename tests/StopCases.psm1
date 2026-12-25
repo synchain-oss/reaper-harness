@@ -2,6 +2,7 @@
 #
 # Self-test cases of how run.ps1, doctor.ps1 and report.ps1 end: with the code of what they ran, and with 2 when they were
 # stopped before that. They run in a copy of the harness whose modules only do what a file says; no REAPER, no GUI lock.
+# And what a run that is stopped does with the REAPER it started: a pwsh that sleeps stands in for it.
 #   Get-StopCases -Tmp <scratch> -RepoRoot <repository>     returns { Label; Bad; Passed }
 
 Set-StrictMode -Version Latest
@@ -112,6 +113,40 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
         & $addWindows "run.ps1: Ctrl+C after the verdict and its result file leaves the exit code of the verdict ($code)" $true { $r = $ended["late stop $code"]; $r.Code -eq $code -and $r.Last -ceq "the verdict has code $code" }
     }
     & $addWindows 'run.ps1: called by another script or at a prompt, Ctrl+C is told and the exit code of that process is left alone' $true { $ended['called'].Code -eq 0 -and $ended['called'].Last -ceq $stopped }
+
+    # Stopped while it watches REAPER. The lock and the configuration are let through here, which no run is
+    $watch = { param([string]$Kind, [string]$Does)
+        $noteFile = Join-Path $dir "$Kind.note"; $rows = [Collections.Generic.List[object]]::new()
+        $shell = [powershell]::Create()
+        $null = $shell.AddScript({ param($HostFile, $Program, $Note, $Started, $Kind, $Does)
+                Import-Module $HostFile
+                & (Get-Module Host) { param($Note)
+                    Set-Item function:script:Test-HarnessLockHeld { $true }
+                    Set-Item function:script:Get-HarnessCfgArgument { 'no.ini' }
+                    Set-Item function:script:Write-LeftRunning ([scriptblock]::Create("param(`$note) [IO.File]::AppendAllText('$Note', `$note)"))
+                } $Note
+                $more = ($Kind -ceq 'watched') ? @{} : @{ Stopper = [scriptblock]::Create("[IO.File]::AppendAllText('$Note', 'asked to end it. ')") }
+                Invoke-HarnessHost -ReaperExe $Program -TimeoutSec 60 -StartedList $Started -Launcher {
+                    $info = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath); $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+                    foreach ($element in '-NoProfile', '-Command', $Does) { $info.ArgumentList.Add($element) }
+                    [Diagnostics.Process]::Start($info) }.GetNewClosure() @more })
+        foreach ($given in (Join-Path $RepoRoot 'src/Host.psm1'), [Environment]::ProcessPath, $noteFile, $rows, $Kind, $Does) { $null = $shell.AddArgument($given) }
+        $job = $shell.BeginInvoke()
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $rows.Count -and $clock.Elapsed.TotalSeconds -lt 30) { Start-Sleep -Milliseconds 50 }
+        $child = $rows.Count ? (Get-Process -Id $rows[0].Pid -ErrorAction Ignore) : $null
+        $null = $job.AsyncWaitHandle.WaitOne(($Kind -ceq 'short') ? 30000 : 700) # well into the watch, or to its end
+        $ran = $child -and -not $child.HasExited
+        $shell.Stop(); $shell.Dispose()
+        $gone = $child -and $child.WaitForExit(500)
+        if ($child -and -not $gone) { $child.Kill() }
+        [pscustomobject]@{ Ran = [bool]$ran; Gone = [bool]$gone; Pid = $rows.Count ? $rows[0].Pid : 0; Note = (Test-Path -LiteralPath $noteFile) ? [IO.File]::ReadAllText($noteFile) : '' } }
+    $cut = & $watch 'watched' 'Start-Sleep 60'
+    & $add "a run stopped while REAPER runs ends the REAPER it started ($($cut.Ran) $($cut.Gone) $($cut.Note))" $true ($cut.Ran -and $cut.Gone -and $cut.Note -ceq '')
+    $held = & $watch 'held' 'Start-Sleep 60'
+    & $add 'and says so when that REAPER could not be ended' $true ($held.Ran -and -not $held.Gone -and $held.Note -ceq "asked to end it. stopped, but the REAPER this run started (process $($held.Pid)) or a process it had started may still be running")
+    $short = & $watch 'short' 'Start-Sleep 1'
+    & $add "a REAPER that ended by itself is not ended once more: its number may be another process by now ($($short.Pid) $($short.Note))" $true ($short.Pid -and -not $short.Ran -and $short.Note -ceq '')
     $cases
 }
 

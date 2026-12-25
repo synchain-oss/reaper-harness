@@ -195,6 +195,9 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   different sets cannot deadlock. If they cannot be taken within `limits.lockWaitSec` the scenario is INCOMPLETE
   and REAPER is not started. Nothing ever starts REAPER without the locks. While a run waits it names the lock it waits
   for, each one once; Ctrl+C ends the wait at once and gives back the locks it had already.
+- A run that is stopped while REAPER runs (Ctrl+C) ends the REAPER it started, as after a timeout: nobody would watch it
+  any more, and the next run would find it. When that fails the last lines name the process. *Cases: `a run stopped while
+  REAPER runs`.*
 - `Local\` names only exclude within one logon session; do not run the harness from SSH, a scheduled task or
   another user's session at the same time.
 - Off Windows, where nothing takes a GUI lock yet, the same names stand for files that are locked (`flock`) as long as
