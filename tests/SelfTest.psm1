@@ -4280,6 +4280,11 @@ function Get-ExampleCases([string]$RepoRoot) {
     & $add 'example: the five states come out of routing-template.rpp, each block the plugin it is configured for, from its track' $false (($stateKeys -join ',') -ceq (@($wantStates.get_Keys()) -join ',') -and $wrongStates.Count -eq 0)
     $routingNames = @($exampleConf.Layouts['routing'].Tracks | ForEach-Object { $_.Name })
     & $add 'example: the routing layout names its tracks as the template does' $false (($routingNames -join ',') -ceq 'Bus,Vox 1,Vox 2,Vox 3')
+    $againRows = @($exampleConf.Scenarios | Where-Object { $_.id -ceq 'routing-repeat' })
+    & $add 'example: the repeat of the routing layout only reports its vocal stems and still judges the master by its level' $false (
+        $againRows.Count -eq 1 -and $againRows[0].compare.Kind -ceq 'repeat' -and $againRows[0].maxDiffDb -eq 12 -and
+        (@($againRows[0].rmsChangeDb.get_Values() | ForEach-Object { "$($_.Key) $($_.Min) $($_.Max)" }) -join ',') -ceq 'L -0.5 0.5,R -0.5 0.5' -and
+        (@($againRows[0].stems | ForEach-Object { "$($_.Track)=$($_.Criteria.maxDiffDb)" }) -join ',') -ceq 'Vox 1=report,Vox 2=report,Vox 3=report')
     $fsvFile = Join-Path $RepoRoot 'examples/file-source-variants/reaper-harness.json'
     $fsvText = [IO.File]::ReadAllText($fsvFile)
     $fsvConf = Read-HarnessConfig -Path $fsvFile # a problem is a usage error, which fails the group
@@ -7649,7 +7654,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 9; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
 }
 
 # What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the

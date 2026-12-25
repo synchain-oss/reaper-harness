@@ -197,18 +197,28 @@ bit-identical; that is right only for a plugin documented to pass audio through 
   ] }
 ```
 
-  - At the start of every render the inputs pass their tracks through for a moment (0.1 to 0.4 s, depending on the
-    block size), then the output plugin takes the mix over. After that the master equals the dry mix up to rounding,
-    but within the handover it does not, so the master is judged by its level (RMS within 0.5 dB of dry) and not
-    sample by sample. `maxDiffDb` 12 only bounds the handover: at worst a whole copy of the mix is missing or added
-    there, which is the mix's own peak (+9.54 dBFS with three tracks).
+  - At the start of every render the inputs pass their tracks through for a moment, then the output plugin takes the
+    mix over. How long that takes depends on the block size and differs between setups: 0.1 to 0.4 s in the
+    [validation notes](validation/2026-11-03-scvb-v0.10.0-beta.1.md#the-handover), which were measured on a second
+    desktop (see below), 11 to 64 ms on the visible desktop with blocks of 512 at 48 kHz. After that the master equals
+    the dry mix up to rounding, but within the handover it may not, so the master is judged by its level (RMS within
+    0.5 dB of dry) and not sample by sample. `maxDiffDb` 12 only bounds the handover: at worst a whole copy of the mix
+    is missing or added there, which is the mix's own peak (+9.54 dBFS with three tracks).
   - Each vocal track's stem must be at least 6 dB below dry: once connected, the input silences its own track and
     the output plugin plays it on the bus instead. The stem keeps the scenario's `maxDiffDb`; its difference from dry
     is the whole track, since the track is silent by design.
   - Two renders of this layout are not always bit-identical in their master (see the validation notes), so the
     repeat render `routing-repeat` is judged by the same master levels as the comparison with dry. Its vocal stems
-    give `"maxDiffDb": -400`, the lowest value the tool takes (any difference above 10^-20 fails): a stem takes the
-    scenario's `maxDiffDb` otherwise, and the vocal tracks are expected to come out the same in both renders.
+    give `"maxDiffDb": "report"` ([reported residuals](CONFIG.md#reported-residuals)): measured and written down, not
+    judged. An input passes its track through until the output plugin has taken over, then the stem is silent, and how
+    many blocks that takes can differ from render to render. In ten rounds on the visible desktop that had asked for
+    identical stems it was 1 to 6 blocks of 512 frames at 48 kHz, and the two renders differed only there; on the
+    second desktop of the validation notes it was the same in every pair of renders. No limit can tell such a block
+    from a later one, since both are as loud as the track. So read the line of the row, which says at which second the
+    difference is largest: after the handover (later than about 0.1 s on the visible desktop, about 0.45 s on the
+    second one) it would be news. Within the handover it does not show that nothing differs later: for that, keep the
+    renders with `-KeepWork` and compare them from there on. That every input silences its track is judged by the rows
+    that compare with dry.
   - The render with every FX bypassed must be bit-identical to dry, master and stems. `routing-reopen` saves and
     reopens the project with every FX bypassed (`"bypass": true`): every state must still be saved back unchanged,
     and the reopened render, which then does not depend on the handover, must be bit-identical. `device` checks that
