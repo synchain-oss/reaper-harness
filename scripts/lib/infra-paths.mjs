@@ -21,6 +21,9 @@ export const INFRA_PATHS = [
     ".gitattributes",
     ".gitleaks.toml",
     ".gitleaksignore",
+    // Which copy of luna-tools is run on the computer of a user, and the script that writes that pin
+    "luna-tools.lock.json",
+    "scripts/pin-luna-tools.ps1",
     // pr-agent and other bots read these from the default branch and reconfigure themselves
     ".pr_agent.toml",
     "**/.pr_agent.toml",
@@ -81,6 +84,8 @@ export function selfTestCases() {
         ".gitattributes",
         ".gitleaks.toml",
         ".gitleaksignore",
+        "luna-tools.lock.json",
+        "scripts/pin-luna-tools.ps1",
         "CLAUDE.md",
         "docs/CLAUDE.md",
         "AGENTS.md",
@@ -89,7 +94,7 @@ export function selfTestCases() {
         ".claude/settings.json",
     ];
     // scripts/check-x/y.mjs: * in scripts/check-*.mjs does not cross a directory
-    const plain = ["run.ps1", "src/Guard.psm1", "lua/driver.lua", "docs/USAGE.md", "scripts/checker.mjs", "README.md", "tests/check-x.mjs", "scripts/check-x/y.mjs"];
+    const plain = ["run.ps1", "src/Guard.psm1", "lua/driver.lua", "docs/USAGE.md", "scripts/checker.mjs", "README.md", "docs/luna-tools.lock.json", "tests/check-x.mjs", "scripts/check-x/y.mjs"];
     const cases = [
         ...infra.map((p) => ({ label: `infra-paths: ${p} is infrastructure`, bad: true, passed: isInfraPath(p) })),
         ...plain.map((p) => ({ label: `infra-paths: ${p} is not infrastructure`, bad: false, passed: !isInfraPath(p) })),
