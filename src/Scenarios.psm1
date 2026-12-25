@@ -148,13 +148,12 @@ function Get-HarnessVstFullState([AllowNull()][AllowEmptyString()][string]$Curre
     $InformOfflineState ? ($v -bor 256) : ($v -band -bnot 256)
 }
 
-# Private ini: Dummy audio device (silent), sample rate and block size; no save prompt after recording;
+# Private ini: the sound device (Get-HarnessAudioValues; on Windows with this sample rate and block size); no save prompt after recording;
 # anticipative FX processing on or off; "Run FX when stopped" and "Inform plug-ins of offline rendering state" on or off
 # (written every time, so they are never left over from an earlier scenario).
 function Set-HarnessAudioConfig([int]$Sr, [int]$Block, [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [bool]$InformOfflineState = $true) {
-    $null = Set-HarnessIniValue -Section audioconfig -Key mode -Value 4
-    $null = Set-HarnessIniValue -Section audioconfig -Key dummy_srate -Value $Sr
-    $null = Set-HarnessIniValue -Section audioconfig -Key dummy_blocksize -Value $Block
+    $sound = Get-HarnessAudioValues $Sr $Block
+    foreach ($named in $sound.Named.get_Keys()) { $null = Set-HarnessIniValue -Section $sound.Section -Key $named -Value $sound.Named[$named] }
     $null = Set-HarnessIniValue -Section REAPER -Key promptendrec -Value 0
     $null = Set-HarnessIniValue -Section REAPER -Key workrender -Value (Get-HarnessWorkrender (Get-HarnessIniValue -Section REAPER -Key workrender) $AnticipativeFx)
     $null = Set-HarnessIniValue -Section REAPER -Key runallonstop -Value (Get-HarnessRunAllOnStop (Get-HarnessIniValue -Section REAPER -Key runallonstop) $RunFxWhenStopped)

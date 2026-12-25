@@ -284,6 +284,24 @@ function Select-HarnessScenarios {
     [pscustomobject]@{ Positive = $positive; Negative = $negative }
 }
 
+# Pure function: which of the scenarios cannot be run on macOS, as "id (why)". What is left needs no sound device that
+# runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening. A scenario that
+# is picked and cannot be run is refused, never left out in silence.
+function Get-HarnessMacUnfit([object[]]$Scenarios) {
+    foreach ($s in $Scenarios) {
+        $why = switch -CaseSensitive ([string]$s.kind) {
+            { $_ -cin 'hang', 'guard' } { '' }
+            { $_ -cin 'render', 'savereopen' } {
+                if ($s.mode -ceq 'online') { 'an online render' } elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device' } else { '' }
+            }
+            { $_ -cin 'device', 'transport' } { 'it needs the silent sound device' }
+            'instances' { 'handles cannot be counted there' }
+            default { "nothing is known about the kind '$_' there" }
+        }
+        if ($why) { "$($s.id) ($why)" }
+    }
+}
+
 # What -List and its options ask for, from run.ps1's bound parameters (Bound). Every option is one plain string, so a bad
 # value is a usage error here (64), never a binding error of PowerShell (1). A list of ids or values is separated by
 # commas (or blanks: PowerShell hands an array to a string parameter joined by blanks). $null without -List; otherwise
@@ -575,6 +593,8 @@ function Invoke-HarnessSuite {
             Write-HarnessLine "-Rerun failed: no scenario$filterText was FAIL or INCOMPLETE in the last recorded run of this configuration; running all $pickedCount picked"
         }
     }
+    $unfit = @(if (Test-HarnessMac) { Get-HarnessMacUnfit (@($picked.Positive) + @($picked.Negative)) })
+    if ($unfit.Count) { Stop-Usage "$($unfit.Count) of the picked scenarios cannot be run on macOS, pick others with -Only or -Tags: $(@($unfit | Select-Object -First 10) -join ', ')$(($unfit.Count -gt 10) ? ' ...' : '')" }
     # A source file of a picked scenario that is not there, not usable or at another rate: usage error
     $sourceFiles = [ordered]@{}
     if (-not $List) { $sourceFiles = Read-HarnessSourceFiles -Config $conf -Scenarios (@($picked.Positive) + @($picked.Negative)) }

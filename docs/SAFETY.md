@@ -59,6 +59,11 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
   `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
   *Cases: `mac plugin:`.*
+- No silent sound device is known there. The private `reaper.ini` has the default output, which keeps the rate and the block
+  size it has, because they belong to the whole Mac, and no input, for which macOS would ask the user. So only what needs
+  no device at a given rate can be run: offline renders, also at 1x, and saving and reopening. Any other scenario that is
+  picked is a usage error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds
+  of an extension); none is left out in silence. *Cases: `mac run:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
