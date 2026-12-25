@@ -5463,6 +5463,9 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'render files: with a tail, a stem one frame short is a gap, and it is named' $true ((Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 10) -ceq 'the render gap-short.wav has 9 frames, not 10: the tail was not rendered as asked')
     & $add 'render files: with a tail, a file whose header cannot be read is a gap; without one no header is read' $true (
         (Get-HarnessRenderGap $wavFile @() 10) -clike 'the render gap.wav cannot be read: WAV: *' -and $null -eq (Get-HarnessRenderGap $wavFile @($stemFile) 0))
+    $cutStem = Join-Path $Tmp 'gap-cut.wav'; [IO.File]::WriteAllBytes($cutStem, [IO.File]::ReadAllBytes($gapStem)[0..99])
+    & $add 'render files: without an exit code every file has to be finished, however long it is' $true (
+        $null -eq (Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 0 -Whole) -and (Get-HarnessRenderGap $gapMaster @($gapStem, $cutStem) 0 -Whole) -clike 'the render gap-cut.wav cannot be read: WAV: *')
     # The time the step gets, and what the driver is told
     $timed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $win }, [pscustomobject]@{ Samples = 9600; Windows = $null }) }
     & $add 'transport timeout: 20 s more for every window opened and closed, 60 s a state with reports' $false (& $holds {
@@ -7826,10 +7829,10 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 15
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
-    'Get-MacProcessCases' = ($IsWindows ? 6 : 31) # nor a process list or programs like these
-    'Get-MacPluginCases' = ($IsWindows ? 16 : 18); 'Get-MacScanCases' = ($IsWindows ? 4 : 18)
+    'Get-MacProcessCases' = ($IsWindows ? 10 : 36) # nor a process list or programs like these
+    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 20)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
@@ -7867,6 +7870,16 @@ function Get-SummaryLine([object[]]$CaseList, [bool]$OnlyPortable, [string]$Os, 
     ($OnlyPortable ? ', portable part,' : ''), $Os, ($red -eq 0 ? 'passed' : 'FAILED'), ($CaseList.Count - $skipped), $red, $skipped, $negative, ($CaseList.Count - $negative), $Seconds
 }
 
+# Prints the cases. A label may quote what a call answered, and that can name a directory of this machine, with the name of
+# whoever runs it in the path: such a line goes out with its paths masked. Paths that were made up for a case stay.
+function Write-CaseLines([object[]]$CaseList, [string]$ScratchHere, [string]$RepoRoot) {
+    $here = @($ScratchHere, $RepoRoot, [Environment]::GetFolderPath('UserProfile') | Where-Object { $_ })
+    foreach ($c in $CaseList) {
+        $printedLabel = ($here | Where-Object { $c.Label.Contains($_, [StringComparison]::OrdinalIgnoreCase) }) ? (Hide-HarnessPaths $c.Label) : $c.Label
+        Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $printedLabel)
+    }
+}
+
 function Get-SummaryCases {
     $cases = New-CaseList
     $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = $Label; Bad = $Bad; Passed = [bool]$Passed }) }
@@ -7902,6 +7915,10 @@ function Get-SummaryCases {
         (Get-SummaryLine $lines $true 'Linux' 7) -ceq 'reaper-harness self-test, portable part, on Linux: passed (2 cases ran, 0 failed, 1 not run for real on this platform; 0 negative, 3 positive, 7 s)' -and
         (Get-SummaryLine $lines $false 'Windows' 7) -clike 'reaper-harness self-test on Windows: passed (*')
     & $add 'summary line: one red case makes it FAILED and is counted' $true ((Get-SummaryLine @($about[0], $lines[2]) $false 'Windows' 7) -clike '*: FAILED (2 cases ran, 1 failed, 0 not run*; 1 negative, 1 positive, *')
+    $printed = @(foreach ($told in "it said 'X/a/b.wav'", 'at x/a/b.wav', 'Y/c.txt', "$([Environment]::GetFolderPath('UserProfile'))/d", "'/tmp/made up'") {
+            Write-CaseLines @([pscustomobject]@{ Label = $told.Replace('X/', "$PSScriptRoot/one/").Replace('x/', "$("$PSScriptRoot".ToUpperInvariant())/one/").Replace('Y/', "$PSScriptRoot/two/"); Bad = $true; Passed = $false }) "$PSScriptRoot/one" "$PSScriptRoot/two" 6>&1 })
+    & $add 'case lines: one that names the scratch directory, the repository or the home directory is printed without the path' $true (($printed[0..3] -join '|') -ceq "  [FAIL] negative: it said '<path>'|  [FAIL] negative: at <path>|  [FAIL] negative: <path>|  [FAIL] negative: <path>")
+    & $add 'case lines: any other is printed as it is' $false ("$($printed[4])" -ceq "  [FAIL] negative: '/tmp/made up'")
     & $add 'summary: no warning outside GitHub Actions, and none when everything ran' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag '') -and $null -eq (Get-NotRunWarning -NotRun 0 -ActionsFlag 'true'))
     & $add 'summary: no warning from the portable part, where the cases about Windows are expected not to run' $true ($null -eq (Get-NotRunWarning -NotRun 2 -ActionsFlag 'true' -OnlyPortable $true))
     $cases
@@ -7947,7 +7964,7 @@ function Invoke-HarnessSelfTest {
         $cmp = Compare-HarnessDefaultCfgSnapshot -Before $before -After $after
         $cases.Add([pscustomobject]@{ Label = "the real default resource directory is unchanged after the self-test ($($cmp.Count) entries, $($cmp.Unreadable.Count) unreadable)"; Bad = $false; Passed = $cmp.Same })
     }
-    foreach ($c in $cases) { Write-Host ('  [{0}] {1}{2}' -f ($c.Passed ? 'PASS' : 'FAIL'), ($c.Bad ? 'negative: ' : ''), $c.Label) }
+    Write-CaseLines $cases $scratch $RepoRoot
     Write-Host (Get-SummaryLine $cases $PortableOnly ($IsWindows ? 'Windows' : $IsMacOS ? 'macOS' : 'Linux') $sw.Elapsed.TotalSeconds)
     $warning = Get-NotRunWarning -NotRun (Get-NotRunCount $cases) -ActionsFlag $env:GITHUB_ACTIONS -OnlyPortable $PortableOnly.IsPresent
     if ($warning) { Write-Host $warning }

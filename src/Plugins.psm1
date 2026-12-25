@@ -65,17 +65,36 @@ function Read-PropertyList([string]$listFile) {
     , $list
 }
 
+# The text the outermost dictionary of a property list has for a key; an empty one when it has none, two of them or something
+# else there
+function Get-PropertyText([Xml.XmlDocument]$list, [string]$Named) {
+    $given = @($list.SelectNodes("/plist/dict/key[.='$Named']/following-sibling::*[1][self::string]"))
+    ($given.Count -eq 1) ? $given[0].InnerText : ''
+}
+
 # What Contents/Info.plist of a bundle says its program is called (CFBundleExecutable of the outermost dictionary). The
 # name has to be one of a file in Contents/MacOS.
 function Get-MacProgramName([string]$Bundle) {
     $leaf = Split-Path -Leaf $Bundle
     $listFile = [IO.Path]::Join($Bundle, 'Contents/Info.plist')
     if (-not [IO.File]::Exists($listFile)) { Stop-Plugin "$leaf has no Contents/Info.plist, so it is no bundle for macOS" }
-    try { $given = @((Read-PropertyList $listFile).SelectNodes("/plist/dict/key[.='CFBundleExecutable']/following-sibling::*[1][self::string]")) }
+    try { $program = Get-PropertyText (Read-PropertyList $listFile) 'CFBundleExecutable' }
     catch { Stop-Plugin "$leaf Contents/Info.plist cannot be read: $($_.Exception.GetBaseException().Message)" }
-    $program = ($given.Count -eq 1) ? $given[0].InnerText : ''
     if (-not $program -or $program -in '.', '..' -or $program -match '[/\\\p{Cc}]') { Stop-Plugin "$leaf Contents/Info.plist does not name its program (CFBundleExecutable)" }
     $program
+}
+
+# The version of REAPER.app, as its Info.plist tells it. Refused: something that is no app, and an app whose program is not
+# called REAPER, because a REAPER that is already running is found by that name.
+function Get-HarnessMacReaperVersion([Parameter(Mandatory)][string]$App) {
+    $appDir = Remove-HarnessEndSeparator $App
+    if (-not $appDir.EndsWith('.app', [StringComparison]::OrdinalIgnoreCase) -or -not [IO.Directory]::Exists($appDir)) { Stop-Plugin 'REAPER.app not found (on macOS -ReaperExe is the app, not the program in it)' }
+    $program = Get-MacProgramName $appDir
+    if ($program -cne 'REAPER' -or -not [IO.File]::Exists([IO.Path]::Join($appDir, 'Contents/MacOS', $program))) { Stop-Plugin "$(Split-Path -Leaf $appDir) is not REAPER: it has no program of that name" }
+    $list = Read-PropertyList ([IO.Path]::Join($appDir, 'Contents/Info.plist'))
+    $version = 'CFBundleShortVersionString', 'CFBundleVersion' | ForEach-Object { Get-PropertyText $list $_ } | Where-Object { $_ } | Select-Object -First 1
+    if (-not $version) { Stop-Plugin "$(Split-Path -Leaf $appDir) does not tell its version" }
+    $version
 }
 
 function Get-HarnessBundleBinary([Parameter(Mandatory)][string]$Bundle) {
@@ -449,7 +468,7 @@ function Get-HarnessPluginPathValue {
     param([AllowEmptyString()][string]$Current = '', [Parameter(Mandatory)][string]$Private, [string[]]$System = $script:SystemVst3Dirs)
     $same = { param($a, $b) [string]::Equals($a.TrimEnd([IO.Path]::DirectorySeparatorChar), $b.TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) }
     $parts = [Collections.Generic.List[string]]::new()
-    foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim($script:IniBlanks) } | Where-Object { $_ })) {
         if (& $same ([Environment]::ExpandEnvironmentVariables($p)) $Private) { continue }
         if (-not ($parts | Where-Object { & $same $_ $p })) { $parts.Add($p) }
     }
@@ -460,6 +479,8 @@ function Get-HarnessPluginPathValue {
 
 $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\Common\VST3'
 
+$script:IniBlanks = [char[]]" `t`r"
+
 # The plugin path as the pinned private ini has it. The ini is read and written one character per byte, so that every byte
 # of it stays. On macOS a path in it is UTF-8 and has to be made out of those bytes, or a directory with an accent in its
 # name is not found and what is in it not shielded; Set-HarnessPluginPath does the opposite before it writes.
@@ -468,7 +489,7 @@ function Get-IniPluginPath([string]$PathKey) {
     $m = [regex]::Match($ini, "(?im)^$PathKey=(.*)`$")
     $kept = $m.Success ? $m.Groups[1].Value : ''
     if (Test-HarnessMac) { $kept = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) }
-    $kept.Trim() # after it: the last byte of a letter can look like a space of its own
+    $kept.Trim($script:IniBlanks) # after it, and of these only: any other space is part of a name, or the last byte of a letter
 }
 
 # Writes that order into the pinned private ini. Returns whether the ini changed.
@@ -609,7 +630,8 @@ function Update-MacUnitCache([string]$cfgDir) {
         $lines = [Collections.Generic.List[string]]::new([string[]]@($old -split '\r?\n' | Where-Object { $_ }))
         $has = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $keyOf = { param([string]$each) $part.Head ? ($each -split '=', 2)[0] : $each } # of an ini the key counts: REAPER may have written another value
-        foreach ($held in $lines) { $null = $has.Add((& $keyOf $held)) }
+        $counts = -not ($part.Head -and $lines.Contains($part.Head)) # a line of another section says nothing about this one; without the head the first ones come under it
+        foreach ($held in $lines) { if ($part.Head -and $held.StartsWith('[')) { $counts = $held -ceq $part.Head } elseif ($counts) { $null = $has.Add((& $keyOf $held)) } }
         $new = @($known.Units | ForEach-Object { & $asBytes $_.($part.Field) } | Where-Object { $has.Add((& $keyOf $_)) })
         if (-not $new.Count) { continue }
         $added += $new.Count
@@ -652,6 +674,6 @@ function Update-HarnessScanCache {
     }
 }
 
-Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
+Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessMacReaperVersion, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,
     Get-HarnessResourceHash, Get-HarnessResourceCheck, Get-HarnessPluginEntry, Install-HarnessPlugins, Get-HarnessJsfxInfo, Install-HarnessJsfx, Install-HarnessToolJsfx, Install-HarnessFeedWav, Get-HarnessCacheKey, ConvertTo-HarnessCacheStamp, Update-HarnessScanCacheText,
     Get-HarnessForeignScanDirs, Get-HarnessScanItems, Update-HarnessScanCache, Get-HarnessSha256, Get-HarnessPluginPathValue, Set-HarnessPluginPath

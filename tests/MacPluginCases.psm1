@@ -8,7 +8,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($m in 'Guard', 'MacFiles', 'MacProcess', 'Host', 'Rpp', 'Plugins', 'Learn') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'MacFiles', 'MacProcess', 'Host', 'Rpp', 'Plugins', 'Learn', 'Suite') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'MacFileCases.psm1') -ErrorAction Stop
 
 $script:Head = '<?xml version="1.0" encoding="UTF-8"?>' + "`n" + '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' + "`n"
@@ -83,6 +83,30 @@ function Get-MacPluginCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a bundle for another system, one without its program and a single file are refused ($whys)" $true (
         $whys -ceq 'windows.vst3 has no Contents/Info.plist, so it is no bundle for macOS|empty-one.vst3 has no macOS program (Contents/MacOS/Gain)|file.vst3 is a single file; on macOS a VST3 plugin is a bundle, which is a directory')
 
+    # ---- REAPER itself
+    $appOf = { param([string]$Called, [string]$List, [string]$ProgramFile = 'REAPER') & $bundle $Called $List $ProgramFile; [IO.Path]::Join($made, $Called) }
+    $isReaper = & $naming 'REAPER'; $short = '<key>CFBundleShortVersionString</key><string>7.86.0</string>'; $long = '<key>CFBundleVersion</key><string>7.86.0_abc</string>'
+    $app = & $appOf 'REAPER.app' (& $plist "$long$isReaper$short")
+    $older = & $appOf 'Only Long.app' (& $plist "$isReaper$long")
+    $told = @($app, "$app/", $older | ForEach-Object { Get-HarnessMacReaperVersion $_ }) -join ' '
+    & $add "the version of REAPER is the one its Info.plist tells ($told)" $false ($told -ceq '7.86.0 7.86.0 7.86.0_abc')
+    [IO.File]::WriteAllText([IO.Path]::Join($made, 'File.app'), 'x')
+    $notReaper = [ordered]@{
+        'nothing there' = [IO.Path]::Join($made, 'None.app'), 'REAPER.app not found*'; 'a file' = [IO.Path]::Join($made, 'File.app'), 'REAPER.app not found*'
+        'the program in it' = [IO.Path]::Join($app, 'Contents/MacOS/REAPER'), 'REAPER.app not found*'; 'no app' = [IO.Path]::Join($made, 'My Gain.vst3'), 'REAPER.app not found*'
+        'another app' = (& $appOf 'Other.app' (& $plist "$(& $naming 'Other')$short") 'Other'), 'Other.app is not REAPER*'; 'its program gone' = (& $appOf 'Gone.app' (& $plist "$isReaper$short") ''), 'Gone.app is not REAPER*'
+        'no version' = (& $appOf 'Bare.app' (& $plist $isReaper)), 'Bare.app does not tell its version'; 'no property list' = (& $appOf 'Empty.app' ''), 'Empty.app has no Contents/Info.plist*'
+    }
+    $taken = @($notReaper.get_Keys() | Where-Object { $case = $notReaper[$_]; (Get-Refusal { Get-HarnessMacReaperVersion $case[0] }) -cnotlike "PLUGIN: $($case[1])" })
+    & $add "anything else is refused: $($notReaper.get_Keys() -join ', ') ($($taken -join ', '))" $true (-not $taken)
+    $preflight = Get-Command Get-HarnessPreflight
+    $look = { param([string]$Exe) Invoke-WithOther $preflight @{ 'Test-HarnessMac' = { $true }; 'Get-HarnessReaperProcessIds' = { } } { Get-HarnessPreflight -ReaperExe $Exe -PluginDir $made -Config ([pscustomobject]@{ Plugins = [ordered]@{} }) } }
+    $there = & $look $app; $absent = & $look ([IO.Path]::Join($made, 'None.app'))
+    & $add "the preflight on macOS tells that version, or why there is no REAPER ($($there.Reasons -join '; '))" $true (
+        $there.ReaperVersion -ceq '7.86.0' -and $there.Reasons.Count -eq 0 -and $absent.ReaperVersion -ceq '' -and $absent.Reasons.Count -eq 1 -and $absent.Reasons[0] -clike 'REAPER.app not found*')
+    $usual = Invoke-WithOther $preflight @{ 'Test-HarnessMac' = { $true }; 'Assert-HarnessPlatform' = { } } { Get-HarnessDefaultReaperExe }
+    & $add 'without -ReaperExe it is the one in /Applications' $false ($usual -ceq '/Applications/REAPER.app')
+
     # ---- what REAPER says it added
     $cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; $shown = 'VST3: My Gain (Fixture Audio)'
     $row = [pscustomobject]@{ Binary = $program; BinaryLeaf = 'My Gain.vst3/Contents/MacOS/Gain'; Info = [pscustomobject]@{ Name = 'My Gain'; Vendor = 'Fixture Audio'; Cid = $cid } }
@@ -137,6 +161,12 @@ function Get-MacPluginCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "the private copy is the whole bundle, its program can still be run, and it goes by the bundle ($($copy.BinaryLeaf))" $false (
         $copies.Count -eq 1 -and $copy.Binary -ceq "$cfg/plugins/My Gain.vst3/Contents/MacOS/A & B" -and $copy.BinaryLeaf -ceq 'My Gain.vst3/Contents/MacOS/A & B' -and $copy.Sha256 -ceq (Get-HarnessSha256 $source) -and
         [IO.File]::GetUnixFileMode($copy.Binary) -eq $modes -and [IO.File]::Exists("$cfg/plugins/My Gain.vst3/Contents/Resources/moduleinfo.json"))
+
+    # ---- one that is running already
+    $running = "$cfg/REAPER"; Copy-Item -LiteralPath '/bin/sleep' -Destination $running
+    $before = @(Get-HarnessReaperProcessIds); $somebodys = Start-Process -FilePath $running -ArgumentList '60' -PassThru
+    try { $now = @(Get-HarnessReaperProcessIds) } finally { $somebodys.Kill() }
+    & $add "a REAPER that is running is found, by the name its program has on macOS ($($now -join ','))" $true ($somebodys.Id -in $now -and $somebodys.Id -notin $before)
     $cases
 }
 

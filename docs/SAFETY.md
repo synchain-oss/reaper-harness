@@ -56,6 +56,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
   `mac process:`.*
+- `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
+  `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
+  *Cases: `mac plugin:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
@@ -76,8 +79,12 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
   that come inside an app, and those of macOS itself (`/System/Library/Components`), are in none of these directories:
   they are not shielded, and the result does not count them. *Cases: `mac scan:`.*
-- There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
-  macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
+- There is no exit code for a process started that way. A launch is a good one when REAPER ended by itself, macOS wrote no
+  new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
+  whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
+  `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
+  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late counts for the launch after it, and one after the last launch is not
+  seen. *Cases: `mac process:`, `render files:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
