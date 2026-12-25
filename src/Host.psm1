@@ -374,15 +374,16 @@ function Invoke-HarnessHost {
                 # already exited is no failure
                 try { if ($Stopper) { & $Stopper $ownPid } elseif ($mac) { Stop-HarnessMacReaper $ownPid $ownStart $mark } else { Stop-Process -Id $ownPid -Force -ErrorAction Stop } } catch { $null = $_ }
                 $stillRunning = -not $proc.WaitForExit(5000)
-                if ($mac -and -not $stillRunning) { $stillRunning = try { -not (Wait-HarnessMacGone $mark) } catch { $true } }
             }
+            # One that ended by itself can leave a process of its own behind as well
+            if ($mac -and -not $stillRunning -and $proc.HasExited) { $stillRunning = try { -not (Wait-HarnessMacGone $mark) } catch { $true } }
         } finally {
             # After the process has exited or was ended, whatever ended the watch (a stopped pipeline too): a PrintWindow
             # that waits on a hung REAPER returns once that process is gone. Stop never throws
             if ($service) { $captureStopped = $service.Stop(5000) }
         }
     }
-    $exit = ($proc.HasExited -and -not $status) ? $proc.ExitCode : $null
+    $exit = (-not $mac -and $proc.HasExited -and -not $status) ? $proc.ExitCode : $null # .NET has none for a process open started
     # When the process exited. If the reported ExitTime cannot be read (the process has not exited, a stand-in has
     # no such property) or cannot be trusted (the year 1601 on some machines), Resolve-HarnessExitedUtc uses the
     # moment the exit was noticed: that only widens the bound

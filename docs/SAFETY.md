@@ -53,7 +53,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   for a process it started itself. While any process carries that path no other REAPER is started. When none comes, or
   two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. It is
   ended by its process ID, after asking again whether that process still carries the path and started when ours did, and
-  is only gone when nothing carries the path any more. *Cases: `mac process:`.*
+  is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
+  (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
+  `mac process:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).

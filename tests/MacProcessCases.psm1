@@ -19,6 +19,8 @@ app=$3; shift 4
 case "$FAKE_OPEN" in
 none) exit 1 ;;
 slow) sleep 3; exit 0 ;;
+late) sleep 1 ;;
+stuck) exec sleep 20 ;;
 two) "$app/Contents/MacOS/REAPER" "$@" > /dev/null 2>&1 < /dev/null & ;;
 esac
 "$app/Contents/MacOS/REAPER" "$@" > /dev/null 2>&1 < /dev/null &
@@ -30,6 +32,7 @@ printf '%s\n' "$@" "$FAKE_WORD" > "$here/seen"
 case "$FAKE_REAPER" in
 quick) sleep 1; exit 0 ;;
 scan) "$here/scanner" "$@" __vst_scan__ & ;;
+leave) "$here/scanner" "$@" __vst_scan__ & sleep 1; exit 0 ;;
 esac
 i=0; while [ ! -e "$here/stop" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
 '@
@@ -75,7 +78,8 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         $info = [Diagnostics.ProcessStartInfo]::new($app); $info.UseShellExecute = $false
         foreach ($element in @($switch, "$own/$Name/reaper.ini") + $Rest) { $info.ArgumentList.Add($element) }
         foreach ($k in $Words.get_Keys()) { $info.Environment[$k] = $Words[$k] }
-        Invoke-WithOther $macStart ($tool + $More) { Start-HarnessMacReaper $info "$switch $own/$Name/reaper.ini" 2 0.5 } }
+        $with = $tool.Clone(); foreach ($k in $More.get_Keys()) { $with[$k] = $More[$k] }
+        Invoke-WithOther $macStart $with { Start-HarnessMacReaper $info "$switch $own/$Name/reaper.ini" 2 0.5 } }
     $opened = { [IO.File]::Exists("$own/opened") ? @([IO.File]::ReadAllLines("$own/opened")).Count : 0 }
     $alive = { param($Process) $Process.Refresh(); -not $Process.HasExited }
     $startOf = { param($Process) $Process.get_StartTime().ToUniversalTime() }
@@ -85,15 +89,19 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "it is started through open in the background, as a process of its own, with its arguments and its environment ($seen)" $false (
             $one.Process -and $one.Why -ceq '' -and (& $alive $one.Process) -and $seen -ceq "$switch|$own/one/reaper.ini|-noactivate|a b||--args|handed on" -and ([IO.File]::ReadAllText("$own/opened")).Trim() -ceq '-g -n --args')
         $before = & $opened
-        $twice = Get-Refusal { & $start 'one' }
-        & $add 'while one runs with this configuration file no other is started' $true ($twice -ceq 'REFUSED: a process with this configuration file is running already' -and (& $opened) -eq $before)
-        [IO.File]::WriteAllText("$own/list", "#!/bin/sh`necho '$PID 1 pwsh'`nexit `$FAKE_LIST`n"); [IO.File]::SetUnixFileMode("$own/list", $runnable)
+        $twice = & $start 'one'
+        $unlisted = & $start 'unlisted' @{} @() @{ 'Get-ProcessLines' = { } }
+        & $add 'while one runs with this configuration file, or that cannot be told, no other is started, and that is no exception' $true (
+            $null -eq $twice.Process -and $twice.Why -ceq 'a process with this configuration file is running already, so none was started' -and
+            $null -eq $unlisted.Process -and $unlisted.Why -ceq 'REFUSED: the list of processes cannot be read, so none was started' -and (& $opened) -eq $before)
+        [IO.File]::WriteAllText("$own/list", "#!/bin/sh`necho `"`$*`" > `"`${0%/*}/list-args`"`necho '$PID 1 pwsh'`nexit `$FAKE_LIST`n"); [IO.File]::SetUnixFileMode("$own/list", $runnable)
         $asked = foreach ($code in 0, 3) {
             $env:FAKE_LIST = $code
             Get-Refusal { Invoke-WithOther $macStart @{ 'Get-ListTool' = { "$own/list" } } { Wait-HarnessMacGone "$switch $own/one/reaper.ini" 0.1 } }
         }
         $env:FAKE_LIST = $null
         & $add "a list from a ps that failed is none, whatever is in it ($($asked -join '|'))" $true (($asked -join '|') -ceq '|REFUSED: ps ended with exit code 3, so the list of processes cannot be read')
+        & $add 'each column of the list is asked for by itself: macOS takes the rest of an -o for its title' $true (([IO.File]::ReadAllText("$own/list-args")).Trim() -ceq '-axww -o pid= -o ppid= -o command=')
         $scan = & $start 'scan' @{ FAKE_REAPER = 'scan' }
         Start-Sleep -Milliseconds 500
         $scanRows = @(& $module { Get-ProcessLines } | Where-Object { $_.Contains("$own/scan/reaper.ini") })
@@ -102,6 +110,8 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "when no process comes that is said, with the exit code of open ($($none.Why))" $true ($null -eq $none.Process -and $none.Why -ceq '0 processes with this configuration file, open ended with exit code 1')
         $two = & $start 'two' @{ FAKE_OPEN = 'two' }
         & $add "when two come neither is taken, and neither is ended ($($two.Why))" $true ($null -eq $two.Process -and $two.Why -clike '2 processes*' -and (& $idsOf "$own/two/reaper.ini").Split(' ').Count -eq 2)
+        $noOpen = & $start 'no-open' @{} @() @{ 'Get-OpenTool' = { '/no/such/tool' } }
+        & $add 'when open itself cannot be started that is said, and is no exception' $true ($null -eq $noOpen.Process -and $noOpen.Why -clike '*/no/such/tool*')
         $slow = & $start 'slow' @{ FAKE_OPEN = 'slow' }
         & $add "open that does not end is not taken for REAPER, though it carries the same path ($($slow.Why))" $true ($null -eq $slow.Process -and $slow.Why -ceq 'open did not end')
         $turn = @{ N = 0 }; $real = & $module { (Get-Item function:Get-ProcessLines).ScriptBlock }
@@ -124,6 +134,37 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         Stop-HarnessMacReaper $one.Process.Id (& $startOf $one.Process) $oneMark
         & $add 'the one that was started is ended, no other, and then it is gone' $false ($false -eq $still -and $one.Process.WaitForExit(5000) -and (Wait-HarnessMacGone $oneMark) -and (& $alive $scan.Process))
 
+        # ---- stopped half way, as by Ctrl+C: when open has not ended yet, when it never does, and when two have come
+        $stopIn = { param([string]$Name, [string]$Word)
+            $shell = [powershell]::Create()
+            $null = $shell.AddScript({ param($ModuleFile, $Place, $Name, $Option, $Word)
+                    Import-Module $ModuleFile
+                    & (Get-Module MacProcess) { param($Place, $Name)
+                        $script:OrphanSec = 2
+                        Set-Item function:script:Get-OpenTool ([scriptblock]::Create("'$Place/open'"))
+                        Set-Item function:script:Write-LeftBehind ([scriptblock]::Create("param(`$Text) [IO.File]::WriteAllText('$Place/$Name.left', `$Text)"))
+                    } $Place $Name
+                    $info = [Diagnostics.ProcessStartInfo]::new("$Place/Fake.app"); $info.Environment['FAKE_OPEN'] = $Word
+                    foreach ($element in $Option, "$Place/$Name/reaper.ini") { $info.ArgumentList.Add($element) }
+                    [IO.File]::WriteAllText("$Place/$Name.at", 'x')
+                    Start-HarnessMacReaper $info "$Option $Place/$Name/reaper.ini" 20 0.1 }).AddArgument($macStart.Module.Path).AddArgument($own).AddArgument($Name).AddArgument($switch).AddArgument($Word)
+            $before = & $opened
+            $null = $shell.BeginInvoke()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while ((& $opened) -eq $before -and $clock.Elapsed.TotalSeconds -lt 15) { Start-Sleep -Milliseconds 50 }
+            if ($Word -ceq 'two') { Start-Sleep -Milliseconds 700 }
+            $clock.Restart()
+            $shell.Stop(); $shell.Dispose()
+            if ($clock.Elapsed.TotalSeconds -gt 12) { return "the stop took $($clock.Elapsed.TotalSeconds) s" }
+            [IO.File]::Exists("$own/$Name.left") ? [IO.File]::ReadAllText("$own/$Name.left") : '' }
+        $lateSaid = & $stopIn 'stop-late' 'late'
+        & $add "stopped before REAPER was found: it is waited for and ended, and there is nothing to say ($lateSaid)" $true ($lateSaid -ceq '' -and (& $idsOf "$own/stop-late/reaper.ini") -ceq '' -and ([IO.File]::ReadAllLines("$own/seen"))[1] -ceq "$own/stop-late/reaper.ini")
+        $stuckSaid = & $stopIn 'stop-stuck' 'stuck'
+        $twoSaid = & $stopIn 'stop-two' 'two'
+        $left = 'stopped while REAPER was being started, and a REAPER with the private configuration may be running: '
+        & $add "stopped, and it cannot be told what came of it: that is said, and none of two is ended ($stuckSaid | $twoSaid)" $true (
+            $stuckSaid -ceq "${left}0 were found" -and $twoSaid -ceq "${left}2 were found" -and (& $idsOf "$own/stop-two/reaper.ini").Split(' ').Count -eq 2)
+
         # ---- Invoke-HarnessHost as a whole; the platform, the lock and the configuration are let through here, which no run is
         $launch = { param([string]$Name, [hashtable]$Words, [hashtable]$More)
             $itsIni = "$own/$Name/reaper.ini"
@@ -139,9 +180,13 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "one that takes too long is ended ($($late.Status))" $true ($late.Status -ceq 'Timeout' -and $late.StillRunning -eq $false -and (& $idsOf "$own/host-late/reaper.ini") -ceq '')
         $left = & $launch 'host-left' @{ FAKE_REAPER = 'scan' } @{ TimeoutSec = 1 }
         & $add "when a process it started is left behind it counts as still running ($($left.Status))" $true ($left.Status -ceq 'Timeout' -and $left.StillRunning -eq $true -and (& $idsOf "$own/host-left/reaper.ini") -cne '')
+        $gone = & $launch 'host-gone' @{ FAKE_REAPER = 'leave' } @{ TimeoutSec = 20 }
+        & $add "and when REAPER ended by itself ($($gone.Status))" $true ($gone.Status -ceq 'Exited' -and $gone.StillRunning -eq $true -and (& $idsOf "$own/host-gone/reaper.ini") -cne '')
         $lost = Invoke-WithOther $hostRun @{ 'Start-HarnessMacReaper' = { [pscustomobject]@{ Process = $null; Why = "0`nprocesses" } } } { & $launch 'host-lost' @{} @{ StartedList = $rows } }
         $fieldsOf = { param($Result) ($Result.PSObject.Properties.Name | Sort-Object) -join ' ' }
         & $add 'one that cannot be found counts as still running, with everything a launch says' $true ($lost.StillRunning -eq $true -and $lost.Pid -eq 0 -and $lost.Status -ceq 'Error' -and $lost.Error -ceq '0 processes' -and $rows.Count -eq 1 -and (& $fieldsOf $lost) -ceq (& $fieldsOf $quick))
+        $coded = Invoke-WithOther $hostRun @{ 'Start-HarnessMacReaper' = { [pscustomobject]@{ Process = [Diagnostics.Process]::Start('/bin/sh', '-c "exit 0"'); Why = '' } } } { & $launch 'host-coded' @{} @{ TimeoutSec = 20 } }
+        & $add 'none is taken from the system either, should it have one: nobody knows whose it is' $true ($coded.Status -ceq 'Exited' -and $null -eq $coded.ExitCode)
         $before = & $opened
         $shot = Get-Refusal { & $launch 'host-shot' @{} @{ Captures = @([pscustomobject]@{ Req = 'r'; Png = 'p'; Done = 'd'; Err = 'e' }) } }
         & $add 'shots of a window are refused before anything is started' $true ($shot -clike 'REFUSED: shots of a window are taken on Windows only' -and (& $opened) -eq $before)
