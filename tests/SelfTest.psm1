@@ -994,9 +994,9 @@ function Get-LockCases {
         $free = [Threading.Mutex]::new($false, $MutexName); $left = $false
         try { $got = try { $free.WaitOne(0) } catch [Threading.AbandonedMutexException] { $left = $true; $true }; if ($got) { $free.ReleaseMutex() }; $got -and -not $left } finally { $free.Dispose() } }
     $two = 'a', 'b' | ForEach-Object { "Local\ReaperHarness-selftest-$PID-wait-$_" }
-    $waiting = { param([double]$AtMost)
+    $waiting = { param([double]$AtMost, [string]$Prelude = '')
         $shell = [powershell]::Create()
-        $null = $shell.AddScript('param($Path, $Names, $AtMost) Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
+        $null = $shell.AddScript('param($Path, $Names, $AtMost) ' + $Prelude + 'Import-Module $Path; $l = Enter-HarnessLocks -Names $Names -TimeoutSeconds $AtMost; if ($l) { $l.Held.Count; Exit-HarnessLocks $l } else { "none" }').AddArgument((Join-Path $script:Src 'Locks.psm1')).AddArgument($two).AddArgument($AtMost)
         $job = $shell.BeginInvoke()
         $limit = [DateTime]::UtcNow.AddSeconds(60)
         while (-not $shell.Streams.Information.Count -and -not $job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
@@ -1005,7 +1005,7 @@ function Get-LockCases {
     try {
         $halt = & $waiting 1800
         $stopping = $halt.Shell.BeginStop($null, $null) # not Stop(), which would never return if this could not be stopped
-        $atOnce = $stopping.AsyncWaitHandle.WaitOne(20000)
+        $atOnce = $stopping.AsyncWaitHandle.WaitOne(5000)
         & $add 'locks: a run that waits for one says so, and Ctrl+C ends the wait at once and gives back the one it had already' $true ($halt.Said -clike "*another test holds $($two[1]); waiting for it, at most 30 min" -and $atOnce -and (& $givenBack $two[0]))
         $w = & $waiting 0.6
         $none = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
@@ -1014,6 +1014,28 @@ function Get-LockCases {
     $halt.Shell.EndStop($stopping); $halt.Shell.Dispose()
     $both = $w.Shell.EndInvoke($w.Job); $w.Shell.Dispose()
     & $add 'locks: the wait ends without the lock at its time limit, and with it as soon as that is given back' $true ("$none" -ceq 'none' -and "$both" -ceq '2' -and (& $givenBack $two[0]) -and (& $givenBack $two[1]))
+
+    # Both are held, and given back one after the other: the first after three seconds, when the second has less than a minute left
+    $holders = @($two | ForEach-Object { [Threading.Mutex]::new($false, $_) }); foreach ($h in $holders) { $null = $h.WaitOne() }
+    $freed = 0
+    try {
+        $w = & $waiting 63
+        Start-Sleep -Milliseconds 3300
+        $holders[0].ReleaseMutex(); $freed = 1
+        $limit = [DateTime]::UtcNow.AddSeconds(30)
+        while ($w.Shell.Streams.Information.Count -lt 2 -and -not $w.Job.IsCompleted -and [DateTime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+    } finally { foreach ($h in $holders | Select-Object -Skip $freed) { $h.ReleaseMutex() }; foreach ($h in $holders) { $h.Dispose() } }
+    $both = $w.Shell.EndInvoke($w.Job); $shownLines = @($w.Shell.Streams.Information | ForEach-Object { [string]$_ }); $w.Shell.Dispose()
+    & $add 'locks: a run that waits for one lock and then for another names each, with the time that is left' $true ("$both" -ceq '2' -and $shownLines.Count -eq 3 -and
+        $shownLines[0] -clike "*another test holds $($two[0]); waiting for it, at most 2 min" -and $shownLines[1] -clike "*another test holds $($two[1]); waiting for it, at most 1 min" -and $shownLines[2] -clike "*waited * s for $($two -join ', ')")
+
+    # A run that is stopped in the very moment it gets the last lock: its next line on the screen is an error then
+    $holder = [Threading.Mutex]::new($false, $two[1]); $null = $holder.WaitOne()
+    try { $w = & $waiting 60 'function global:Write-Host { if ("$args" -clike "*waited*") { throw "stopped" }; Write-Information "$args" }; '; Start-Sleep -Milliseconds 1200 }
+    finally { $holder.ReleaseMutex(); $holder.Dispose() }
+    $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
+    $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
+    & $add 'locks: a run that is stopped just when it has got the last one gives back all of them' $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
     $cases
 }
 
@@ -7685,7 +7707,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-LockCases' = 2; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
 }
