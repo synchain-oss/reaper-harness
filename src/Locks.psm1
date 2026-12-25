@@ -65,6 +65,7 @@ function Open-OneLock([string]$Full) {
 function Get-LockHome { [Environment]::GetFolderPath('UserProfile') } # of its own so that the self-test can stand in for it
 
 function Get-LockFilePath([string]$Full) {
+    if (-not (Test-HarnessLockName $Full)) { throw [System.InvalidOperationException]::new("USAGE: '$Full' is no name of a lock, so there is no file for it") }
     $folder = $script:FileFolder
     if (-not $folder) {
         $own = Get-LockHome
@@ -79,13 +80,31 @@ function Get-LockFilePath([string]$Full) {
 function Open-LockFile([string]$Path) {
     try {
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
-        [IO.File]::Open($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        [IO.FileStream]::new($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1) # 1: no buffer, so a write fails at once and not when it is closed
     } catch {
         $why = $_.Exception.GetBaseException()
         # What .NET hands on for a file that is locked: the number of the system, and it is another one on each
         $busy = $IsWindows ? -2147024864 : $IsMacOS ? 35 : 11
         if ($why.GetType() -ne [IO.IOException] -or $why.HResult -ne $busy) { throw [System.InvalidOperationException]::new("REFUSED: a lock file cannot be opened ($($why.GetType().Name))") }
     }
+}
+
+# The same, and proven to keep others out. A lock that keeps nobody out is none: file locks can be switched off for .NET, a
+# network drive may not have them, and the file may have been deleted and made again since. So it is opened once more, and
+# that has to be refused.
+function Open-ProvenLockFile([string]$Path) {
+    $first = Open-LockFile $Path
+    if (-not $first) { return }
+    $second = $null; $proven = $false
+    try {
+        $second = Open-LockFile $Path
+        if ($second) { throw [System.InvalidOperationException]::new('REFUSED: a lock file can be opened twice, so it locks nothing (a home directory on a network drive, or file locking switched off for .NET)') }
+        $proven = $true
+    } finally {
+        if ($second) { $second.Dispose() }
+        if (-not $proven) { $first.Dispose() }
+    }
+    $first
 }
 
 function Wait-OneLock($Single, [TimeSpan]$Span) {
@@ -95,25 +114,26 @@ function Wait-OneLock($Single, [TimeSpan]$Span) {
         return $Single.Got
     }
     $place = Get-LockFilePath $Single.Name
-    $Single.File = Open-LockFile $place
-    if (-not $Single.File) { [System.Threading.Thread]::Sleep($Span); $Single.File = Open-LockFile $place }
+    $Single.File = Open-ProvenLockFile $place
+    if (-not $Single.File) { [System.Threading.Thread]::Sleep($Span); $Single.File = Open-ProvenLockFile $place }
     if (-not $Single.File) { return $false }
     $Single.Got = $true
-    # A lock that keeps nobody out is none: file locks can be switched off for .NET, a network drive may not have them, and
-    # the file may have been deleted and made again since. So it is tried once more: that has to be refused
-    $second = Open-LockFile $place
-    if ($second) { $second.Dispose(); throw [System.InvalidOperationException]::new('REFUSED: a lock file can be opened twice, so it locks nothing (a home directory on a network drive, or file locking switched off for .NET)') }
     # What is written here is wiped when the lock is given back: found by the next one, its holder never got that far
     if ($Single.File.Length -gt 0) { Write-Abandoned $Single.Name }
-    $Single.File.SetLength(0)
-    $Single.File.Write([Text.Encoding]::ASCII.GetBytes("$PID`n"))
-    $Single.File.Flush()
+    try {
+        $Single.File.SetLength(0)
+        $Single.File.Write([Text.Encoding]::ASCII.GetBytes("$PID`n"))
+        $Single.File.Flush()
+    } catch { throw [System.InvalidOperationException]::new("REFUSED: a lock file cannot be written ($($_.Exception.GetBaseException().GetType().Name))") }
     $true
 }
 
 function Close-OneLock($Single) {
     if ($Single.Mutex) { try { if ($Single.Got) { $Single.Mutex.ReleaseMutex() } } finally { $Single.Mutex.Dispose() } }
-    elseif ($Single.File) { try { if ($Single.Got) { $Single.File.SetLength(0) } } finally { $Single.File.Dispose() } }
+    elseif ($Single.File) {
+        # A mark that cannot be wiped (a full disk) does no harm: the next one is told that this one did not get here
+        try { if ($Single.Got) { $Single.File.SetLength(0) } } catch { } finally { $Single.File.Dispose() }
+    }
 }
 
 # Takes every lock of the set in the given order; if the shared deadline passes before all are held, releases the
@@ -144,8 +164,8 @@ function Enter-HarnessLocks {
         # Not all of them, for whatever reason, Ctrl+C included: none is kept. From here to the caller's own try nobody
         # sees to that; it is a few instructions
         if (-not $all) {
-            if ($next) { Close-OneLock $next }
-            Exit-HarnessLocks ([pscustomobject]@{ Names = @(); Held = $held.ToArray(); Waited = 0 })
+            try { if ($next) { Close-OneLock $next } }
+            finally { Exit-HarnessLocks ([pscustomobject]@{ Names = @(); Held = $held.ToArray(); Waited = 0 }) }
         }
     }
     [pscustomobject]@{ Names = $Names; Held = $held.ToArray(); Waited = $sw.Elapsed.TotalSeconds }
@@ -157,7 +177,7 @@ function Exit-HarnessLocks {
     if ($null -eq $Lock) { return }
     $list = @($Lock.Held)
     for ($i = $list.Count - 1; $i -ge 0; $i--) {
-        try { Close-OneLock $list[$i] } catch { Write-Host "  [lock] error releasing $($list[$i].Name): $($_.Exception.Message)" }
+        try { Close-OneLock $list[$i] } catch { Write-Host "  [lock] error releasing $($list[$i].Name) ($($_.Exception.GetBaseException().GetType().Name))" } # its message can have a path in it
     }
 }
 
@@ -191,7 +211,7 @@ function Test-HarnessLockFree([Parameter(Mandatory)][string]$FullName) {
     # The name goes into a command line of the child, so only a name of the accepted form gets that far
     if (-not (Test-HarnessLockName $FullName)) { throw [System.InvalidOperationException]::new("USAGE: '$FullName' is not a full Local\ mutex name (Local\ followed by 1 to 100 of A-Z a-z 0-9 . _ -)") }
     if ($script:UseFiles) {
-        $file = Open-LockFile (Get-LockFilePath $FullName)
+        $file = Open-ProvenLockFile (Get-LockFilePath $FullName)
         if ($file) { $file.Dispose() }
         return $null -ne $file
     }

@@ -991,6 +991,7 @@ function Get-LockCases([string]$Tmp) {
     $pathOf = { param([string]$LockName) Join-Path $lockFolder ($LockName.Substring('Local\'.Length).ToLowerInvariant() + '.lock') }
     $open = { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }
     $were = & $kindNow @()
+    try {
     foreach ($fileKind in $false, $true) {
         $null = & $kindNow @($fileKind, $lockFolder)
         $kind = $fileKind ? 'lock files' : 'locks'
@@ -1046,6 +1047,15 @@ function Get-LockCases([string]$Tmp) {
         $why = try { $null = $w.Shell.EndInvoke($w.Job); '' } catch { $_.Exception.Message }
         $back = @($two | ForEach-Object { & $givenBack $_ }); $w.Shell.Dispose()
         & $add "${kind}: a run that is stopped just when it has got the last one gives back all of them" $true ($why -clike '*stopped*' -and $back.Count -eq 2 -and $back -notcontains $false)
+
+        # What Invoke-HarnessHost goes by before it starts REAPER: one real lock, and each thing a lock object says about it wrong once
+        $real = Enter-HarnessLocks -Names $two[0] -TimeoutSeconds 5 -Quiet
+        $says = { param([hashtable]$Instead) $entry = @{}; foreach ($part in $real.Held[0].PSObject.Properties) { $entry[$part.Name] = $part.Value }; foreach ($part in $Instead.get_Keys()) { $entry[$part] = $Instead[$part] }
+            Test-HarnessLockHeld -Lock ([pscustomobject]@{ Held = @([pscustomobject]$entry) }) -Name $two[0] }
+        $behind = $fileKind ? 'File' : 'Mutex'; $other = $fileKind ? 'Mutex' : 'File'
+        $believed = @(@{ Got = $false }, @{ Got = 'yes' }, @{ Name = $two[1] }, @{ $behind = $null }, @{ $behind = 'x' }, @{ $behind = $null; $other = $real.Held[0].$behind } | ForEach-Object { & $says $_ })
+        $asIs = & $says @{}; Exit-HarnessLocks $real; $believed += & $says @{}
+        & $add "${kind}: a lock object counts when it was got, for its own name, and with an open lock of this kind behind it, and only then ($($believed -join ' '))" $true ($asIs -and $believed.Count -eq 7 -and $believed -notcontains $true)
     }
 
     # ---- what only the files have; they are on since the loop above
@@ -1058,13 +1068,6 @@ function Get-LockCases([string]$Tmp) {
     Exit-HarnessLocks $first
     & $add 'lock files: one that is held is held for this process too and in any case, and is free once it is given back' $true ($first -and -not $again -and -not $busy -and $isHeld -and (Test-HarnessLockFree $name) -and -not (Test-HarnessLockHeld -Lock $first -Name $name))
     & $add 'lock files: names that differ only by case are one lock of the set, not two that wait for each other' $true ((Get-HarnessGuiLockSet -Extra 'Local\x-y', 'Local\X-Y').Count -eq 2)
-    $claimed = @{ Name = $name; Mutex = $null; File = $null; Got = $true }
-    $closed = & $open (Join-Path $lockFolder 'closed.lock'); $closed.Dispose()
-    $mutex = [Threading.Mutex]::new($false)
-    $believed = @($null, $closed, 'a file' | ForEach-Object { $claimed.File = $_; Test-HarnessLockHeld -Lock ([pscustomobject]@{ Held = @([pscustomobject]$claimed) }) -Name $name })
-    $claimed.File = $null; $claimed.Mutex = $mutex
-    $believed += Test-HarnessLockHeld -Lock ([pscustomobject]@{ Held = @([pscustomobject]$claimed) }) -Name $name; $mutex.Dispose()
-    & $add 'lock files: a lock object without an open file behind it holds nothing' $true ($believed.Count -eq 4 -and $believed -notcontains $true)
 
     # Another process has it, and is ended hard
     $child = Start-HarnessLockChild "if (-not (Enter-HarnessLocks -Names '$name' -TimeoutSeconds 5 -Quiet)) { exit 2 }; 'has it'; [Console]::Out.Flush(); Start-Sleep -Seconds 60"
@@ -1076,8 +1079,14 @@ function Get-LockCases([string]$Tmp) {
     & $add "lock files: another process keeps this one out; ended hard it leaves the lock to the next one, who is told ($heard)" $true ($heard -ceq 'has it' -and -not $free -and -not $none -and $overtaken -and $spoken.Count -eq 1 -and $spoken[0] -clike "*exited without releasing $name; taken over*" -and $quiet.Count -eq 0)
 
     # File locks that lock nothing, and a file that cannot be opened at all: neither may pass for a lock, or for one that is busy
-    $lockless = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-LockFile' { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'ReadWrite') } { & $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet } }
-    & $add 'lock files: where a second open is let in as well there is no lock, and that is refused' $true ($lockless -clike 'REFUSED: *locks nothing*' -and (& $givenBack $name))
+    $lockless = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-LockFile' { param([string]$Path) [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'ReadWrite') } { (& $threw { Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet }), (& $threw { Test-HarnessLockFree $name }) }
+    & $add 'lock files: where a second open is let in as well there is no lock, and that is refused, when it is only asked about too' $true ($lockless.Count -eq 2 -and -not @($lockless -cnotlike 'REFUSED: *locks nothing*').Count -and (& $givenBack $name))
+    # A full disk: the file opens, and cannot be written. The one taken before it has to be given back all the same
+    $onlyRead = { param([string]$Path) if (-not $Path.EndsWith('-full.lock')) { return [IO.File]::Open($Path, 'OpenOrCreate', 'ReadWrite', 'None') }; [IO.File]::WriteAllText($Path, ''); [IO.File]::Open($Path, 'Open', 'Read', 'None') }
+    $spoken = @(& { Invoke-WithModuleStub 'Enter-HarnessLocks' 'Open-ProvenLockFile' $onlyRead { & $threw { Enter-HarnessLocks -Names $name, "$name-full" -TimeoutSeconds 5 -Quiet } } } 6>&1 | ForEach-Object { [string]$_ })
+    & $add "lock files: one that cannot be written is refused, by a message without its path, and the one before it is given back ($($spoken.Count) line)" $true ($spoken.Count -eq 1 -and $spoken[0] -clike '*cannot be written*' -and -not "$spoken".Contains($Tmp) -and (& $givenBack $name) -and (Test-HarnessLockFree $name))
+    $outside = & $threw { Enter-HarnessLocks -Names 'Local\../outside' -TimeoutSeconds 0 -Quiet }
+    & $add 'lock files: a name that is none does not lead to a file elsewhere' $true ($outside -clike 'USAGE:*' -and -not [IO.File]::Exists((Join-Path $Tmp 'outside.lock')))
     $null = [IO.Directory]::CreateDirectory((& $pathOf "$name-dir"))
     $unopened = & $threw { Enter-HarnessLocks -Names "$name-dir" -TimeoutSeconds 5 -Quiet }; $untold = & $threw { Test-HarnessLockFree "$name-dir" }
     $flat = Join-Path $Tmp 'flat'; [IO.File]::WriteAllText($flat, '')
@@ -1091,7 +1100,7 @@ function Get-LockCases([string]$Tmp) {
     $null = Invoke-WithModuleStub 'Enter-HarnessLocks' 'Get-LockHome' { $home2 }.GetNewClosure() { Exit-HarnessLocks (Enter-HarnessLocks -Names $name -TimeoutSeconds 5 -Quiet) }
     & $add 'lock files: they are in .reaper-harness/locks of the home directory, stay there, and without a home directory there is no lock' $true (
         @($homeless -clike 'REFUSED: there is no home directory*').Count -eq 2 -and @(Get-ChildItem -LiteralPath (Join-Path $home2 '.reaper-harness/locks') -Force).Name -ceq "reaperharness-selftest-$PID-file.lock")
-    $null = & $kindNow $were
+    } finally { $null = & $kindNow $were } # the groups after this one run in the same process
     & $add 'the harness takes named mutexes on Windows and locked files elsewhere' $false ($were[0] -eq (-not $IsWindows))
     $cases
 }
@@ -7815,7 +7824,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 # that threw, or whose cases became lines that did not run is red, in the full self-test too: a green run off Windows
 # must not come from less and less being run. Raise a number with the cases it counts; lower it only on purpose.
 $script:PortableGroups = [ordered]@{
-    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 17; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
+    'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153

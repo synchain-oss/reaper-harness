@@ -241,7 +241,7 @@ Exit-HarnessLocks $otherOnly
 $released = Enter-HarnessLocks -Names @($standInGui) -TimeoutSeconds 5 -Quiet
 Exit-HarnessLocks $released
 Write-Case 'lock: a lock object already released is refused' $true (& $refusedLock $released)
-Write-Case 'lock: an object that only names the default lock is refused (no mutex behind it, or nothing held at all)' $true ((& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @() })) -and (& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @([pscustomobject]@{ Name = $standInGui; Mutex = $null }) })) -and (& $refusedLock 'a string') -and (& $refusedLock @{ Held = @() }) -and (& $refusedLock ([pscustomobject]@{ Held = @('x') })))
+Write-Case 'lock: an object that only names the default lock is refused (no mutex behind it, or nothing held at all)' $true ((& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @() })) -and (& $refusedLock ([pscustomobject]@{ Names = @($standInGui); Held = @([pscustomobject]@{ Name = $standInGui; Mutex = $null; File = $null; Got = $true }) })) -and (& $refusedLock 'a string') -and (& $refusedLock @{ Held = @() }) -and (& $refusedLock ([pscustomobject]@{ Held = @('x') })))
 $bothHeld = Enter-HarnessLocks -Names @($otherName, $standInGui) -TimeoutSeconds 5 -Quiet
 $run = Invoke-HarnessHost -ReaperExe 'stand-in' -Lock $bothHeld -TimeoutSec 30 -Launcher (New-StandIn 'exit 0' @{})
 Exit-HarnessLocks $bothHeld
