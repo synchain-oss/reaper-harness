@@ -36,6 +36,18 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
+Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run:
+
+- The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be anywhere in
+  `~/Library`, `~/Desktop`, `~/Documents` or `~/Downloads`: macOS asks the user before a program may read the last three,
+  and a REAPER that is not let in does not find its private configuration and uses the default one. It has to be on the
+  volume of the home directory, so not on an external, a network or an image drive. All of that is asked of the path as
+  given and after expanding links, by path without regard to case and by file identity (volume and inode), and what
+  cannot be read is refused. Hard links and symbolic links in it are refused as on Windows. *Cases: `mac files:`.*
+- `~` is the home directory macOS has for the account. A `HOME` that leads to another directory is refused: REAPER gets
+  it too, and which of the two it would use for its default resource directory is not known. *Cases: `mac files:`.*
+- The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
+
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
 preview stays within these limits. The self-test cases behind them start with `luna run:`, `luna-tools:`, `luna judge:`,
 `luna config:` or `wiring:`; none of them can reach a real LUNA, because a run only takes the pinned luna-tools as its
@@ -178,8 +190,8 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   without `Local\`. A named mutex of .NET would only exclude within one terminal window there. The kernel gives such a
   lock back too when its holder is killed. A lock that would keep nobody out (file locks switched off for .NET, a network
   drive without them) is found by opening the file a second time and refused, and so is a lock file that cannot be
-  opened: neither counts as free or as busy. The files are never deleted. Runs of another user, or with another `HOME`,
-  are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
+  opened or written: neither counts as free or as busy. The files are never deleted. Runs of another user, or with
+  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
   marker is checked again while holding the locks, right before each launch. Use it to pause automated runs while
   someone is testing on the machine by hand.
