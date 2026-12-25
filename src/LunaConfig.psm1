@@ -21,6 +21,7 @@ $script:BundlePattern = '\A[^\\/:*?"<>|\u0000-\u001f]{1,120}\.vst3\z'
 # LUNA's own name for a plugin. It becomes an argument of luna-tools, which reads one that starts with a dash as an option
 $script:LunaIdPattern = '\A(?!-)\P{Cc}{1,200}\z'
 $script:SourceFormats = 'pcm16', 'pcm24', 'pcm32', 'float32' # what luna-tools takes: our own reader knows float64 too
+$script:MaxFileSeconds = 600 # as for a source file of a REAPER suite; every export is as long, and is read into memory whole
 
 function Test-LunaNumber($Value, [double]$Low, [double]$High) { ($Value -is [long] -or $Value -is [double]) -and $Value -ge $Low -and $Value -le $High }
 function Test-LunaText($Value, [string]$Pattern) { $Value -is [string] -and $Value -cmatch $Pattern }
@@ -62,8 +63,11 @@ function Get-LunaSource($Node, [string]$ConfigDir, [Collections.Generic.List[str
     $header = try { Read-HarnessWavHeader $real } catch { $null }
     if ($null -eq $header -or $header.Frames -lt 1) { $Problems.Add('config.source.file: is not a WAV file with samples in it'); return }
     if ($header.Format -cnotin $script:SourceFormats) { $Problems.Add("config.source.file: is $($header.Format), and has to be 16, 24 or 32 bit integer or 32 bit float"); return }
-    if (-not (Test-LunaWavEnd $real)) { $Problems.Add('config.source.file: has something behind its samples that is cut off or is no part of a WAV file, which luna-tools refuses; export the file again'); return }
-    [pscustomobject]@{ Seconds = $header.Frames / [double]$header.Rate; File = $real; Sha256 = Get-HarnessSha256 $real }
+    if ($header.Frames / [double]$header.Rate -gt $script:MaxFileSeconds) { $Problems.Add("config.source.file: is longer than $($script:MaxFileSeconds) s"); return }
+    # The file can be gone or locked by now. That is a problem like the others, without the text of the error, which has the path
+    try { $whole = Test-LunaWavEnd $real; $sha = Get-HarnessSha256 $real } catch { $Problems.Add('config.source.file: cannot be read to its end'); return }
+    if (-not $whole) { $Problems.Add('config.source.file: has something behind its samples that is cut off or is no part of a WAV file, which luna-tools refuses; export the file again'); return }
+    [pscustomobject]@{ Seconds = $header.Frames / [double]$header.Rate; File = $real; Sha256 = $sha }
 }
 
 # SourceSec: the length of the source, $null when that has a problem of its own
@@ -87,11 +91,12 @@ function Get-LunaCheck($Node, [string]$At, $Known, $SourceSec, [Collections.Gene
         $expected.silent = $true
     }
     foreach ($k in 'repeatIdentical', 'silent', 'realtime') { if ($Node.Contains($k) -and $Node[$k] -isnot [bool]) { $Problems.Add("$At.${k}: must be true or false") } }
-    if (-not (Test-LunaNumber (& $given 'realtimeHeadSec' 0L) 0 5)) { $Problems.Add("$At.realtimeHeadSec: must be a number from 0 to 5") }
-    elseif ($null -ne $SourceSec -and (& $given 'realtimeHeadSec' 0L) -ge $SourceSec) { $Problems.Add("$At.realtimeHeadSec: must be shorter than the source, or nothing is left to compare") }
+    $headSec = $Node.Contains('realtimeHeadSec') ? $Node['realtimeHeadSec'] : 0.0 # as the plugins above: [0.5] is no number
+    if (-not (Test-LunaNumber $headSec 0 5)) { $Problems.Add("$At.realtimeHeadSec: must be a number from 0 to 5") }
+    elseif ($null -ne $SourceSec -and $headSec -ge $SourceSec) { $Problems.Add("$At.realtimeHeadSec: must be shorter than the source, or nothing is left to compare") }
     [pscustomobject]@{
         Id = $Node['id']; Plugins = $ids; Expect = $expected; RepeatIdentical = (& $given 'repeatIdentical' $true)
-        Realtime = (& $given 'realtime' $false); RealtimeHeadSec = (& $given 'realtimeHeadSec' 0.0)
+        Realtime = (& $given 'realtime' $false); RealtimeHeadSec = $headSec
     }
 }
 
@@ -122,7 +127,8 @@ function Test-HarnessLunaConfigData {
             $checks = @(for ($i = 0; $i -lt $list.Count; $i++) { Get-LunaCheck $list[$i] "config.checks[$i]" $named ($source ? $source.Seconds : $null) $bad })
             foreach ($twice in @($checks | Group-Object -Property Id -CaseSensitive | Where-Object { $_.Name -and $_.Count -gt 1 })) { $bad.Add("config.checks: the id '$($twice.Name)' is used more than once") }
             $used = @($checks | ForEach-Object { $_.Plugins })
-            foreach ($id in $named.get_Keys()) { if ($id -cnotin $used) { $bad.Add("config.plugins.${id}: no check uses it") } }
+            $complete = $checks.Count -eq $list.Count # one that is no object is left out, and what it was to use is not known
+            foreach ($id in $named.get_Keys()) { if ($complete -and $id -cnotin $used) { $bad.Add("config.plugins.${id}: no check uses it") } }
         }
     }
     [pscustomobject]@{ Problems = $bad.ToArray(); Config = ($bad.Count ? $null : [pscustomobject]@{ Source = $source; Plugins = $plugins; Checks = $checks }) }

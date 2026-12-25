@@ -21,6 +21,7 @@ function Get-LunaConfigCases([Parameter(Mandatory)][string]$Tmp) {
     # A header and no samples
     [IO.File]::WriteAllBytes((Join-Path $dir 'empty.wav'), [Convert]::FromHexString('524946462400000057415645666D74201000000001000100401F0000803E0000020010006461746100000000'))
     [IO.File]::WriteAllText((Join-Path $dir 'text.wav'), 'no WAV')
+    foreach ($long in 600, 601) { Write-HarnessWav -Path (Join-Path $dir "$long.wav") -Rate 1000 -Samples ([double[]]::new($long * 2000)) }
     foreach ($format in 'pcm16', 'pcm24', 'pcm32', 'float32', 'float64') { Write-HarnessWav -Path (Join-Path $dir "$format.wav") -Rate 8000 -Format $format -Samples ([double[]]::new(8000)) }
     # The same WAV with something behind its samples: a whole part of odd length and its filling byte, one that was cut off, the
     # tag some programs append, which is no part of a WAV file, and a few bytes too few to be anything
@@ -53,6 +54,12 @@ function Get-LunaConfigCases([Parameter(Mandatory)][string]$Tmp) {
     $behind = @('whole.wav', 'few.wav' | ForEach-Object { $wavName = $_; & $check { param($r) $r.source = @{ file = $wavName }; $r.checks[0].realtimeHeadSec = 0.4 } })
     & $add 'a source with whole parts behind its samples is fine, and its hash comes along; a generated one has none' $false (
         -not @($behind | Where-Object { $_.Problems.Count }) -and $behind[0].Config.Source.Sha256 -ceq (Get-FileHash -LiteralPath (Join-Path $dir 'whole.wav')).Hash.ToLowerInvariant() -and $null -eq $c.Source.Sha256)
+    & $add 'a source of ten minutes is fine' $false ((& $check { param($r) $r.source = @{ file = '600.wav' } }).Problems.Count -eq 0)
+    $module = (Get-Command Read-HarnessLunaConfig).Module
+    $original = & $module { ${function:Test-LunaWavEnd} }
+    & $module { ${function:script:Test-LunaWavEnd} = { param($Path) throw "$Path is locked" } }
+    try { $gone = (& $check { param($r) $r.source = @{ file = 'whole.wav' }; $r.extra = 1 }).Problems -join '|' } finally { & $module { param($f) ${function:script:Test-LunaWavEnd} = $f } $original }
+    & $add 'a source that cannot be read any more after its header is one problem among the others, without its path' $true ($gone -ceq "config: unknown key 'extra'|config.source.file: cannot be read to its end")
     # One change each, and exactly the one problem it makes
     foreach ($row in @(
             @('another schema', { param($r) $r.schema = 'luna-preview-2' }, "config.schema: must be 'luna-preview-1'"), @('a schema in a list', { param($r) $r.schema = @('luna-preview-1') }, 'config.schema: must be*')
@@ -78,6 +85,7 @@ function Get-LunaConfigCases([Parameter(Mandatory)][string]$Tmp) {
             @('one below -300 dB', { param($r) $r.checks[0].expect.changedAtLeastDb = -301 }, 'config.checks(0).expect.changedAtLeastDb: must*'), @('silent where nothing has to change', { param($r) $r.checks[1].silent = $true }, 'config.checks(1).silent: only goes with*')
             @('repeatIdentical as text', { param($r) $r.checks[1].repeatIdentical = 'false' }, 'config.checks(1).repeatIdentical: must be true or false'), @('silent as text', { param($r) $r.checks[0].silent = 'true' }, 'config.checks(0).silent: must be true or false')
             @('a skipped head as long as the source', { param($r) $r.source.seconds = 2; $r.checks[0].realtimeHeadSec = 2 }, 'config.checks(0).realtimeHeadSec: must be shorter than the source*'), @('one longer than a source that is a file', { param($r) $r.source = @{ file = 'in.wav' } }, 'config.checks(0).realtimeHeadSec: must be shorter than the source*')
+            @('a skipped head in a list', { param($r) $r.checks[0].realtimeHeadSec = @(0.5) }, 'config.checks(0).realtimeHeadSec: must be a number*'), @('a source of more than ten minutes', { param($r) $r.source = @{ file = '601.wav' } }, 'config.source.file: is longer than 600 s'), @('a check that is no object, and nothing about the plugins only it may use', { param($r) $r.checks = @(1) }, 'config.checks(0): must be an object')
             @('a switch as text', { param($r) $r.checks[1].realtime = 'true' }, 'config.checks(1).realtime: must be true or false'), @('6 s of skipped head', { param($r) $r.checks[0].realtimeHeadSec = 6 }, 'config.checks(0).realtimeHeadSec: must*'))) {
         $why = (& $check $row[1]).Problems -join '|'
         & $add "$($row[0]) is a problem ($why)" $true ($why.Replace('[', '(').Replace(']', ')') -clike $row[2] -and $why.Split('|').Count -eq $row[2].Split('|').Count)
