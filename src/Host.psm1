@@ -300,20 +300,23 @@ function Invoke-HarnessHost {
     $watched = $false # a stopped pipeline (Ctrl+C) runs no catch, only the finally below
     $startedUtc = [DateTime]::UtcNow # taken before the start: files written by this launch are never older
     $mark = $cfgArgs[2..3] -join ' ' # how REAPER is told from every other process where it is started through open
-    $mac = ($IsWindows -or $Launcher) ? $null : (Start-HarnessMacReaper $psi $mark)
-    if ($mac -and -not $mac.Process) {
-        return [pscustomobject]@{
-            Status = 'Error'; ExitCode = $null; Seconds = [math]::Round(([DateTime]::UtcNow - $startedUtc).TotalSeconds, 1); Pid = 0; StartedUtc = $startedUtc; ExitedUtc = [DateTime]::UtcNow
-            Modal = $null; Dismissed = @(); Windows = @(); Marks = [ordered]@{}; SampleLost = @(); Modules = @{}; ModuleScans = 0
-            PluginModules = @(); StillRunning = $true; Error = ($mac.Why -replace '\s+', ' '); CaptureStopped = $null
-        }
-    }
-    $proc = $Launcher ? (& $Launcher $psi) : ($mac ? $mac.Process : [Diagnostics.Process]::Start($psi))
-    $ownPid = $proc.Id
-    $ownStart = Get-HarnessProcessStartUtc $proc
+    $mac = $null; $proc = $null; $ownPid = 0; $ownStart = $null
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    if ($null -ne $StartedList) { $StartedList.Add([pscustomobject]@{ Pid = $ownPid; StartUtc = $ownStart }) }
     try {
+        # The start is in here too: nothing may come between it and the finally
+        $mac = ($IsWindows -or $Launcher) ? $null : (Start-HarnessMacReaper $psi $mark)
+        if ($mac -and -not $mac.Process) {
+            $watched = $true
+            return [pscustomobject]@{
+                Status = 'Error'; ExitCode = $null; Seconds = [math]::Round(([DateTime]::UtcNow - $startedUtc).TotalSeconds, 1); Pid = 0; StartedUtc = $startedUtc; ExitedUtc = [DateTime]::UtcNow
+                Modal = $null; Dismissed = @(); Windows = @(); Marks = [ordered]@{}; SampleLost = @(); Modules = @{}; ModuleScans = 0
+                PluginModules = @(); StillRunning = $true; Error = ($mac.Why -replace '\s+', ' '); CaptureStopped = $null
+            }
+        }
+        $proc = $Launcher ? (& $Launcher $psi) : ($mac ? $mac.Process : [Diagnostics.Process]::Start($psi))
+        $ownPid = $proc.Id
+        $ownStart = Get-HarnessProcessStartUtc $proc
+        if ($null -ne $StartedList) { $StartedList.Add([pscustomobject]@{ Pid = $ownPid; StartUtc = $ownStart }) }
         # The PID cannot name another process while the service runs: $proc holds the handle of the process started here
         # until after the stop below, and Windows does not hand out the number of a process while a handle to it is open.
         # The service checks the start time as well, and leaves by itself once the process is gone or at its deadline
@@ -368,13 +371,17 @@ function Invoke-HarnessHost {
         }
         $watched = $true
     } catch {
+        if (-not $proc) { throw } # nothing was started
         # The process runs on and nobody else knows it: treated like a timeout below, and the status says what happened
         $status = 'Error'
         $hostError = $_.Exception.Message -replace '\s+', ' '
         $watched = $true
     } finally {
         try {
-            if ($status -or -not $watched) {
+            if ($mac -and -not $proc) { $proc = $mac.Process }
+            if ($proc -and ($status -or -not $watched)) {
+                $ownPid = $proc.Id # stopped right after the start, neither is known yet
+                if ($mac -and $null -eq $ownStart) { $ownStart = Get-HarnessProcessStartUtc $proc }
                 # Only the PID started here is ever ended. A stop that fails is not judged here: what counts is whether the
                 # process is still there afterwards, so a failed stop of a live process shows up below and one that had
                 # already exited is no failure
@@ -382,7 +389,7 @@ function Invoke-HarnessHost {
                 $stillRunning = -not $proc.WaitForExit(5000)
             }
             # One that ended by itself can leave a process of its own behind as well
-            if ($mac -and -not $stillRunning -and $proc.HasExited) { $stillRunning = try { -not (Wait-HarnessMacGone $mark) } catch { $true } }
+            if ($mac -and $proc -and -not $stillRunning -and $proc.HasExited) { $stillRunning = try { -not (Wait-HarnessMacGone $mark) } catch { $true } }
             if ($stillRunning -and -not $watched) { Write-LeftRunning "stopped, but the REAPER this run started (process $ownPid) or a process it had started may still be running" }
         } finally {
             # After the process has exited or was ended, whatever ended the watch (a stopped pipeline too): a PrintWindow

@@ -6128,7 +6128,7 @@ function Get-WiringCases([string]$RepoRoot) {
     # Shots of a held window: the service is made, started and stopped by the host alone, around the process it started
     $hostFnText = ([System.Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'src/Host.psm1'), [ref]$null, [ref]$null)).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-HarnessHost' }, $true).Extent.Text
     $procAt = $hostFnText.IndexOf('$proc = $Launcher ?')
-    $watchAt = $hostFnText.IndexOf("`n    try {", [Math]::Max(0, $procAt))
+    $watchAt = $hostFnText.LastIndexOf("`n    try {", [Math]::Max(0, $procAt))
     $newAt = $hostFnText.IndexOf('[HarnessCapture]::new(')
     $startAt = $hostFnText.IndexOf('$service.Start()')
     $killAt = $hostFnText.IndexOf('$stillRunning = -not $proc.WaitForExit(5000)')
@@ -6137,8 +6137,8 @@ function Get-WiringCases([string]$RepoRoot) {
     $ownFiles = @(@(Get-ChildItem -LiteralPath (Join-Path $RepoRoot 'src') -Filter '*.psm1') + @(Get-Item (Join-Path $RepoRoot 'run.ps1'), (Join-Path $RepoRoot 'doctor.ps1'), (Join-Path $RepoRoot 'report.ps1'), (Join-Path $RepoRoot 'luna.ps1')))
     $printers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName).Contains('PrintWindow(') } | ForEach-Object { $_.Name })
     $makers = @($ownFiles | Where-Object { $_.Name -cne 'Capture.psm1' -and [IO.File]::ReadAllText($_.FullName) -cmatch '\[HarnessCapture\]::new|\.Start\(\)' } | ForEach-Object { $_.Name })
-    & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, inside its watch after the process start, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
-        $procAt -gt 0 -and $procAt -lt $watchAt -and $watchAt -lt $newAt -and $newAt -lt $startAt -and $startAt -lt $killAt -and $killAt -lt $stopAt -and $stopAt -lt $doneAt -and
+    & $add "wiring: the capture service is made and started only by Invoke-HarnessHost, after the process start, which is inside the watch as well, and stopped in a finally after the kill, before the result; nothing else calls PrintWindow ($($makers -join ', '); $($printers -join ', '))" $true (
+        $watchAt -gt 0 -and $watchAt -lt $procAt -and $hostFnText.IndexOf("`n    }", $watchAt) -gt $newAt -and $procAt -lt $newAt -and $newAt -lt $startAt -and $startAt -lt $killAt -and $killAt -lt $stopAt -and $stopAt -lt $doneAt -and
         $hostFnText.Substring($killAt, $stopAt - $killAt) -cmatch '\} finally \{' -and @([regex]::Matches($hostFnText, '\[HarnessCapture\]::new\(')).Count -eq 1 -and
         ($makers -join ',') -ceq 'Host.psm1' -and $printers.Count -eq 0)
     $serviceArgs = '[HarnessCapture]::new([uint32]$ownPid, [long]($startUtc ? $startUtc.ToFileTimeUtc() : 0), $script:PluginOnlyWindow, [string[]]@($Captures.Req), [string[]]@($Captures.Png),' +
@@ -7826,7 +7826,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 13
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 14
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 6 : 30) # nor a process list or programs like these
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153

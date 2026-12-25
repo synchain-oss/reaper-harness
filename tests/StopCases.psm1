@@ -120,12 +120,14 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
         $shell = [powershell]::Create()
         $null = $shell.AddScript({ param($HostFile, $Program, $Note, $Started, $Kind, $Does)
                 Import-Module $HostFile
-                & (Get-Module Host) { param($Note)
+                & (Get-Module Host) { param($Note, $Started, $Kind)
                     Set-Item function:script:Test-HarnessLockHeld { $true }
                     Set-Item function:script:Get-HarnessCfgArgument { 'no.ini' }
                     Set-Item function:script:Write-LeftRunning ([scriptblock]::Create("param(`$note) [IO.File]::AppendAllText('$Note', `$note)"))
-                } $Note
-                $more = ($Kind -ceq 'watched') ? @{} : @{ Stopper = [scriptblock]::Create("[IO.File]::AppendAllText('$Note', 'asked to end it. ')") }
+                    # The first thing asked after the start: the stop comes while it is being answered
+                    if ($Kind -ceq 'early') { $script:known = $Started; Set-Item function:script:Get-HarnessProcessStartUtc { param($Process) $script:known.Add([pscustomobject]@{ Pid = $Process.Id }); [Threading.Thread]::Sleep(2000) } }
+                } $Note $Started $Kind
+                $more = ($Kind -cin 'watched', 'early') ? @{} : @{ Stopper = [scriptblock]::Create("[IO.File]::AppendAllText('$Note', 'asked to end it. ')") }
                 Invoke-HarnessHost -ReaperExe $Program -TimeoutSec 60 -StartedList $Started -Launcher {
                     $info = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath); $info.UseShellExecute = $false; $info.CreateNoWindow = $true
                     foreach ($element in '-NoProfile', '-Command', $Does) { $info.ArgumentList.Add($element) }
@@ -143,6 +145,8 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
         [pscustomobject]@{ Ran = [bool]$ran; Gone = [bool]$gone; Pid = $rows.Count ? $rows[0].Pid : 0; Note = (Test-Path -LiteralPath $noteFile) ? [IO.File]::ReadAllText($noteFile) : '' } }
     $cut = & $watch 'watched' 'Start-Sleep 60'
     & $add "a run stopped while REAPER runs ends the REAPER it started ($($cut.Ran) $($cut.Gone) $($cut.Note))" $true ($cut.Ran -and $cut.Gone -and $cut.Note -ceq '')
+    $early = & $watch 'early' 'Start-Sleep 60'
+    & $add "also when it is stopped right after the start, before the watch ($($early.Ran) $($early.Gone) $($early.Note))" $true ($early.Ran -and $early.Gone -and $early.Note -ceq '')
     $held = & $watch 'held' 'Start-Sleep 60'
     & $add 'and says so when that REAPER could not be ended' $true ($held.Ran -and -not $held.Gone -and $held.Note -ceq "asked to end it. stopped, but the REAPER this run started (process $($held.Pid)) or a process it had started may still be running")
     $short = & $watch 'short' 'Start-Sleep 1'
