@@ -288,7 +288,8 @@ file was written.
 After Ctrl+C, `run.ps1` (the self-test included), `doctor.ps1` and `report.ps1` print `INCOMPLETE: stopped before it was
 finished` and exit 2; a run that had printed its verdict already keeps the code of the verdict. That is the exit code of
 a PowerShell started for the script (`pwsh run.ps1 ...`). At a prompt, or in a script of yours that calls them, PowerShell
-stops your command as well and does not set `$LASTEXITCODE`: go by the last line there.
+stops your command as well and does not set `$LASTEXITCODE`: go by the last line there. A REAPER the run had started is
+ended. When that fails, a line before the last one names the process.
 
 ## Acceptance report
 

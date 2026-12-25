@@ -41,6 +41,8 @@ INCOMPLETE (exit code 2), see Fixed.
 
 - `run.ps1`, its self-test, `doctor.ps1` and `report.ps1` end with exit code 2 when they are stopped with Ctrl+C before
   they came to a verdict. They ended with 0, which means PASS.
+- Ctrl+C during a run ends the REAPER that run had started, or says which process may still be running. Before, REAPER
+  stayed open.
 - A run whose modules hand back no exit code says INCOMPLETE and ends with 2. It ended with 0.
 - An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
   error (exit 2).
