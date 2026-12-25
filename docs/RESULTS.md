@@ -97,7 +97,7 @@ A scenario run's `selection` has these fields.
 
 | field | type | |
 |---|---|---|
-| `id` | string | scenario id, after matrix and variant expansion; `learn` for the learn launch (first, when any scenario needs it), `learn.1` … `learn.<n>` when learning took several launches ([`learnBatchSize`](CONFIG.md#limits)), one row each; `params` (last) in a [parameter listing](#parameter-listing); `classes` (the only one but `round-error`) in a [class listing](#class-listing); `round-error` (kind `internal`, last) when the round stopped on an unexpected error. A scenario that did not run for want of learned blocks says why and names the learn row: `not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)` |
+| `id` | string | scenario id, after matrix and variant expansion; `learn` for the learn launch (first, when any scenario needs it), `learn.1` … `learn.<n>` when learning took several launches ([`learnBatchSize`](CONFIG.md#limits)), one row each; `params` (last) in a [parameter listing](#parameter-listing); `classes` (the only one but `round-error`) in a [class listing](#class-listing); `round-error` (kind `internal`, last) when the round stopped on an unexpected error; `crash-report` (kind `internal`, last, only on macOS) when macOS wrote a crash report about REAPER after the last launch had been looked at. A scenario that did not run for want of learned blocks says why and names the learn row: `not run: learning the plugin blocks it needs did not succeed (see the learn.2 row)` |
 | `kind` | string | the scenario's kind; `learn`, `internal`, `params` and `classes` are the kinds of the rows the tool writes itself, which no scenario has |
 | `status` | string | `PASS`, `FAIL` or `INCOMPLETE` |
 | `seconds` | number | |

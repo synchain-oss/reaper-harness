@@ -27,6 +27,7 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacProcess.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Json.psm1') -ErrorAction Stop
@@ -42,6 +43,7 @@ Import-Module (Join-Path $PSScriptRoot 'Renders.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Probe.psm1') -ErrorAction Stop
 
 $script:LabelPattern = '^[0-9A-Za-z._-]{1,40}$'
+$script:LateCrashSec = 5 # not measured yet: how long macOS takes to write a crash report
 
 # Where the installer of REAPER puts it, the default of -ReaperExe. The entry scripts ask for it in their body, never in
 # param(): ProgramFiles is a variable of Windows, and a default that throws there ends the script before it can say why.
@@ -804,6 +806,12 @@ function Invoke-HarnessSuite {
                 # resource directory and the processes of this round
                 $brokenRound = $true
                 $row = [ordered]@{ id = 'round-error'; kind = 'internal'; status = 'INCOMPLETE'; seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); detail = (Hide-HarnessPaths "the round stopped on an unexpected error: $($_.Exception.Message -replace '\s+', ' ')") }
+                $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
+                $rows.Add($row)
+                Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
+            }
+            if ((Test-HarnessMac) -and $ctx.Launches -and (Wait-HarnessMacCrash $script:LateCrashSec)) {
+                $row = [ordered]@{ id = 'crash-report'; kind = 'internal'; status = 'INCOMPLETE'; seconds = 0; detail = 'macOS wrote a crash report about REAPER after the last launch of this round had been looked at' }
                 $row | Add-Member -NotePropertyName AuxiliaryRow -NotePropertyValue $true
                 $rows.Add($row)
                 Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)

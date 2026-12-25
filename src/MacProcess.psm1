@@ -13,6 +13,7 @@
 #   Get-HarnessMacLoadedFiles   the program files and libraries a process has loaded, $null when that cannot be told
 #   Test-HarnessMacCrash     whether macOS wrote a crash report about REAPER since this was asked the last time, $null when
 #                            that cannot be told
+#   Wait-HarnessMacCrash     the same for the last launch of a round, which no other comes after: it waits some seconds
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,14 @@ function Test-HarnessMacCrash {
     $script:KnownReports = $names
     if ($null -eq $earlier) { return $null }
     [bool]@($names | Where-Object { $_ -cnotin $earlier }).Count
+}
+function Wait-HarnessMacCrash([double]$Sec) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-HarnessMacCrash)) {
+        if ($clock.Elapsed.TotalSeconds -ge $Sec) { return $false }
+        Start-Sleep -Milliseconds 500
+    }
+    $true
 }
 
 $script:OrphanSec = 5
@@ -159,4 +168,4 @@ function Get-HarnessMacLoadedFiles([int]$Id) {
     , $files
 }
 
-Export-ModuleMember -Function Test-HarnessMacCrash, Get-HarnessMacLoadedFiles, Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone
+Export-ModuleMember -Function Test-HarnessMacCrash, Wait-HarnessMacCrash, Get-HarnessMacLoadedFiles, Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone

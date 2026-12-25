@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 #
-# Self-test cases of a run as macOS would have it: which scenarios it may have, and the sound device REAPER is given.
+# Self-test cases of a run as macOS would have it: which scenarios it may have, the sound device REAPER is given, and whole
+# runs of the entry scripts against a made-up REAPER.app (not on Windows; the time they take is mostly that of starting pwsh).
 #   Get-MacRunCases -Tmp <scratch>     returns { Label; Bad; Passed }
 
 Set-StrictMode -Version Latest
@@ -67,6 +68,67 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a scenario sets its rate and block size where they are those of the silent device, and never the ones of a real one ($onMac)" $true (
         $onWindows.StartsWith('audioconfig/mode=4 audioconfig/dummy_srate=44100 audioconfig/dummy_blocksize=256 REAPER/promptendrec=0 ') -and
         $onMac.StartsWith('REAPER/coreaudioindevnew=<none> REAPER/coreaudiooutdevnew=<default system devices> REAPER/coreaudiosrateuse=0 REAPER/coreaudiobsuse=0 REAPER/promptendrec=0 ') -and -not $onMac.Contains('44100'))
+    if ($IsWindows) { return $cases }
+
+    # ---- whole runs, in a copy of the tool that differs only in the answers of the system: which one it is, where the home
+    # directory is, what open and lsof do, and the refusal of every platform but Windows
+    $own = "$place/home"; $repo = [IO.Path]::GetFullPath([IO.Path]::Join($PSScriptRoot, '..'))
+    foreach ($made in 'tool', 'Library/Application Support/REAPER', 'Library/Logs', 'Library/Audio/Plug-Ins/VST3/Other.vst3', 'Library/Audio/Plug-Ins/Components/Other.component/Contents',
+        'build/My Gain.vst3/Contents/MacOS', 'build/My Gain.vst3/Contents/Resources', 'REAPER.app/Contents/MacOS') { $null = [IO.Directory]::CreateDirectory("$own/$made") }
+    foreach ($part in 'src', 'lua', 'jsfx', 'schema', 'tests', 'run.ps1', 'doctor.ps1') { Copy-Item -LiteralPath "$repo/$part" -Destination "$own/tool" -Recurse }
+    $changed = @(foreach ($change in @(
+                @('src/MacFiles.psm1', 'function Test-HarnessMac { $IsMacOS }', 'function Test-HarnessMac { $true }'),
+                @('src/MacFiles.psm1', '& /usr/bin/id -P', "& /bin/echo 'me:*:501:20::0:0:Me:${own}:/bin/zsh'"),
+                @('src/Guard.psm1', "    if (Test-HarnessWindows) { return }`n    Stop-Refuse", "    return`n    Stop-Refuse"),
+                @('src/MacProcess.psm1', "'/usr/bin/open'", "'$own/open'"),
+                @('src/MacProcess.psm1', "'/usr/sbin/lsof'", "'$own/lsof'"),
+                @('src/Plugins.psm1', 'function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }', "function Get-MacArchitecture { 'Arm64' }"))) {
+            $text = [IO.File]::ReadAllText("$own/tool/$($change[0])")
+            if ($text.Split($change[1]).Count -eq 2) { [IO.File]::WriteAllText("$own/tool/$($change[0])", $text.Replace($change[1], $change[2])); 'done' }
+        })
+    $plist = { param([string]$Program, [string]$More = '') "<plist version=`"1.0`"><dict><key>CFBundleExecutable</key><string>$Program</string>$More</dict></plist>" }
+    $pwsh = [Environment]::ProcessPath; $gain = "$own/build/My Gain.vst3/Contents"; $app = "$own/REAPER.app/Contents"; $loaded = "$own/cfg/plugins/My Gain.vst3/Contents/MacOS/Gain"
+    foreach ($text in @(
+            @("$gain/Info.plist", (& $plist 'Gain')), @("$gain/MacOS/Gain", 'the program'), @("$gain/Resources/moduleinfo.json",
+                '{ "Name": "x", "Version": "1.0", "Factory Info": { "Vendor": "Fixture Audio" }, "Classes": [ { "CID": "5A1B2C3D4E5F60718293A4B5C6D7E8F9", "Category": "Audio Module Class", "Name": "My Gain" } ] }'),
+            @("$app/Info.plist", (& $plist 'REAPER' '<key>CFBundleShortVersionString</key><string>7.99</string>')), @("$own/Library/Application Support/REAPER/reaper.ini", '[REAPER]'),
+            @("$app/MacOS/REAPER", "#!/bin/sh`nFAKE_SPEC='$own/spec.json' exec '$pwsh' -NoProfile -NonInteractive -File '$own/tool/tests/FakeMacReaper.ps1' `"`$@`"`n"),
+            @("$own/open", "#!/bin/sh`nshift 2; app=`"`$1`"; shift 2`nnohup `"`$app/Contents/MacOS/REAPER`" `"`$@`" > '$own/said' 2>&1 &`n"),
+            @("$own/lsof", "#!/bin/sh`nprintf 'p%s\nftxt\nn%s\n' `"`$4`" '$loaded'`n"))) { [IO.File]::WriteAllText($text[0], $text[1]) }
+    foreach ($standIn in "$app/MacOS/REAPER", "$own/open", "$own/lsof") { [IO.File]::SetUnixFileMode($standIn, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
+    $wholeConfig = ConvertFrom-Json -AsHashtable $script:RunConfig
+    $wholeConfig.scenarios = @($wholeConfig.scenarios | Where-Object { $_['tags'] }); $wholeConfig.Remove('negative')
+    $wholeConfig.signal = @{ seconds = 0.5 }
+    [IO.File]::WriteAllText("$own/whole.json", (ConvertTo-Json $wholeConfig -Depth 20))
+    $set = { param([hashtable]$More = @{}) [IO.File]::Delete("$own/log"); [IO.File]::WriteAllText("$own/spec.json", (ConvertTo-Json -Depth 5 ($More + @{
+                    CfgDir = "$own/cfg"; Seen = @(); Log = "$own/log"; Reports = "$own/Library/Logs/DiagnosticReports"; Plugins = @{ 'VST3: My Gain (Fixture Audio)' = @{ Bundle = 'My Gain.vst3'; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; Program = 'Gain' } } }))) }
+    $script = { param([string[]]$Line)
+        $savedHome = $env:HOME; $env:HOME = $own
+        try { $out = & $pwsh -NoProfile -NonInteractive -File "$own/tool/$($Line[0])" -CfgDir "$own/cfg" @($Line | Select-Object -Skip 1) 2>&1 } finally { $env:HOME = $savedHome }
+        [pscustomobject]@{ Exit = $LASTEXITCODE; Out = $out -join ' | ' } }
+    $common = '-PluginDir', "$own/build", '-ReaperExe', "$own/REAPER.app"
+    & $set
+    $init = & $script @('doctor.ps1', '-Init')
+    $ready = & $script (@('doctor.ps1', '-Config', "$own/whole.json") + $common)
+    & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 6 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
+    $ran = & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results") + $common)
+    $launchesOf = { @(try { [IO.File]::ReadAllLines("$own/log") } catch { }).Count }
+    $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null
+    & $add "a whole run passes: started through open, found and ended by its process, proven by lsof, and each negative case is what it should be ($($ran.Out))" $false (
+        $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
+        $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
+    & $set; $refused = & $script (@('run.ps1', '-Config', $file, '-ResultDir', "$own/none") + $common)
+    & $add "with a scenario that cannot be run there nothing is started ($($refused.Out))" $true ($refused.Exit -eq 64 -and $refused.Out -clike 'USAGE: 5 of the picked*' -and (& $launchesOf) -eq 0 -and -not [IO.Directory]::Exists("$own/none"))
+    $short = { param([hashtable]$More) & $set $More; & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results", '-Only', '^fast$', '-NoNegative') + $common) }
+    $crash = & $short @{ CrashAt = 2 }
+    & $add "a REAPER that leaves a crash report has no good launch, though its files are there ($($crash.Out))" $true ($crash.Exit -eq 2 -and $crash.Out -clike '*INCOMPLETE] fast *crash report*' -and $crash.Out -cnotlike '*] crash-report *')
+    $late = & $short @{ CrashAt = 3; CrashLate = $true }
+    & $add "a report that comes after the last launch was looked at ends the round ($($late.Out))" $true ($late.Exit -eq 2 -and $late.Out -clike '*PASS] fast *INCOMPLETE] crash-report *')
+    $touched = & $short @{ Touch = "$own/Library/Application Support/REAPER/reaper.ini" }
+    & $add "a REAPER that writes into its default resource directory is a FAIL ($($touched.Out))" $true ($touched.Exit -eq 1 -and $touched.Out -clike '*PASS] fast *default resource directory CHANGED: *')
+    [IO.File]::AppendAllText("$own/lsof", "printf 'ftxt\nn/Library/Audio/Plug-Ins/VST3/My Gain.vst3/Contents/MacOS/Gain Dev\n'`n")
+    $foreign = & $short
+    & $add "one that loads a plugin of the same name from elsewhere proves nothing ($($foreign.Out))" $true ($foreign.Exit -eq 2 -and $foreign.Out -clike '*INCOMPLETE] learn *from outside the private*')
     $cases
 }
 
