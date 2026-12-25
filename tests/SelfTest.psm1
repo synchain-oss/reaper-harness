@@ -7833,7 +7833,7 @@ $script:PortableGroups = [ordered]@{
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 10 : 36) # nor a process list or programs like these
-    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 20); 'Get-MacRunCases' = ($IsWindows ? 7 : 14)
+    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 20); 'Get-MacRunCases' = ($IsWindows ? 7 : 15)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 

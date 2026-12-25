@@ -75,7 +75,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $own = "$place/home"; $repo = [IO.Path]::GetFullPath([IO.Path]::Join($PSScriptRoot, '..'))
     foreach ($made in 'tool', 'Library/Application Support/REAPER', 'Library/Logs', 'Library/Audio/Plug-Ins/VST3/Other.vst3', 'Library/Audio/Plug-Ins/Components/Other.component/Contents',
         'build/My Gain.vst3/Contents/MacOS', 'build/My Gain.vst3/Contents/Resources', 'REAPER.app/Contents/MacOS') { $null = [IO.Directory]::CreateDirectory("$own/$made") }
-    foreach ($part in 'src', 'lua', 'jsfx', 'schema', 'tests', 'run.ps1', 'doctor.ps1') { Copy-Item -LiteralPath "$repo/$part" -Destination "$own/tool" -Recurse }
+    foreach ($part in 'src', 'lua', 'jsfx', 'schema', 'tests', 'run.ps1', 'doctor.ps1', 'report.ps1') { Copy-Item -LiteralPath "$repo/$part" -Destination "$own/tool" -Recurse }
     $changed = @(foreach ($change in @(
                 @('src/MacFiles.psm1', 'function Test-HarnessMac { $IsMacOS }', 'function Test-HarnessMac { $true }'),
                 @('src/MacFiles.psm1', '& /usr/bin/id -P', "& /bin/echo 'me:*:501:20::0:0:Me:${own}:/bin/zsh'"),
@@ -104,11 +104,11 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
                     CfgDir = "$own/cfg"; Seen = @(); Log = "$own/log"; Reports = "$own/Library/Logs/DiagnosticReports"; Plugins = @{ 'VST3: My Gain (Fixture Audio)' = @{ Bundle = 'My Gain.vst3'; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; Program = 'Gain' } } }))) }
     $script = { param([string[]]$Line)
         $savedHome = $env:HOME; $env:HOME = $own
-        try { $out = & $pwsh -NoProfile -NonInteractive -File "$own/tool/$($Line[0])" -CfgDir "$own/cfg" @($Line | Select-Object -Skip 1) 2>&1 } finally { $env:HOME = $savedHome }
+        try { $out = & $pwsh -NoProfile -NonInteractive -File "$own/tool/$($Line[0])" @($Line | Select-Object -Skip 1) 2>&1 } finally { $env:HOME = $savedHome }
         [pscustomobject]@{ Exit = $LASTEXITCODE; Out = $out -join ' | ' } }
-    $common = '-PluginDir', "$own/build", '-ReaperExe', "$own/REAPER.app"
+    $common = '-CfgDir', "$own/cfg", '-PluginDir', "$own/build", '-ReaperExe', "$own/REAPER.app"
     & $set
-    $init = & $script @('doctor.ps1', '-Init')
+    $init = & $script @('doctor.ps1', '-Init', '-CfgDir', "$own/cfg")
     $ready = & $script (@('doctor.ps1', '-Config', "$own/whole.json") + $common)
     & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 6 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
     $ran = & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results") + $common)
@@ -117,6 +117,9 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a whole run passes: started through open, found and ended by its process, proven by lsof, and each negative case is what it should be ($($ran.Out))" $false (
         $ran.Exit -eq 0 -and $result.verdict -ceq 'PASS' -and $result.launches -eq (& $launchesOf) -and $result.reaper -ceq '7.99' -and $result.platform.system -ceq 'macOS' -and $result.platform.version -cmatch '^\d+\.\d' -and $result.platform.architecture -cin 'arm64', 'x64' -and $result.runs[0].moduleCheck.scanned -eq $result.launches -and
         $result.runs[0].scenarios[0].facts.modules -ceq 'Proven' -and (@($result.runs[0].scenarios | ForEach-Object { $_.id }) -join ' ') -ceq 'learn fast slow saved neg-offset-1-sample neg-track-minus-6db neg-timeout neg-killed neg-skip-marker neg-sentinel-missing neg-default-dir')
+    $told = & $script @('report.ps1', '-Result', $found[0], '-Out', "$own/results/report.md")
+    $toldText = try { [IO.File]::ReadAllText("$own/results/report.md") } catch { '' }
+    & $add "report.ps1 reads its result and writes the report ($($told.Exit): $($told.Out))" $false ($told.Exit -eq 0 -and $toldText -clike '# reaper-harness PASS*mac-run*')
     & $set; $refused = & $script (@('run.ps1', '-Config', $file, '-ResultDir', "$own/none") + $common)
     & $add "with a scenario that cannot be run there nothing is started ($($refused.Out))" $true ($refused.Exit -eq 64 -and $refused.Out -clike 'USAGE: 5 of the picked*' -and (& $launchesOf) -eq 0 -and -not [IO.Directory]::Exists("$own/none"))
     $short = { param([hashtable]$More) & $set $More; & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results", '-Only', '^fast$', '-NoNegative') + $common) }
