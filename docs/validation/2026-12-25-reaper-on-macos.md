@@ -35,7 +35,7 @@ the lines was looked at. Four sets of settings from Macs had 7 VST caches with 7
 | a line with nothing but a time stamp for a plugin that is to be left alone | REAPER writes such lines itself: 306 |
 | names with a `_` for all but letters, digits and the dot | no name has any other character; a blank, `-`, `+`, `(` and `)` of the plugin's name are a `_` there. None had a letter beyond ASCII to compare |
 | `<inst>` for Audio Units of the type `aumu`, `<!inst>` for others | so for every unit that is in both files |
-| `AU "name" "name" type 8 type subtype maker`, the codes as numbers | one of the up to two lines REAPER has for a unit; the other has the description of the unit as the second name |
+| `AU "name" "name" type 8 type subtype maker`, the codes as numbers, the name in quotes only when it has a blank | one of the up to two lines REAPER has for a unit; the other has the description of the unit as the second name. All names with a blank are in quotes; a single one had none, and no quotes |
 
 Two things came up besides. Each of the three has 29 or 30 units of macOS itself (`Apple: …`), which lie in
 `/System/Library/Components`: REAPER looks at those too. And a few codes are not four printable characters; the harness writes
@@ -43,6 +43,8 @@ no line for such a unit and counts it as not shielded.
 
 ## Not known
 
+- Whether a line with nothing but a time stamp keeps REAPER for macOS from loading that VST plugin. It does on Windows, and
+  others have found it to on macOS; neither the session nor the published files show it.
 - Whether REAPER takes the time of the bundle or of a file in it. The bundle is what others found and what the harness uses.
 - How REAPER reads a plugin path with other letters than ASCII on macOS. The harness reads it as UTF-8, as REAPER 7.82 does on
   Windows ([record](2026-12-25-paths-beyond-ascii.md)).

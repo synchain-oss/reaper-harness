@@ -52,7 +52,8 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
 - REAPER is started through `/usr/bin/open`, which does not say which process came of it. It is found in the list of
   processes by the full path of the private configuration file in its command line, never by its name, and not mistaken
   for a process it started itself. While any process carries that path no other REAPER is started. When none comes, or
-  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. It is
+  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. An
+  `open` that does not end is ended, and what it had started is looked for all the same. REAPER is
   ended by its process ID, after asking again whether that process still carries the path and started when ours did, and
   is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
@@ -99,8 +100,8 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
 - Windows and dialogs are not looked at: finding them by process ID has no equivalent yet. A dialog that holds up REAPER,
   the evaluation reminder too, lets the launch run into its time limit: it is ended by its process ID and INCOMPLETE, and is
-  not started again. Nothing is clicked. Shots of a window are refused. Before the refusal is lifted this is either written
-  or accepted as a limit, by what a real Mac shows. *Cases: `mac process:`, `mac run:`.*
+  not started again. Nothing is clicked. Shots of a window are refused. This is one of the guards named above: as long as it
+  has no equivalent, with self-test cases and proven on a real Mac, the refusal stays. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

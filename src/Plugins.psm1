@@ -579,9 +579,10 @@ function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
 }
 
 # The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. Not even whether there is a program in a
-# bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds, as REAPER
-# writes it (docs/validation/2026-12-25-reaper-on-macos.md, also for what is below). Every file has a line for each way its
-# name can be spelled; unshielded is what may be in a directory that cannot be listed, counted as one.
+# bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds. The
+# seconds are seen in files REAPER wrote; that it takes the time of the bundle and leaves such an entry alone has yet to be
+# seen on a Mac (docs/validation/2026-12-25-reaper-on-macos.md, also for what is below). Every file has a line for each way
+# its name can be spelled; unshielded is what may be in a directory that cannot be listed, counted as one.
 function Get-MacScanItems([string[]]$Dirs) {
     $seenThere = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')
     $found = @($seenThere | Where-Object { $_.Real })
