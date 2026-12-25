@@ -94,12 +94,12 @@ $script:SubstLetters = 'Z', 'Y', 'X', 'W', 'V', 'U' # letters the self-test borr
 
 # The scratch directory of a run, by its real path: some cases compare a path in it with one whose links were resolved,
 # and the temporary directory can be reached through a link (on macOS it always is).
+function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
+
 # The scripts are run with private configuration directories below the temporary directory, so its path has to be one they take
 function Assert-SelfTestTemp([string]$Place = [IO.Path]::GetTempPath()) {
     if (-not (Test-HarnessPlainPath (Resolve-HarnessRealPath $Place))) { throw "USAGE: the self-test needs a temporary directory with only plain ASCII characters in its path: set $($IsWindows ? 'TMP' : 'TMPDIR') to one for this call" }
 }
-
-function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
 
 # A subst mapping is visible to the whole logon session: when the self-test is ended hard (Ctrl+C twice, a watchdog,
 # a closed terminal) the "subst /d" in its finally block never runs, and the letter keeps pointing at a scratch

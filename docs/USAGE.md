@@ -21,8 +21,8 @@ runs: the scan cache in it makes later starts fast.
 The first launch in a new directory makes REAPER scan the plugin path. With the scan shield (see SAFETY.md) it does
 not load third-party plugins, but it still lists them, which can take a minute on a machine with many plugins.
 
-The path of the directory may only have plain ASCII characters, also where a link in it leads. In any other (`D:\é\cfg`)
-REAPER 7.82 does not find the plugins under test, so `doctor.ps1` and `run.ps1` refuse it (exit 64).
+The real path of the directory, with every link in it followed, may only have plain ASCII characters. In any other
+(`D:\é\cfg`) REAPER 7.82 does not find the plugins under test, so `doctor.ps1` and `run.ps1` refuse it (exit 64).
 
 ## 2. Write a configuration
 

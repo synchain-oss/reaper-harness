@@ -163,10 +163,10 @@ directory, `%APPDATA%\REAPER`, and writes your own configuration. So before ever
    times, so that walk is left out of the check before every start on purpose. A hard link made below the top level
    after the pin is therefore not seen by that process.
 
-One more thing is asked of the path, once at the start of a run and by `doctor.ps1`, before `-Init` makes anything: only
-plain ASCII characters, also where a link in it leads. This keeps nobody's files safe; it keeps a verdict from being
-wrong. In a directory with `é` or a Chinese letter in its path REAPER 7.82 does not find the private plugins directory,
-and the run said FAIL, that the plugin does not load, about a plugin that loads
+One more thing is asked, once at the start of a run and by `doctor.ps1`, before `-Init` makes anything: the real path,
+with every link followed, has only plain ASCII characters. That is the path REAPER is given. This keeps nobody's files
+safe; it keeps a verdict from being wrong. In a directory with `é` or a Chinese letter in its path REAPER 7.82 does not
+find the private plugins directory, and the run said FAIL, that the plugin does not load, about a plugin that loads
 ([validation record](validation/2026-12-25-paths-beyond-ascii.md)). *Cases: `cfg path:`, `-Init entry point:`.*
 
 `doctor.ps1 -Init` only takes over a directory that does not exist, an empty one, or one it initialised before.

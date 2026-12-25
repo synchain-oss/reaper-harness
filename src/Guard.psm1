@@ -331,12 +331,13 @@ function Assert-HarnessCfgDir {
     [pscustomobject]@{ Dir = $real; Ini = $ini }
 }
 
-# Only plain ASCII characters in the path, also where a link in it leads. In any other REAPER 7.82 on Windows does not find
-# the private plugins directory, and the plugin under test would be reported as one that does not load. This is about what
-# a run can find out, not about whose directory it is, so it is asked once, before a run and by doctor.ps1.
+# Only plain ASCII characters in the real path, with every link followed: REAPER is given that one. In any other REAPER 7.82
+# on Windows does not find the private plugins directory, and the plugin under test would be reported as one that does not
+# load. This is about what a run can find out, not about whose directory it is, so it is asked once, before a run and by
+# doctor.ps1.
 function Test-HarnessPlainPath([string]$Path) { $Path -cnotmatch '[^ -~]' }
 function Assert-HarnessCfgSpelling([string]$CfgDir) {
-    if (-not (Test-HarnessPlainPath (Assert-HarnessOutsideDefaultDir $CfgDir))) { Stop-Refuse 'the path of the configuration directory (or the one a link in it leads to) has other characters than plain ASCII ones: REAPER does not find the plugins under test in such a directory, so make one somewhere else' }
+    if (-not (Test-HarnessPlainPath (Assert-HarnessOutsideDefaultDir $CfgDir))) { Stop-Refuse 'the real path of the configuration directory, with every link followed, has other characters than plain ASCII ones: REAPER does not find the plugins under test in such a directory, so make one somewhere else' }
 }
 
 # Whether the directory holds the sentinel doctor.ps1 -Init wrote (first line is exactly the magic).
