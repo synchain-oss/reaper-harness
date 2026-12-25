@@ -24,7 +24,8 @@
 #   Update-HarnessScanCache -Keep <bundle names>
 #       the scan shield, see below
 #   Set-HarnessPluginPath
-#       vstpath64 of the private ini with the private plugins directory last (see Get-HarnessPluginPathValue)
+#       vstpath64 of the private ini with the private plugins directory last (see Get-HarnessPluginPathValue); this name
+#       and that of the cache are those of Windows, see Get-ScanPlaces for macOS
 #
 # Why the scan shield: REAPER appends the system VST3 directories to the plugin path itself, whatever the private
 # reaper.ini says, and on startup it loads every plugin file it has no up-to-date cache entry for. On a machine with
@@ -126,7 +127,7 @@ function Select-HarnessPluginClass($Classes, $Class, [string]$Shown) {
 
 # What a file or directory holds, links not followed: Link (the first link or junction, Path itself included; '' when
 # none), Unreadable (the first directory that could not be listed; '' when none) and Loadable (the first entry REAPER
-# would load as a plugin: *.dll, *.vst3, *.clap, any case; '' when none), as paths from Path's own name on; Files
+# would load as a plugin: *.dll, *.vst3, *.clap, on macOS *.vst and *.dylib too, any case; '' when none), as paths from Path's own name on; Files
 # (sorted ordinally: path relative to the directory with '/', or the file's own name -> FileInfo) and Bytes; FileCount
 # and DirCount, the files and directories found so far (a file Path is one file; a directory Path is not counted). The
 # walk stops as soon as more than MaxFiles files or more than MaxDirs directories are found, in the middle of listing a
@@ -135,6 +136,7 @@ function Select-HarnessPluginClass($Classes, $Class, [string]$Shown) {
 function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles = [int]::MaxValue, [int]$MaxDirs = [int]::MaxValue, [switch]$LinkOnly) {
     $root = Get-Item -LiteralPath $Path -Force
     $isDir = $root -is [IO.DirectoryInfo]
+    $loadable = (Test-HarnessMac) ? '(?i)\.(dll|vst3|clap|vst|dylib)$' : '(?i)\.(dll|vst3|clap)$'
     $parent = $isDir ? $root.Parent.FullName : $root.DirectoryName
     $out = [pscustomobject]@{ Link = ''; Unreadable = ''; Loadable = ''; Files = [Collections.Generic.SortedDictionary[string, IO.FileInfo]]::new([StringComparer]::Ordinal); Bytes = [long]0; FileCount = [int](-not $isDir); DirCount = 0 }
     $todo = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
@@ -143,7 +145,7 @@ function Get-HarnessTreeScan([Parameter(Mandatory)][string]$Path, [int]$MaxFiles
         $i = $todo.Pop()
         $rel = [IO.Path]::GetRelativePath($parent, $i.FullName).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
         if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { if (-not $out.Link) { $out.Link = $rel }; continue }
-        if (-not $out.Loadable -and $i.Name -match '\.(dll|vst3|clap)$') { $out.Loadable = $rel }
+        if (-not $out.Loadable -and $i.Name -match $loadable) { $out.Loadable = $rel }
         if ($i -is [IO.DirectoryInfo]) {
             try {
                 foreach ($c in $i.EnumerateFileSystemInfos()) {
@@ -418,19 +420,34 @@ function Update-HarnessScanCacheText {
     [pscustomobject]@{ Text = ($out -join $eol) + $eol; Added = $added; Replaced = $replaced; Removed = $removed }
 }
 
+function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
+
+# What REAPER has for its scan on this platform: PathKey (the plugin path in reaper.ini), Cache (the file), System (the
+# directories it scans whatever the path says, written before the private one) and Also (more that are shielded, in case
+# it scans them). On macOS it keeps both by architecture; only the names on Apple silicon have been seen.
+function Get-ScanPlaces {
+    if (-not (Test-HarnessMac)) { return [pscustomobject]@{ PathKey = 'vstpath64'; Cache = 'reaper-vstplugins64.ini'; System = $script:SystemVst3Dirs; Also = @() } }
+    if ((Get-MacArchitecture) -cne 'Arm64') { Stop-Plugin 'this Mac has no Apple silicon: what REAPER calls its plugin path and its cache there is not known, so other plugins could not be kept out' }
+    $roots = '/Library', [IO.Path]::Join((Get-HarnessAccountHome), 'Library')
+    [pscustomobject]@{
+        PathKey = 'vstpath_arm64'; Cache = 'reaper-vstplugins_arm64.ini'
+        System = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST3" }); Also = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST" })
+    }
+}
+
 # Pure function: the vstpath64 value with the private plugins directory last. REAPER keeps one plugin per file name
 # and the directory scanned last wins (measured on REAPER 7: with the private directory first, a release build of the
 # same name in the system VST3 directory was loaded instead of the private copy). REAPER appends its two system VST3
-# directories when they are missing, so they are written explicitly before the private directory.
+# directories when they are missing, so they (System) are written explicitly before the private directory.
 function Get-HarnessPluginPathValue {
-    param([AllowEmptyString()][string]$Current = '', [Parameter(Mandatory)][string]$Private)
+    param([AllowEmptyString()][string]$Current = '', [Parameter(Mandatory)][string]$Private, [string[]]$System = $script:SystemVst3Dirs)
     $same = { param($a, $b) [string]::Equals($a.TrimEnd([IO.Path]::DirectorySeparatorChar), $b.TrimEnd([IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) }
     $parts = [Collections.Generic.List[string]]::new()
     foreach ($p in @($Current -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         if (& $same ([Environment]::ExpandEnvironmentVariables($p)) $Private) { continue }
         if (-not ($parts | Where-Object { & $same $_ $p })) { $parts.Add($p) }
     }
-    foreach ($d in $script:SystemVst3Dirs) { if (-not ($parts | Where-Object { & $same $_ $d })) { $parts.Add($d) } }
+    foreach ($d in $System) { if (-not ($parts | Where-Object { & $same $_ $d })) { $parts.Add($d) } }
     $parts.Add($Private)
     $parts -join ';'
 }
@@ -440,24 +457,27 @@ $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\C
 # Writes that order into the pinned private ini. Returns whether the ini changed.
 function Set-HarnessPluginPath {
     $cfgDir = Get-HarnessPinnedCfgDir
+    $places = Get-ScanPlaces
     $ini = [IO.File]::ReadAllText((Join-Path $cfgDir 'reaper.ini'), [Text.Encoding]::Latin1)
-    $m = [regex]::Match($ini, '(?im)^vstpath64=(.*)$')
-    $value = Get-HarnessPluginPathValue -Current ($m.Success ? $m.Groups[1].Value.Trim() : '') -Private (Join-Path $cfgDir 'plugins')
-    Set-HarnessIniValue -Section REAPER -Key vstpath64 -Value $value
+    $m = [regex]::Match($ini, "(?im)^$($places.PathKey)=(.*)`$")
+    $value = Get-HarnessPluginPathValue -Current ($m.Success ? $m.Groups[1].Value.Trim() : '') -Private (Join-Path $cfgDir 'plugins') -System $places.System
+    Set-HarnessIniValue -Section REAPER -Key $places.PathKey -Value $value
 }
 
 # The directories REAPER scans for VST plugins: the vstpath64 of the private ini plus the two system VST3 directories
 # REAPER always appends. The private plugins directory is excluded (its bundles are the ones under test). The root of a
-# drive, written D:\ or D:, is that root and never the current directory there.
+# drive, written D:\ or D:, is that root and never the current directory there. On macOS ~/ is the home directory.
 function Get-HarnessForeignScanDirs {
     $cfgDir = Get-HarnessPinnedCfgDir
     $privateDir = Join-Path $cfgDir 'plugins'
+    $places = Get-ScanPlaces
     $ini = [IO.File]::ReadAllText((Join-Path $cfgDir 'reaper.ini'), [Text.Encoding]::Latin1)
-    $m = [regex]::Match($ini, '(?im)^vstpath64=(.*)$')
+    $m = [regex]::Match($ini, "(?im)^$($places.PathKey)=(.*)`$")
     $listed = $m.Success ? @($m.Groups[1].Value.Trim() -split ';' | Where-Object { $_ }) : @()
     $found = [Collections.Generic.List[string]]::new()
-    foreach ($d in @($listed) + $script:SystemVst3Dirs) {
+    foreach ($d in @($listed) + $places.System + $places.Also) {
         $x = [Environment]::ExpandEnvironmentVariables($d)
+        if ((Test-HarnessMac) -and $x -cmatch '\A~(?=/|\z)') { $x = (Get-HarnessAccountHome) + $x.Substring(1) }
         if (-not [IO.Path]::IsPathRooted($x)) { continue }
         if ($x -match '^[A-Za-z]:$') { $x += [IO.Path]::DirectorySeparatorChar }
         $x = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($x))
@@ -469,9 +489,10 @@ function Get-HarnessForeignScanDirs {
 
 # Files REAPER would scan under Dirs: *.vst3 bundles and files and *.dll files, recursively, but nothing inside a
 # .vst3 bundle. Stamp: the last write time of the binary (inside a bundle: Contents\x86_64-win\<name>). Bundles
-# without a Windows binary are skipped (REAPER cannot load them). Returns @{ Items; Unshielded (count of names
-# without a known key) }.
+# without a Windows binary are skipped (REAPER cannot load them). Returns @{ Items; Files (how many); Unshielded (count
+# of names without a known key) }.
 function Get-HarnessScanItems([string[]]$Dirs) {
+    if (Test-HarnessMac) { return Get-MacScanItems $Dirs }
     $scanned = [Collections.Generic.List[object]]::new()
     $unshielded = 0
     foreach ($d in $Dirs) {
@@ -497,7 +518,45 @@ function Get-HarnessScanItems([string[]]$Dirs) {
             }
         }
     }
-    [pscustomobject]@{ Items = $scanned.ToArray(); Unshielded = $unshielded }
+    [pscustomobject]@{ Items = $scanned.ToArray(); Files = $scanned.Count; Unshielded = $unshielded }
+}
+
+# The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. What is in a bundle is not looked at, not
+# even whether there is a program in it: one entry too many does no harm. A directory that is a link is followed, each
+# real one once. Stamp: the time of the bundle itself, in whole seconds (measured, as is the skipping), of what a link
+# leads to. Every file has a line for each way its name can be spelled, so none is unshielded.
+function Get-MacScanItems([string[]]$Dirs) {
+    $scanned = [Collections.Generic.List[object]]::new()
+    $files = 0
+    $been = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $queue = [Collections.Generic.Queue[string]]::new([string[]]$Dirs)
+    while ($queue.Count) {
+        $dir = $queue.Dequeue()
+        if (-not $been.Add((Resolve-HarnessRealPath $dir))) { continue }
+        $children = try { @([IO.DirectoryInfo]::new($dir).GetFileSystemInfos() | Sort-Object Name) } catch { @() }
+        foreach ($c in $children) {
+            $real = $c
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { $real = try { $c.ResolveLinkTarget($true) } catch { $null } }
+            if (-not $real -or -not $real.Exists) { continue }
+            if ($c.Name -notmatch '\.(vst3|vst|dylib)$') { if ($real -is [IO.DirectoryInfo]) { $queue.Enqueue($c.FullName) }; continue }
+            $files++
+            $written = $real.LastWriteTimeUtc
+            $stamp = ConvertTo-HarnessCacheStamp $written.AddTicks(-($written.Ticks % [TimeSpan]::TicksPerSecond))
+            foreach ($key in (Get-MacCacheKeys $c.Name)) { $scanned.Add([pscustomobject]@{ Key = $key; Stamp = $stamp }) }
+        }
+    }
+    [pscustomobject]@{ Items = $scanned.ToArray(); Files = $files; Unshielded = 0 }
+}
+
+# How REAPER spells a file name in its cache on macOS has been seen for plain names only. So a name gets every spelling
+# it could have: with a _ for each other character, for each byte of it, or only for what an ini cannot hold; as it is
+# and in both forms Unicode has for an accent. As the bytes of UTF-8, one character each, which is how the cache is kept here.
+function Get-MacCacheKeys([string]$Name) {
+    $asBytes = { param([string]$Shown) [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($Shown)) }
+    $spelled = foreach ($form in $Name, $Name.Normalize('FormC'), $Name.Normalize('FormD')) {
+        ($form -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[ =\[\];]', '_')
+    }
+    [Linq.Enumerable]::Distinct([string[]]$spelled, [StringComparer]::Ordinal)
 }
 
 # The scan shield for the pinned private configuration. Keep: bundle directory names of the configured plugins.
@@ -505,15 +564,16 @@ function Get-HarnessScanItems([string[]]$Dirs) {
 function Update-HarnessScanCache {
     param([string[]]$Keep = @())
     $cfgDir = Get-HarnessPinnedCfgDir
-    $cache = Join-Path $cfgDir 'reaper-vstplugins64.ini'
+    $mac = Test-HarnessMac
+    $cache = Join-Path $cfgDir (Get-ScanPlaces).Cache
     $scanDirs = Get-HarnessForeignScanDirs
     $scan = Get-HarnessScanItems $scanDirs
     $enc = [Text.Encoding]::Latin1
-    $old = (Test-Path -LiteralPath $cache -PathType Leaf) ? $enc.GetString([IO.File]::ReadAllBytes($cache)) : "[vstcache]`r`n"
-    $keys = @($Keep | ForEach-Object { Get-HarnessCacheKey $_ } | Where-Object { $_ })
+    $old = (Test-Path -LiteralPath $cache -PathType Leaf) ? $enc.GetString([IO.File]::ReadAllBytes($cache)) : ($mac ? "[vstcache]`n" : "[vstcache]`r`n")
+    $keys = @($Keep | ForEach-Object { $mac ? (Get-MacCacheKeys $_) : (Get-HarnessCacheKey $_) } | Where-Object { $_ })
     $r = Update-HarnessScanCacheText -Text $old -Items $scan.Items -Keep $keys
     if ($r.Text -cne $old) { [IO.File]::WriteAllBytes($cache, $enc.GetBytes($r.Text)) }
-    [pscustomobject]@{ Dirs = $scanDirs.Count; Scanned = $scan.Items.Count; Added = $r.Added; Replaced = $r.Replaced; Removed = $r.Removed; Unshielded = $scan.Unshielded }
+    [pscustomobject]@{ Dirs = $scanDirs.Count; Scanned = $scan.Files; Added = $r.Added; Replaced = $r.Replaced; Removed = $r.Removed; Unshielded = $scan.Unshielded }
 }
 
 Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,

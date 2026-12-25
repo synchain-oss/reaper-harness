@@ -62,6 +62,12 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   same name. A bundle that does not name one is refused, and so is a single file. Another bundle of the same name is
   another plugin whatever its program is called; another library in the private bundle is none, and no proof either. An
   answer of `lsof` without a file of the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
+- The scan shield covers what REAPER for macOS could look into: the plugin path of the private `reaper.ini`
+  (`vstpath_arm64`), and `Audio/Plug-Ins/VST3` and `VST` in `/Library` and in `~/Library`. Every `*.vst3`, `*.vst` and
+  `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
+  of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
+  private plugins directory is last in the path. A Mac without Apple silicon is refused: what REAPER calls these there is
+  not known. Audio Units are not shielded yet. *Cases: `mac scan:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).

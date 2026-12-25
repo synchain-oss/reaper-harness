@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: MIT
+#
+# Self-test cases of the scan shield and the plugin path as macOS has them (src/Plugins.psm1): where REAPER looks for
+# plugins there, and the lines in its cache that keep it from loading any but the ones under test. The plugins are made up;
+# nothing of the machine is listed.
+#   Get-MacScanCases -Tmp <scratch>     returns { Label; Bad; Passed }
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+foreach ($m in 'Guard', 'Plugins') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
+Import-Module (Join-Path $PSScriptRoot 'MacFileCases.psm1') -ErrorAction Stop
+
+function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
+    $cases = [Collections.Generic.List[object]]::new()
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = "mac scan: $Label"; Bad = $Bad; Passed = [bool]$Passed }) }
+    $install = Get-Command Install-HarnessPlugins; $module = $install.Module
+    $dir = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-scan'); $own = "$dir/home"; $cfg = "$dir/cfg"
+    $null = [IO.Directory]::CreateDirectory($own); $null = [IO.Directory]::CreateDirectory("$cfg/plugins")
+    $mac = @{ 'Test-HarnessMac' = { $true }; 'Get-MacArchitecture' = { 'Arm64' }; 'Get-HarnessAccountHome' = { $own }.GetNewClosure(); 'Get-HarnessPinnedCfgDir' = { $cfg }.GetNewClosure() }
+    $asMac = { param([scriptblock]$Body, [hashtable]$More = @{}) $with = $mac.Clone(); foreach ($k in $More.get_Keys()) { $with[$k] = $More[$k] }; Invoke-WithOther $install $with $Body }
+    $keysOf = { param([string]$Of) @(& $module { param($n) Get-MacCacheKeys $n } $Of) }
+
+    # ---- names
+    $plain = & $keysOf 'My Gain-2.vst3'
+    $accent = & $keysOf "Pl$([char]0xFC)g [x].vst3"
+    & $add "a plain name has the spelling REAPER was seen to use ($($plain -join '|'))" $false ($plain[0] -ceq 'My_Gain_2.vst3' -and $plain.Count -eq 2 -and $plain[1] -ceq 'My_Gain-2.vst3')
+    & $add 'any other name has every spelling it could have, an accent as one character, as its bytes and in both of its forms' $true (
+        @('Pl_g__x_.vst3', 'Pl__g__x_.vst3', "Pl$([char]0xC3)$([char]0xBC)g__x_.vst3", 'Plu_g__x_.vst3', 'Plu__g__x_.vst3', "Plu$([char]0xCC)$([char]0x88)g__x_.vst3" | Where-Object { $_ -cnotin $accent }).Count -eq 0 -and $accent.Count -eq 6)
+    $loadable = { param([string]$Name) [IO.File]::WriteAllText("$dir/$Name", 'x'); [bool](Get-HarnessTreeScan "$dir/$Name").Loadable }
+    $asOthers = & $asMac { 'a.vst', 'a.dylib', 'a.vst3', 'a.txt' | ForEach-Object { & $loadable $_ } }
+    & $add 'a resource that REAPER for macOS would load is one there, and only there' $true (($asOthers -join ' ') -ceq 'True True True False' -and -not (Invoke-WithOther $install @{ 'Test-HarnessMac' = { $false } } { & $loadable 'a.vst' }))
+    $intel = Get-Refusal { & $asMac { Get-HarnessForeignScanDirs } @{ 'Get-MacArchitecture' = { 'X64' } } }
+    & $add 'a Mac whose names for all this are not known is refused' $true ($intel -clike 'PLUGIN: this Mac has no Apple silicon: *')
+
+    if ($IsWindows) { return $cases }
+
+    # ---- the plugin path
+    $written = [Collections.Generic.List[string]]::new()
+    $writer = @{ 'Set-HarnessIniValue' = { param($Section, $Key, $Value) $written.Add("[$Section]$Key=$Value") }.GetNewClosure() }
+    $private = [IO.Path]::Join($cfg, 'plugins')
+    $want = "vstpath_arm64=~/mine;/Library/Audio/Plug-Ins/VST3;$([IO.Path]::Join($own, 'Library'))/Audio/Plug-Ins/VST3;$private"
+    foreach ($before in "vstpath_arm64=$private;~/mine", $want) {
+        [IO.File]::WriteAllText("$cfg/reaper.ini", "[REAPER]`nvstpath64=/other`n$before`n")
+        & $asMac { Set-HarnessPluginPath } $writer
+    }
+    & $add 'the private plugins directory is last in the path of this platform, after the system directories, and stays like that' $false (
+        ($written -join '|') -ceq "[REAPER]$want|[REAPER]$want")
+    $dirs = & $asMac { Get-HarnessForeignScanDirs }
+    & $add 'everything REAPER could look into is listed: the path, with ~ as the home directory, and the system directories for VST3 and VST' $false (
+        ($dirs -join '|') -ceq "$own/mine|/Library/Audio/Plug-Ins/VST3|$own/Library/Audio/Plug-Ins/VST3|/Library/Audio/Plug-Ins/VST|$own/Library/Audio/Plug-Ins/VST")
+
+    # ---- what is there. Time: whole seconds, of the bundle itself
+    $at = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); $stampOf = { param([datetime]$When) ConvertTo-HarnessCacheStamp $When }
+    $place = { param([string]$Path, [switch]$AsFile, [datetime]$When = $at)
+        $null = [IO.Directory]::CreateDirectory(($AsFile ? [IO.Path]::GetDirectoryName($Path) : "$Path/Contents/MacOS"))
+        if ($AsFile) { [IO.File]::WriteAllText($Path, 'x'); [IO.File]::SetLastWriteTimeUtc($Path, $When) } else { [IO.File]::WriteAllText("$Path/Contents/MacOS/Inner.vst3", 'x'); [IO.Directory]::SetLastWriteTimeUtc($Path, $When) } }
+    & $place "$own/mine/Maker/Deep.vst3" -When $at.AddMilliseconds(700)
+    & $place "$own/mine/Old.vst"; & $place "$own/mine/Lib-1.dylib" -AsFile; & $place "$own/mine/notes.txt" -AsFile
+    & $place "$own/elsewhere/Linked.vst3" -When $at.AddHours(1); & $place "$own/elsewhere/dir/Far.vst3"
+    $null = [IO.Directory]::CreateSymbolicLink("$own/mine/Linked.vst3", "$own/elsewhere/Linked.vst3")
+    $null = [IO.Directory]::CreateSymbolicLink("$own/mine/more", "$own/elsewhere/dir")
+    $null = [IO.Directory]::CreateSymbolicLink("$own/mine/round", "$own/mine")
+    $null = [IO.File]::CreateSymbolicLink("$own/mine/Gone.vst3", "$own/none")
+    & $place "$own/mine/My-Gain.vst3"
+    $scan = & $asMac { Get-HarnessScanItems @("$own/mine", "$own/none", "$own/mine") }
+    $shown = @($scan.Items | ForEach-Object { "$($_.Key)=$($_.Stamp)" } | Sort-Object -Unique)
+    $expected = @("Deep.vst3=$(& $stampOf $at)", "Far.vst3=$(& $stampOf $at)", "Lib_1.dylib=$(& $stampOf $at)", "Lib-1.dylib=$(& $stampOf $at)", "Linked.vst3=$(& $stampOf $at.AddHours(1))", "My_Gain.vst3=$(& $stampOf $at)", "My-Gain.vst3=$(& $stampOf $at)", "Old.vst=$(& $stampOf $at)")
+    & $add "bundles, libraries and what links lead to are found, each directory once, with the time in whole seconds; nothing inside a bundle ($($scan.Files))" $true (
+        ($shown -join '|') -ceq (($expected | Sort-Object -Unique) -join '|') -and $scan.Files -eq 6 -and $scan.Unshielded -eq 0)
+
+    # ---- the cache
+    $cacheFile = "$cfg/reaper-vstplugins_arm64.ini"
+    $listed = @{ 'Get-HarnessForeignScanDirs' = { , @("$own/mine") }.GetNewClosure() }
+    $shield = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    $text = [IO.File]::ReadAllText($cacheFile)
+    & $add "every plugin but the one under test gets a line that says it was scanned ($($shield.Scanned) files, $($shield.Added) lines)" $false (
+        $shield.Scanned -eq 6 -and $shield.Added -eq 6 -and $shield.Unshielded -eq 0 -and $text.StartsWith("[vstcache]`n") -and $text.Contains("`nDeep.vst3=$(& $stampOf $at)`n") -and -not $text.Contains('Gain') -and -not [IO.File]::Exists("$cfg/reaper-vstplugins64.ini"))
+    [IO.File]::WriteAllText($cacheFile, $text.Replace("Old.vst=$(& $stampOf $at)", "Old.vst=$(& $stampOf $at),123{45,Old (Maker)") + "My_Gain.vst3=00,1{2,My Gain`nMy_Gain.vst3<1=x`nMy-Gain.vst3=00`n")
+    & $place "$own/mine/Pl$([char]0xFC)g.vst3"
+    [IO.Directory]::SetLastWriteTimeUtc("$own/mine/Maker/Deep.vst3", $at.AddSeconds(1))
+    $again = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    $text = [IO.File]::ReadAllText($cacheFile)
+    & $add "a line that is up to date stays, one of another time is replaced, those of the one under test go, and an accent is written as REAPER would ($($again.Replaced) $($again.Removed))" $true (
+        $again.Replaced -eq 1 -and $again.Removed -eq 3 -and $text.Contains("`nOld.vst=$(& $stampOf $at),123{45,Old (Maker)`n") -and $text.Contains("`nDeep.vst3=$(& $stampOf $at.AddSeconds(1))`n") -and
+        -not $text.Contains('Gain') -and $text.Contains("`nPl$([char]0xFC)g.vst3=$(& $stampOf $at)`n"))
+    $cases
+}
+
+Export-ModuleMember -Function Get-MacScanCases
