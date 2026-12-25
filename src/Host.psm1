@@ -250,7 +250,8 @@ function Write-LeftRunning([string]$note) { [Console]::Error.WriteLine($note) }
 # thread of its own from right after the start until the process has exited or was ended, and looks only at this PID's
 # windows. CaptureStopped: whether it stopped in time ($null without captures).
 # Off Windows, where Assert-HarnessPlatform lets nobody get to yet, REAPER is started, found and ended by MacProcess.psm1.
-# It is not a child of this process, so there is no exit code, and its windows are not looked at. One that cannot be found
+# It is not a child of this process, so there is no exit code (CrashReport: whether macOS wrote a report about it, $null
+# when that is not known), and its windows are not looked at. One that cannot be found
 # after the start may run all the same: that is StillRunning with the Pid 0. So is one that left a process of its own.
 function Invoke-HarnessHost {
     param(
@@ -314,7 +315,7 @@ function Invoke-HarnessHost {
             return [pscustomobject]@{
                 Status = 'Error'; ExitCode = $null; Seconds = [math]::Round(([DateTime]::UtcNow - $startedUtc).TotalSeconds, 1); Pid = 0; StartedUtc = $startedUtc; ExitedUtc = [DateTime]::UtcNow
                 Modal = $null; Dismissed = @(); Windows = @(); Marks = [ordered]@{}; SampleLost = @(); Modules = @{}; ModuleScans = 0
-                PluginModules = @(); StillRunning = $true; Error = ($mac.Why -replace '\s+', ' '); CaptureStopped = $null
+                PluginModules = @(); StillRunning = $true; Error = ($mac.Why -replace '\s+', ' '); CaptureStopped = $null; CrashReport = $null
             }
         }
         $proc = $Launcher ? (& $Launcher $psi) : ($mac ? $mac.Process : [Diagnostics.Process]::Start($psi))
@@ -410,12 +411,13 @@ function Invoke-HarnessHost {
     $seenGoneUtc = [DateTime]::UtcNow
     $reportedUtc = try { $proc.ExitTime.ToUniversalTime() } catch { $null }
     $exitedUtc = Resolve-HarnessExitedUtc -Reported $reportedUtc -NotBeforeUtc $startedUtc -NoticedUtc $seenGoneUtc
+    $crashed = ($mac -and -not $stillRunning) ? (Test-HarnessMacCrash) : $null
     $modules = @{}
     foreach ($leaf in $modSeen.get_Keys()) { $modules[$leaf] = @($modSeen[$leaf]) }
     [pscustomobject]@{
         Status = $status ?? 'Exited'; ExitCode = $exit; Seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1); Pid = $ownPid; StartedUtc = $startedUtc; ExitedUtc = $exitedUtc
         Modal = $modal; Dismissed = $dismissed.ToArray(); Windows = @($titles); Marks = $marks; SampleLost = $lost.ToArray(); Modules = $modules; ModuleScans = $modScans
-        PluginModules = @($plugSeen); StillRunning = $stillRunning; Error = $hostError; CaptureStopped = $captureStopped
+        PluginModules = @($plugSeen); StillRunning = $stillRunning; Error = $hostError; CaptureStopped = $captureStopped; CrashReport = $crashed
     }
 }
 

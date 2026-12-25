@@ -79,8 +79,12 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
   that come inside an app, and those of macOS itself (`/System/Library/Components`), are in none of these directories:
   they are not shielded, and the result does not count them. *Cases: `mac scan:`.*
-- There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
-  macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
+- There is no exit code for a process started that way. A launch is a good one when REAPER ended by itself, macOS wrote no
+  new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
+  whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
+  `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
+  a report has not been measured: one that comes late counts for the launch after it, and one after the last launch is not
+  seen. *Cases: `mac process:`, `render files:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

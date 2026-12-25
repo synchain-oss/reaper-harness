@@ -65,6 +65,39 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
     $unknown = [pscustomobject]@{ Status = 'Error'; ExitCode = $null; Seconds = 30; Pid = 0; StillRunning = $true; Error = '0 processes'; Modal = $null; Windows = @() }
     $noCode = [pscustomobject]@{ Status = 'Exited'; ExitCode = $null; Seconds = 3; Pid = 5; StillRunning = $false; Error = $null; Modal = $null; Windows = @() }
     & $add 'a launch whose process was not found, and one without an exit code, are no good launches' $true ((Get-HarnessHostFailure $unknown) -clike 'which process REAPER is could not be told (0 processes): the GUI locks stay held*' -and (Get-HarnessHostFailure $noCode) -clike 'no exit code:*')
+    $endOf = { param([bool]$Reported) $noCode | Select-Object *, @{ Name = 'CrashReport'; Expression = { $Reported } } }
+    & $add 'without an exit code, no new crash report is what a good launch has, and a new one ends it' $true ($null -eq (Get-HarnessHostFailure (& $endOf $false)) -and (Get-HarnessHostFailure (& $endOf $true)) -clike 'macOS wrote a crash report about REAPER*')
+    $crash = Get-Command Test-HarnessMacCrash; $forget = { & $crash.Module { $script:KnownReports = $null } }
+    & $forget
+    $said = foreach ($listed in @(@(), $null, @(), @('REAPER-1.ips'), $null, @('REAPER-1.ips'), @('REAPER-2.ips', 'REAPER-1.ips'), @('REAPER-2.ips'))) {
+        $answer = Invoke-WithOther $crash @{ 'Get-CrashReportNames' = { if ($null -eq $listed) { throw 'no list' }; $listed }.GetNewClosure() } { Test-HarnessMacCrash }
+        ($null -eq $answer) ? 'untold' : [string]$answer
+    }
+    & $forget
+    & $add "a crash report is new once: not the ones there at first, and one that comes late counts for the launch after it ($($said -join ' '))" $true (($said -join ' ') -ceq 'untold untold False True untold False True False')
+    $someone = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'crash-home'); $reports = [IO.Path]::Join($someone, 'Library/Logs/DiagnosticReports')
+    $itsHome = @{ 'Get-HarnessAccountHome' = { $someone }.GetNewClosure() }
+    $namesOf = { Invoke-WithOther $crash $itsHome { & $crash.Module { @(Get-CrashReportNames) -join ' ' } } }
+    $without = Get-Refusal $namesOf
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::Join($someone, 'Library/Logs')); $none = & $namesOf
+    $null = [IO.Directory]::CreateDirectory($reports)
+    foreach ($leaf in 'REAPER-2026-12-25-090000.ips', 'Finder-2026-12-25-090000.ips', 'xREAPER-1.ips') { [IO.File]::WriteAllText([IO.Path]::Join($reports, $leaf), 'x') }
+    & $add "only reports about REAPER are looked at; no directory of reports is an empty list, no directory of logs is none ($without)" $true ($without -clike '*Library*Logs*' -and $none -ceq '' -and (& $namesOf) -ceq 'REAPER-2026-12-25-090000.ips')
+    # A render that stopped in the middle, once for each way of rendering: the launch says nothing against it
+    $wave = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-render.wav'); [HarnessWav]::Write($wave, 48000, 2, 'float32', $false, [double[]]::new(200))
+    $cutWave = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-cut.wav'); [IO.File]::WriteAllBytes($cutWave, [IO.File]::ReadAllBytes($wave)[0..299])
+    $calmRun = & $endOf $false; $failure = Get-Command Get-HarnessHostFailure
+    $ctx = [pscustomobject]@{ Limits = @{ renderTimeoutSec = 1; luaTimeoutSec = 1 }; Work = $Tmp; Config = [pscustomobject]@{ Plugins = [ordered]@{} } }
+    $noLaunch = @{
+        'Invoke-HarnessLaunch' = { $calmRun }.GetNewClosure(); 'Get-HarnessProjectPlugins' = { }; 'Read-HarnessReportReadings' = { 'start', 'end' }; 'Get-HarnessReportPlan' = { }; 'ConvertTo-HarnessReportJob' = { }
+        'Get-HarnessReportEnvironment' = { @{} }; 'Get-HarnessReportCopies' = { }; 'Invoke-HarnessLuaStep' = { [pscustomobject]@{ Run = $calmRun; Result = @{}; Why = '' } }.GetNewClosure(); 'Test-HarnessReportCriteria' = { throw 'the file is taken' }
+    }
+    $rendered = { param([string]$File)
+        $one = Invoke-WithOther $failure $noLaunch { & $failure.Module { param($c, $f) (Invoke-HarnessRender $c 'p.rpp' $f).Why } $ctx $File }
+        $other = try { Invoke-WithOther $failure $noLaunch { & $failure.Module { param($c, $f) (Invoke-HarnessReportRender $c ([pscustomobject]@{ id = 's'; report = $null }) ([pscustomobject]@{ Project = 'p.rpp'; Wav = $f; Stems = @{}; Frames = 0 }) ([pscustomobject]@{ Plugins = @() })).Why } $ctx $File } } catch { $_.Exception.Message }
+        "$one|$other" }
+    $cutSaid = & $rendered $cutWave; $wholeSaid = & $rendered $wave
+    & $add "without an exit code a render has to be finished, whichever way it was made ($wholeSaid)" $true ($wholeSaid -ceq '|the file is taken' -and @($cutSaid.Split('|') -clike 'the render mac-cut.wav cannot be read: WAV: *').Count -eq 2)
     if ($IsWindows) { return $cases }
 
     # ---- with real processes
@@ -74,7 +107,7 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
     foreach ($made in @{ 'open' = $script:FakeOpen; 'scanner' = $script:FakeScanner; 'Fake.app/Contents/MacOS/REAPER' = $script:FakeReaper }.GetEnumerator()) {
         [IO.File]::WriteAllText("$own/$($made.Key)", $made.Value.Replace("`r`n", "`n") + "`n"); [IO.File]::SetUnixFileMode("$own/$($made.Key)", $runnable)
     }
-    $tool = @{ 'Get-OpenTool' = { "$own/open" }.GetNewClosure() }
+    $tool = @{ 'Get-OpenTool' = { "$own/open" }.GetNewClosure(); 'Get-CrashReportNames' = { throw 'not asked here' } }
     $start = { param([string]$Name, [hashtable]$Words = @{}, [string[]]$Rest = @(), [hashtable]$More = @{})
         $info = [Diagnostics.ProcessStartInfo]::new($app); $info.UseShellExecute = $false
         foreach ($element in @($switch, "$own/$Name/reaper.ini") + $Rest) { $info.ArgumentList.Add($element) }
@@ -184,6 +217,13 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "a launch that ends by itself has no exit code, and that is not taken for a good one ($($quick.Status))" $true (
             $quick.Status -ceq 'Exited' -and $null -eq $quick.ExitCode -and -not $quick.StillRunning -and $quick.Pid -gt 0 -and $rows.Count -eq 1 -and $rows[0].Pid -eq $quick.Pid -and $null -ne $rows[0].StartUtc -and
             (Get-HarnessHostFailure $quick) -clike 'no exit code:*' -and $given -ceq "-nosplash|-newinst|$switch|$own/host-quick/reaper.ini|-noactivate|/w/driver.lua|")
+        & $forget
+        $withList = { param([string]$Name, [scriptblock]$Names) $tool['Get-CrashReportNames'] = $Names; & $launch $Name @{ FAKE_REAPER = 'quick' } @{ TimeoutSec = 20 } }
+        $calm = & $withList 'host-calm' { 'REAPER-old.ips' }
+        $crashed = & $withList 'host-crashed' { 'REAPER-old.ips', 'REAPER-new.ips' }
+        $tool['Get-CrashReportNames'] = { throw 'not asked here' }; & $forget
+        & $add "the reports there before the first start are no matter, and one that came after it is ($($calm.CrashReport) $($crashed.CrashReport))" $true (
+            $calm.CrashReport -eq $false -and $null -eq (Get-HarnessHostFailure $calm) -and $crashed.CrashReport -eq $true -and (Get-HarnessHostFailure $crashed) -clike 'macOS wrote a crash report about REAPER*')
         $sampler = { "$own/cfg/A.vst3/Contents/MacOS/A", '/Library/Audio/Plug-Ins/VST3/A.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/VST3/A.vst3/Contents/MacOS/A2', '/Library/Audio/Plug-Ins/VST3/B.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/Components/A.component/Contents/MacOS/A' }.GetNewClosure()
         $watched = & $launch 'host-watched' @{ FAKE_REAPER = 'quick' } @{ WatchModules = @('A.vst3/Contents/MacOS/A'); ModuleSampler = $sampler; TimeoutSec = 20 }
         $itsFiles = @($watched.Modules['A.vst3/Contents/MacOS/A'])

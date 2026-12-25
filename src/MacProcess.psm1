@@ -11,9 +11,13 @@
 #   Stop-HarnessMacReaper    ends that one process, after asking again whether it still is the one that was started
 #   Wait-HarnessMacGone      whether every process with the mark is gone within some seconds
 #   Get-HarnessMacLoadedFiles   the program files and libraries a process has loaded, $null when that cannot be told
+#   Test-HarnessMacCrash     whether macOS wrote a crash report about REAPER since this was asked the last time, $null when
+#                            that cannot be told
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 
 # Functions of their own so that the self-test can stand in for them
 function Get-ListTool { '/bin/ps' }
@@ -25,6 +29,23 @@ function Get-OpenTool { '/usr/bin/open' }
 function Get-FilesTool { '/usr/sbin/lsof' }
 function Get-LoadedLines([int]$Id) { & (Get-FilesTool) -w -a -p $Id -d txt -Fn 2>$null } # txt: loaded, not only open
 function Write-LeftBehind([string]$Text) { [Console]::Error.WriteLine($Text) }
+
+# The names of the crash reports about REAPER: they start with the name of the program. No report is opened. macOS makes the
+# directory when it needs it, so there may be none, but not the one it is in.
+function Get-CrashReportNames {
+    $logs = [IO.Path]::Join((Get-HarnessAccountHome), 'Library/Logs')
+    foreach ($folder in [IO.Directory]::GetDirectories($logs, 'DiagnosticReports')) { [IO.Directory]::GetFiles($folder, 'REAPER*') | ForEach-Object { [IO.Path]::GetFileName($_) } }
+}
+
+# The first start takes the list. A report that is written late counts for the launch after it, not for none.
+$script:KnownReports = $null
+function Test-HarnessMacCrash {
+    try { $names = [string[]]@(Get-CrashReportNames) } catch { return $null }
+    $earlier = $script:KnownReports
+    $script:KnownReports = $names
+    if ($null -eq $earlier) { return $null }
+    [bool]@($names | Where-Object { $_ -cnotin $earlier }).Count
+}
 
 $script:OrphanSec = 5
 
@@ -79,6 +100,7 @@ function Start-HarnessMacReaper([Diagnostics.ProcessStartInfo]$Info, [string]$Ma
     $untold = { param([string]$Because) [pscustomobject]@{ Process = $null; Why = $Because } }
     try { if (-not (Wait-HarnessMacGone $Mark $BeforeSec)) { return & $untold 'a process with this configuration file is running already, so none was started' } }
     catch { return & $untold "$($_.Exception.GetBaseException().Message), so none was started" }
+    if ($null -eq $script:KnownReports) { $null = Test-HarnessMacCrash }
     $given = @($Info.ArgumentList)
     $Info.ArgumentList.Clear()
     foreach ($element in @('-g', '-n', $Info.FileName, '--args') + $given) { $Info.ArgumentList.Add($element) } # -g: stays in the background, -n: a process of its own
@@ -137,4 +159,4 @@ function Get-HarnessMacLoadedFiles([int]$Id) {
     , $files
 }
 
-Export-ModuleMember -Function Get-HarnessMacLoadedFiles, Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone
+Export-ModuleMember -Function Test-HarnessMacCrash, Get-HarnessMacLoadedFiles, Start-HarnessMacReaper, Stop-HarnessMacReaper, Wait-HarnessMacGone

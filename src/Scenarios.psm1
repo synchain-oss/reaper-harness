@@ -311,7 +311,11 @@ function Get-HarnessHostFailure($Run) {
         'Modal' { return "stuck on dialog $($Run.Modal) (seen: $($Run.Windows -join ', ')), ended" + ($Run.PSObject.Properties['NotRetried'] ? "; not retried: $($Run.NotRetried)" : '') }
         'Error' { return "watching the process failed and it was ended: $($Run.Error)" }
     }
-    if ($null -eq $Run.ExitCode) { return 'no exit code: whether it ended well cannot be told' }
+    if ($null -eq $Run.ExitCode) { # macOS: what the launch should have left is looked at by the caller all the same
+        $crashed = $Run.PSObject.Properties['CrashReport'] ? $Run.CrashReport : $null
+        if ($null -eq $crashed) { return 'no exit code: whether it ended well cannot be told' }
+        return $crashed ? 'macOS wrote a crash report about REAPER, for this launch or one before it' : $null
+    }
     if ($Run.ExitCode -ne 0) { return "exit code $($Run.ExitCode)" }
     $null
 }
@@ -403,16 +407,17 @@ function New-HarnessRun {
 }
 
 # What a render left undone: its file or a further file (a stem) is not there, or (Frames above 0: a render with a
-# tail) one of them has not exactly Frames frames. $null when nothing is missing. Files are named by their leaf.
-function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames = 0) {
+# tail) one of them has not exactly Frames frames, or (Whole: no exit code said that REAPER got to the end) one of them is
+# not finished. $null when nothing is missing. Files are named by their leaf.
+function Get-HarnessRenderGap([string]$Wav, [string[]]$Also = @(), [long]$Frames = 0, [switch]$Whole) {
     if (-not (Test-Path -LiteralPath $Wav)) { return 'the render produced no file' }
     $missing = @($Also | Where-Object { -not (Test-Path -LiteralPath $_) } | ForEach-Object { Split-Path -Leaf $_ })
     if ($missing.Count) { return "the render produced no stem file $($missing -join ', ')" }
-    if ($Frames -gt 0) {
+    if ($Frames -gt 0 -or $Whole) {
         foreach ($out in @($Wav) + $Also) {
             $leaf = Split-Path -Leaf $out
             try { $n = (Read-HarnessWavHeader $out).Frames } catch { return "the render $leaf cannot be read: $($_.Exception.Message)" }
-            if ($n -ne $Frames) { return "the render $leaf has $n frames, not ${Frames}: the tail was not rendered as asked" }
+            if ($Frames -gt 0 -and $n -ne $Frames) { return "the render $leaf has $n frames, not ${Frames}: the tail was not rendered as asked" }
         }
     }
     $null
@@ -435,7 +440,7 @@ function Invoke-HarnessRender($Ctx, [string]$Project, [string]$Wav, [string]$Lab
     if ($ProbeEnv.Count) { $launchArgs.Environment = $ProbeEnv }
     $Run = Invoke-HarnessLaunch -Ctx $Ctx -Label $Label -HostArgs $launchArgs -Outputs (@($Wav) + $Also + (Get-HarnessEnvDirs $ProbeEnv)) -Plugins (Get-HarnessProjectPlugins $Ctx $Project)
     $why = Get-HarnessHostFailure $Run
-    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames }
+    if (-not $why) { $why = Get-HarnessRenderGap $Wav $Also $Frames -Whole:($null -eq $Run.ExitCode) }
     [pscustomobject]@{ Run = $Run; Why = $why }
 }
 
@@ -706,7 +711,7 @@ function Invoke-HarnessReportRender($Ctx, $s, $r, $Layout, [hashtable]$ProbeEnv 
         -Copies (Get-HarnessReportCopies $plan 2) -Outputs (@($r.Wav) + $stemWavs) -ProbeEnv $ProbeEnv -Plugins $Layout.Plugins -TimeoutSec ([double]$Ctx.Limits.renderTimeoutSec + [double]$Ctx.Limits.luaTimeoutSec + 60)
     $taken = Read-HarnessReportReadings -Facts $lua.Result -Plan $plan -Count 2 -ProcessId $lua.Run.Pid
     $why = $lua.Why
-    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames }
+    if (-not $why) { $why = Get-HarnessRenderGap $r.Wav $stemWavs $r.Frames -Whole:($null -eq $lua.Run.ExitCode) }
     if ($why) { return [pscustomobject]@{ Why = $why; Outcome = $null; Facts = $null } }
     $rep = Test-HarnessReportCriteria -Criteria $s.report -Start $taken[0] -End $taken[1]
     $bad = [Collections.Generic.List[string]]::new()

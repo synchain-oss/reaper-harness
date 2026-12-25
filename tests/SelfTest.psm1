@@ -5463,6 +5463,9 @@ function Get-ReportCases([string]$Tmp, [string]$RepoRoot) {
     & $add 'render files: with a tail, a stem one frame short is a gap, and it is named' $true ((Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 10) -ceq 'the render gap-short.wav has 9 frames, not 10: the tail was not rendered as asked')
     & $add 'render files: with a tail, a file whose header cannot be read is a gap; without one no header is read' $true (
         (Get-HarnessRenderGap $wavFile @() 10) -clike 'the render gap.wav cannot be read: WAV: *' -and $null -eq (Get-HarnessRenderGap $wavFile @($stemFile) 0))
+    $cutStem = Join-Path $Tmp 'gap-cut.wav'; [IO.File]::WriteAllBytes($cutStem, [IO.File]::ReadAllBytes($gapStem)[0..99])
+    & $add 'render files: without an exit code every file has to be finished, however long it is' $true (
+        $null -eq (Get-HarnessRenderGap $gapMaster @($gapStem, $gapShort) 0 -Whole) -and (Get-HarnessRenderGap $gapMaster @($gapStem, $cutStem) 0 -Whole) -clike 'the render gap-cut.wav cannot be read: WAV: *')
     # The time the step gets, and what the driver is told
     $timed = [pscustomobject]@{ sr = 48000; settleSamples = 4800; states = @([pscustomobject]@{ Samples = 4800; Windows = $win }, [pscustomobject]@{ Samples = 9600; Windows = $null }) }
     & $add 'transport timeout: 20 s more for every window opened and closed, 60 s a state with reports' $false (& $holds {
@@ -7828,7 +7831,7 @@ $script:PortableGroups = [ordered]@{
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
-    'Get-MacProcessCases' = ($IsWindows ? 6 : 31) # nor a process list or programs like these
+    'Get-MacProcessCases' = ($IsWindows ? 10 : 36) # nor a process list or programs like these
     'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 18)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
