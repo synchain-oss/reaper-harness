@@ -11,6 +11,10 @@ INCOMPLETE (exit code 2), see Fixed.
 
 ### Added
 
+- LUNA preview: `luna.ps1` lets a LUNA you opened export audio with and without your plugins and compares the files
+  ([LUNA.md](docs/LUNA.md)). It is a command of its own with its own configuration and results (`luna-preview-1`), Windows
+  only, and no part of a REAPER verdict. It needs your own copy of the LUNA Builder SDK and the pinned luna-tools. So far
+  it was tried with LUNA 3.1.4 on one Windows PC; the configuration and the results may still change.
 - `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
   read, which launches with a tested binary did not, and which binaries a list never showed
   ([RESULTS.md](docs/RESULTS.md)).

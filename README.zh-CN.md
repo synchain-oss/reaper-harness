@@ -7,8 +7,8 @@
 > 上测过。配置文件和结果文件都带 `schema: 1`：两种格式的改动要么向后兼容，要么升这个数字，并在 CHANGELOG 里写明怎么迁移。
 > 0.x 版本之间命令行参数仍可能变。
 >
-> **macOS：** 开发中，现在拒绝运行。**LUNA preview：** 已计划，还不能用
-> （[要先满足什么](docs/SAFETY.md#macos-and-luna)）。
+> **macOS：** 开发中，现在拒绝运行。**LUNA preview：** 一个单独的命令，目前只在一台 Windows 电脑的 LUNA 3.1.4 上试过
+> （[怎么用](docs/LUNA.md)）。
 
 [English](README.md)
 
@@ -89,6 +89,7 @@ pwsh run.ps1 -SelfTest
 - [docs/SAFETY.md](docs/SAFETY.md)：保证了什么、为什么
 - [docs/RESULTS.md](docs/RESULTS.md)：结果文件
 - [docs/EXTENDING.md](docs/EXTENDING.md)：扩展模块与 Lua 步骤
+- [docs/LUNA.md](docs/LUNA.md)：LUNA preview
 
 REAPER 是 Cockos Incorporated 的商标。本项目与 Cockos 没有关联，也未获其认可。
 

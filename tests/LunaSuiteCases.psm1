@@ -128,7 +128,7 @@ function Get-LunaSuiteCases([Parameter(Mandatory)][string]$Tmp, [Parameter(Manda
         'Get-HarnessReaperProcessIds' = { }
         'Enter-HarnessLocks' = { param($Names, $TimeoutSeconds) $State.Locked = $true; $State.LockNames = $Names; 'held' }.GetNewClosure()
         'Exit-HarnessLocks' = { param($Lock) if ($Lock -ceq 'held') { $State.Locked = $false } }.GetNewClosure()
-        'Get-HarnessToolVersion' = { @{ version = '0'; commit = $null } } # asks git, twice a run
+        'Get-HarnessToolVersion' = { @{ version = '0'; commit = $null } } # the real one reads the .git of this checkout
         'Invoke-HarnessLunaTool' = { param($Tool, $Command, $Options = @{}, $TimeoutSec, [switch]$First) & $Answer $Tool $Command $Options $TimeoutSec $First.IsPresent }.GetNewClosure()
     }
     if (-not $IsWindows) { # these are about Windows alone
@@ -433,6 +433,9 @@ function Get-LunaSuiteCases([Parameter(Mandatory)][string]$Tmp, [Parameter(Manda
     & $add 'luna-tools changed while the run waited for the lock: INCOMPLETE, and it is never called' $true ($r.Code -eq 2 -and -not $r.Calls.Count -and $r.Detail['control'] -clike 'not carried out: the files of luna-tools changed during the run: *src/a.mjs differs')
     try { $r = & $go @{ on = @{ 'check.changes.offline.1' = $edit } } } finally { [IO.File]::WriteAllText($toolFile, $toolText) }
     & $add 'luna-tools changed between two calls: it is not called again, and the run is INCOMPLETE' $true ($r.Code -eq 2 -and $r.Calls[-1].Name -ceq 'check.changes.offline.1' -and $r.Detail['null compare'] -clike '*src/a.mjs differs' -and $r.Detail['cleanup'] -clike 'what is open in LUNA at the end is not known: the files of luna-tools changed*')
+    $looped = Join-Path $dir 'looped place'
+    $r = & $go @{ on = @{ 'check.changes.offline.1' = { throw [System.InvalidOperationException]::new("REFUSED: links nested too deep: $looped") }.GetNewClosure() } }
+    & $add 'files of luna-tools that could not be looked at are not said to have changed, and the reason is told without the path in it' $true ($r.Code -eq 2 -and $r.Detail['null compare'] -clike 'not carried out: the files of luna-tools could not be checked again: links nested too deep: <path>*' -and -not (Find-Leak "$($r.Screen)$(ConvertTo-HarnessJsonText $r.Json)" $looped))
     $start = New-Said status
     foreach ($row in @(
             @('a scratch session still open at the end', (New-Said status @{} @{ sessions = 1; scratchSessions = 1 }), '*clean --sdk*'), @('another version of LUNA at the end', (New-Said status @{} @{ lunaVersion = '3.1.4' }), '*another version*'), @('a LUNA that does not answer at the end', (New-Said status @{ Code = 'not_running' }), '*not known*'), @('a LUNA that does not say its version at the end', (New-Said status @{} @{ lunaVersion = $null }), 'LUNA did not say its version*'))) {
