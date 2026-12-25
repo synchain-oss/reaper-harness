@@ -127,7 +127,8 @@ function Test-HarnessLunaConfigData {
             $checks = @(for ($i = 0; $i -lt $list.Count; $i++) { Get-LunaCheck $list[$i] "config.checks[$i]" $named ($source ? $source.Seconds : $null) $bad })
             foreach ($twice in @($checks | Group-Object -Property Id -CaseSensitive | Where-Object { $_.Name -and $_.Count -gt 1 })) { $bad.Add("config.checks: the id '$($twice.Name)' is used more than once") }
             $used = @($checks | ForEach-Object { $_.Plugins })
-            $complete = $checks.Count -eq $list.Count # one that is no object is left out, and what it was to use is not known
+            # What a check that is no object, or names no plugins, was to use is not known
+            $complete = -not @($list | Where-Object { $_ -isnot [Collections.IDictionary] -or -not $_.Contains('plugins') }).Count
             foreach ($id in $named.get_Keys()) { if ($complete -and $id -cnotin $used) { $bad.Add("config.plugins.${id}: no check uses it") } }
         }
     }
