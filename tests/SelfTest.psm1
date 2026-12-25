@@ -18,7 +18,7 @@ $script:Src = Join-Path $PSScriptRoot '../src'
 foreach ($m in 'Guard', 'MacFiles', 'MacProcess', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
-$script:CaseFiles = 'StopCases.psm1', 'MacFileCases.psm1', 'MacProcessCases.psm1', 'MacPluginCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$script:CaseFiles = 'StopCases.psm1', 'MacFileCases.psm1', 'MacProcessCases.psm1', 'MacPluginCases.psm1', 'MacScanCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 foreach ($m in $script:CaseFiles) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
@@ -7829,7 +7829,7 @@ $script:PortableGroups = [ordered]@{
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
     'Get-MacProcessCases' = ($IsWindows ? 6 : 31) # nor a process list or programs like these
-    'Get-MacPluginCases' = ($IsWindows ? 16 : 18)
+    'Get-MacPluginCases' = ($IsWindows ? 16 : 18); 'Get-MacScanCases' = ($IsWindows ? 4 : 18)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
@@ -7932,7 +7932,7 @@ function Invoke-HarnessSelfTest {
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-LockCases $scratch }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
-            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot }, { Get-MacFileCases $scratch }, { Get-MacProcessCases $scratch }, { Get-MacPluginCases $scratch },
+            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot }, { Get-MacFileCases $scratch }, { Get-MacProcessCases $scratch }, { Get-MacPluginCases $scratch }, { Get-MacScanCases $scratch },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
