@@ -77,6 +77,10 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a scenario sets its rate and block size where they are those of the silent device, and never the ones of a real one ($onMac)" $true (
         $onWindows.StartsWith('audioconfig/mode=4 audioconfig/dummy_srate=44100 audioconfig/dummy_blocksize=256 REAPER/promptendrec=0 ') -and
         $onMac.StartsWith('REAPER/coreaudioindevnew=<none> REAPER/coreaudiooutdevnew=<default system devices> REAPER/coreaudiosrateuse=0 REAPER/coreaudiobsuse=0 REAPER/promptendrec=0 ') -and -not $onMac.Contains('44100'))
+    $luaText = [IO.File]::ReadAllText([IO.Path]::Join($PSScriptRoot, '../lua/driver.lua')).Replace("`r`n", "`n")
+    & $add 'the driver quits in one place only, and puts a changed project away first when it was given an empty one' $true (
+        [regex]::Matches($luaText, 'Main_OnCommand\(40004').Count -eq 1 -and $luaText.Contains("    pcall(flushResult)`n        quit(false)`n") -and $luaText.Contains("    flushResult()`n    quit(true)`nend)`n") -and
+        $luaText.Contains("local function quit(canWait)`n    if job.blank then`n        reaper.Main_openProject(`"noprompt:`" .. job.blank)`n"))
     if ($IsWindows) { return $cases }
 
     # ---- whole runs, in a copy of the tool that differs only in the answers of the system: which one it is, where the home
@@ -91,6 +95,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
                 @('src/Guard.psm1', "    if (Test-HarnessWindows) { return }`n    Stop-Refuse", "    return`n    Stop-Refuse"),
                 @('src/MacProcess.psm1', "'/usr/bin/open'", "'$own/open'"),
                 @('src/MacProcess.psm1', "'/usr/sbin/lsof'", "'$own/lsof'"),
+                @('src/MacWindows.psm1', '[HarnessMacWin]::Panels($Id, $script:PanelLevel)', "[IO.File]::ReadAllLines('$own/panels')"),
                 @('src/Plugins.psm1', 'function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }', "function Get-MacArchitecture { 'Arm64' }"))) {
             $text = [IO.File]::ReadAllText("$own/tool/$($change[0])")
             if ($text.Split($change[1]).Count -eq 2) { [IO.File]::WriteAllText("$own/tool/$($change[0])", $text.Replace($change[1], $change[2])); 'done' }
@@ -109,8 +114,8 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     $wholeConfig.scenarios = @($wholeConfig.scenarios | Where-Object { $_['tags'] }); $wholeConfig.Remove('negative')
     $wholeConfig.scenarios[0].keep = $true; $wholeConfig.signal = @{ seconds = 0.5 }
     [IO.File]::WriteAllText("$own/whole.json", (ConvertTo-Json $wholeConfig -Depth 20))
-    $set = { param([hashtable]$More = @{}) [IO.File]::Delete("$own/log"); [IO.File]::WriteAllText("$own/spec.json", (ConvertTo-Json -Depth 5 ($More + @{
-                    CfgDir = "$own/cfg"; Seen = @(); Log = "$own/log"; Reports = "$own/Library/Logs/DiagnosticReports"; Plugins = @{ 'VST3: My Gain (Fixture Audio)' = @{ Bundle = 'My Gain.vst3'; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; Program = 'Gain' } } }))) }
+    $set = { param([hashtable]$More = @{}) [IO.File]::Delete("$own/log"); [IO.File]::WriteAllText("$own/panels", ''); [IO.File]::WriteAllText("$own/spec.json", (ConvertTo-Json -Depth 5 ($More + @{
+                    CfgDir = "$own/cfg"; Seen = @(); Log = "$own/log"; Panels = "$own/panels"; Reports = "$own/Library/Logs/DiagnosticReports"; Plugins = @{ 'VST3: My Gain (Fixture Audio)' = @{ Bundle = 'My Gain.vst3'; Cid = '5A1B2C3D4E5F60718293A4B5C6D7E8F9'; Program = 'Gain' } } }))) }
     $script = { param([string[]]$Line)
         $savedHome = $env:HOME; $env:HOME = $own
         try { $out = & $pwsh -NoProfile -NonInteractive -File "$own/tool/$($Line[0])" @($Line | Select-Object -Skip 1) 2>&1 } finally { $env:HOME = $savedHome }
@@ -119,7 +124,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $set
     $init = & $script @('doctor.ps1', '-Init', '-CfgDir', "$own/cfg")
     $ready = & $script (@('doctor.ps1', '-Config', "$own/whole.json") + $common)
-    & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 6 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
+    & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 7 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
     $ran = & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results") + $common)
     $launchesOf = { @(try { [IO.File]::ReadAllLines("$own/log") } catch { }).Count }
     $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null
@@ -141,13 +146,17 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $set; $first = & $script (@('run.ps1', '-Config', "$own/first.json", '-ResultDir', "$own/results", '-Only', '^(fast|neg-(skip-marker|sentinel-missing))$') + $common)
     & $add "with a first scenario that cannot be run there, and is not picked, the negative cases are what they should be ($($first.Out))" $false ($first.Exit -eq 0 -and $first.Out -clike '*PASS] neg-skip-marker *PASS] neg-sentinel-missing *')
     $short = { param([hashtable]$More) & $set $More; & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results", '-Only', '^fast$', '-NoNegative') + $common) }
+    $nagged = & $short @{ DialogAt = 2; Dialog = "41`t1`ttold`tAbout REAPER v7.99" }
+    & $add "the reminder of an evaluation licence ends a launch, which is started once more, as on Windows ($($nagged.Out))" $false ($nagged.Exit -eq 0 -and $nagged.Out -clike '*`[retry`]*evaluation licence reminder*PASS] fast *' -and (& $launchesOf) -eq 4)
+    $stuck = & $short @{ DialogAt = 2; Dialog = "42`t1`ttold`tWhat now?" }
+    & $add "any other dialog is an INCOMPLETE that names it ($($stuck.Out))" $true ($stuck.Exit -eq 2 -and $stuck.Out -clike '*INCOMPLETE] fast *stuck on dialog unknown-dialog*What now?*')
     $crash = & $short @{ CrashAt = 2 }
     & $add "a REAPER that leaves a crash report has no good launch, though its files are there ($($crash.Out))" $true ($crash.Exit -eq 2 -and $crash.Out -clike '*INCOMPLETE] fast *crash report*' -and $crash.Out -cnotlike '*] crash-report *')
     $workFiles = { @([IO.Directory]::GetFiles("$own/results/work", '*', 'AllDirectories')).Count }
     $workBefore = & $workFiles; $late = & $short @{ CrashAt = 3; CrashLate = $true }; $workAfter = & $workFiles
     & $add "a report that comes after the last launch was looked at ends the round ($($late.Out))" $true ($late.Exit -eq 2 -and $late.Out -clike '*PASS] fast *INCOMPLETE] crash-report *')
     & $add "and leaves its work files ($workBefore, then $workAfter)" $true ($workAfter -gt $workBefore)
-    $hidden = & $short @{ HideAt = 3 }; [IO.Directory]::Move("$own/Library/Logs-hidden", "$own/Library/Logs")
+    $hidden = & $short @{ HideAt = 3 }; if ([IO.Directory]::Exists("$own/Library/Logs-hidden")) { [IO.Directory]::Move("$own/Library/Logs-hidden", "$own/Library/Logs") }
     & $add "so does a list of reports that cannot be read at the end ($($hidden.Out))" $true ($hidden.Exit -eq 2 -and $hidden.Out -clike '*PASS] fast *INCOMPLETE] crash-report *could not be listed*')
     $touched = & $short @{ Touch = "$own/Library/Application Support/REAPER/reaper.ini" }
     & $add "a REAPER that writes into its default resource directory is a FAIL ($($touched.Out))" $true ($touched.Exit -eq 1 -and $touched.Out -clike '*PASS] fast *default resource directory CHANGED: *')

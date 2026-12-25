@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 #
-# Self-test cases of src/MacProcess.psm1 and of the branch of Invoke-HarnessHost that uses it: REAPER started through open
+# Self-test cases of src/MacProcess.psm1 and src/MacWindows.psm1 and of the branch of Invoke-HarnessHost that uses them: REAPER started through open
 # on macOS, found by its configuration file and ended. Off Windows they run with real processes and the real ps, but with
 # scripts in the place of open and REAPER, which end by themselves after some seconds; Windows runs those that need none.
 #   Get-MacProcessCases -Tmp <scratch>     returns { Label; Bad; Passed }
@@ -8,7 +8,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($m in 'Guard', 'MacProcess', 'Locks', 'Host', 'Scenarios') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Guard', 'MacProcess', 'MacWindows', 'Locks', 'Host', 'Scenarios') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'MacFileCases.psm1') -ErrorAction Stop
 
 $script:FakeOpen = @'
@@ -106,6 +106,22 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         "$one|$other" }
     $cutSaid = & $rendered $cutWave; $wholeSaid = & $rendered $wave
     & $add "without an exit code a render has to be finished, whichever way it was made ($wholeSaid)" $true ($wholeSaid -ceq '|the file is taken' -and @($cutSaid.Split('|') -clike 'the render mac-cut.wav cannot be read: WAV: *').Count -eq 2)
+
+    # ---- dialogs: what is made of each, and what macOS has to say about them
+    $panelsOf = Get-Command Get-HarnessMacPanels
+    $saidOf = { param([string]$Known, [string]$Shown) $v = Get-HarnessMacPanelVerdict $Known $Shown; "$($v.Action) $($v.Name)" }
+    $byTitle = @(foreach ($title in 'About REAPER v7.99', 'REAPER Query', 'REAPER Error', '', 'Something new') { & $saidOf 'told' $title }) -join ', '
+    & $add "a dialog is stuck by its title as on Windows, one without any too, and nobody answers the save prompt ($byTitle)" $true (
+        $byTitle -ceq 'Fatal license-nag, Fatal save-prompt, Fatal reaper-error, Fatal unknown-dialog, Fatal unknown-dialog')
+    $going = @(foreach ($title in 'Rendering to file...', 'Scanning VST plugins...', 'Finished in 0:06 (1.0x realtime)') { & $saidOf 'told' $title }) -join ', '
+    & $add "the windows that show progress are left alone ($going)" $false ($going -ceq 'Benign render-progress, Benign plugin-scan-progress, Benign render-finished')
+    & $add 'one whose title macOS keeps back can be either, so it is left to the time limit' $true ((& $saidOf 'untold' '') -ceq 'Benign dialog-without-title' -and (& $saidOf 'untold' 'REAPER Error') -ceq 'Benign dialog-without-title')
+    $tooLong = { param([string[]]$Boxes) Get-HarnessHostFailure ([pscustomobject]@{ Status = 'Timeout'; Seconds = 9; StillRunning = $false; Pid = 7; Windows = $Boxes }) }
+    & $add 'and a launch that took too long says that there was one' $true ((& $tooLong @('render-progress')) -ceq 'timed out after 9 s and was ended' -and (& $tooLong @('dialog-without-title')) -clike 'timed out after 9 s and was ended; it had a dialog or *record the screen')
+    $listless = Get-Refusal { Get-HarnessMacPanels $PID }
+    $compiled = 'HarnessMacWin' -as [type]
+    & $add "where no windows are listed that is a refusal, not a Mac without dialogs ($([bool]$compiled))" $true ($compiled -and ($IsMacOS -or $listless -clike 'REFUSED: macOS lists no windows to this process*') -and
+        (Get-Refusal { Invoke-WithOther $panelsOf @{ 'Get-PanelRows' = { throw 'no list' } } { Get-HarnessMacPanels 7 } }) -clike 'REFUSED: macOS lists no windows*')
     if ($IsWindows) { return $cases }
 
     # ---- with real processes
@@ -225,7 +241,8 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         $launch = { param([string]$Name, [hashtable]$Words, [hashtable]$More)
             $itsIni = "$own/$Name/reaper.ini"
             $let = @{ 'Get-HarnessCfgArgument' = { $itsIni }.GetNewClosure(); 'Test-HarnessLockHeld' = { $true } }
-            Invoke-WithOther $macStart $tool { Invoke-WithOther $hostRun $let { Invoke-HarnessHost -ReaperExe $app -Environment $Words @More } } }
+            Invoke-WithOther $macStart $tool { Invoke-WithOther $panelsOf @{ 'Get-PanelRows' = $panels.Rows } { Invoke-WithOther $hostRun $let { Invoke-HarnessHost -ReaperExe $app -Environment $Words @More } } } }
+        $panels = @{ Rows = { } }
         $rows = [Collections.Generic.List[object]]::new()
         $quick = & $launch 'host-quick' @{ FAKE_REAPER = 'quick' } @{ ReaperArgs = @('/w/driver.lua'); StartedList = $rows; TimeoutSec = 20 }
         $given = ([IO.File]::ReadAllLines("$own/seen")) -join '|'
@@ -256,7 +273,22 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add 'one that cannot be found counts as still running, with everything a launch says' $true ($lost.StillRunning -eq $true -and $lost.Pid -eq 0 -and $lost.Status -ceq 'Error' -and $lost.Error -ceq '0 processes' -and $rows.Count -eq 1 -and (& $fieldsOf $lost) -ceq (& $fieldsOf $quick))
         $coded = Invoke-WithOther $hostRun @{ 'Start-HarnessMacReaper' = { [pscustomobject]@{ Process = [Diagnostics.Process]::Start('/bin/sh', '-c "exit 0"'); Why = '' } } } { & $launch 'host-coded' @{} @{ TimeoutSec = 20 } }
         & $add 'none is taken from the system either, should it have one: nobody knows whose it is' $true ($coded.Status -ceq 'Exited' -and $null -eq $coded.ExitCode)
+        # The rows a stand-in gives: of the REAPER that was started, once it runs, and none of this process, which is asked first
+        $withPanel = { param([string]$Name, [string]$Row, [double]$Sec)
+            $panels.Rows = { param([int]$Id) if ($Id -ne $PID) { ($Row -ceq 'none') ? $(throw 'no list') : "$Row" } }.GetNewClosure()
+            try { & $launch $Name @{} @{ TimeoutSec = $Sec } } finally { $panels.Rows = { } } }
+        $nag = & $withPanel 'host-nag' "31`t1`ttold`tAbout REAPER v7.99 [evaluation]" 20
+        & $add "a dialog that holds it up ends the launch long before the time is up, and is named ($($nag.Status) $($nag.Modal) $($nag.Seconds) s)" $true (
+            $nag.Status -ceq 'Modal' -and $nag.Modal -ceq 'license-nag' -and $nag.Seconds -lt 10 -and -not $nag.StillRunning -and (& $idsOf "$own/host-nag/reaper.ini") -ceq '')
+        $asks = & $withPanel 'host-asks' "32`t1`ttold`tREAPER Query" 20
+        & $add "the save prompt is not answered, but ends the launch ($($asks.Status) $($asks.Modal))" $true ($asks.Status -ceq 'Modal' -and $asks.Modal -ceq 'save-prompt' -and -not $asks.Dismissed.Count)
+        $untold = & $withPanel 'host-untold' "33`t1`tuntold`t" 2
+        & $add "one without a title is left to the time limit ($($untold.Status) $($untold.Windows))" $true ($untold.Status -ceq 'Timeout' -and ($untold.Windows -join ' ') -ceq 'dialog-without-title')
+        $unseen = & $withPanel 'host-unseen' 'none' 20
+        & $add "when the windows can no longer be listed the launch is ended ($($unseen.Status))" $true ($unseen.Status -ceq 'Error' -and $unseen.Error -clike 'REFUSED: macOS lists no windows*' -and -not $unseen.StillRunning)
         $before = & $opened
+        $panels.Rows = { throw 'no list' }; $dark = Get-Refusal { & $launch 'host-dark' @{} @{} }; $panels.Rows = { }
+        & $add 'when they cannot be listed at all nothing is started' $true ($dark -clike 'REFUSED: macOS lists no windows*' -and (& $opened) -eq $before)
         $shot = Get-Refusal { & $launch 'host-shot' @{} @{ Captures = @([pscustomobject]@{ Req = 'r'; Png = 'p'; Done = 'd'; Err = 'e' }) } }
         & $add 'shots of a window are refused before anything is started' $true ($shot -clike 'REFUSED: shots of a window are taken on Windows only' -and (& $opened) -eq $before)
     } finally { [IO.File]::WriteAllText("$own/stop", '') } # every script here ends on it

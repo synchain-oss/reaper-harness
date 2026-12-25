@@ -25,6 +25,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Host.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Rpp.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Wav.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Config.psm1') -ErrorAction Stop
@@ -305,7 +306,10 @@ function Get-HarnessHostFailure($Run) {
         'Blocked' { return 'an earlier REAPER of this round could not be ended; REAPER was not started' }
         'LockBusy' { return 'the GUI locks were not available in time; REAPER was not started' }
         'SkipMarker' { return 'a skip marker appeared; REAPER was not started' }
-        'Timeout' { return "timed out after $($Run.Seconds) s and was ended" }
+        'Timeout' {
+            $untold = $Run.PSObject.Properties['Windows'] -and 'dialog-without-title' -cin @($Run.Windows)
+            return "timed out after $($Run.Seconds) s and was ended" + ($untold ? '; it had a dialog or a window that shows progress open, and macOS tells which only to a terminal that may record the screen' : '')
+        }
         'Killed' { return "killed at the deadline ($($Run.Seconds) s)" }
         'Modal' { return "stuck on dialog $($Run.Modal) (seen: $($Run.Windows -join ', ')), ended" + ($Run.PSObject.Properties['NotRetried'] ? "; not retried: $($Run.NotRetried)" : '') }
         'Error' { return "watching the process failed and it was ended: $($Run.Error)" }
@@ -466,6 +470,11 @@ function Invoke-HarnessLuaStep {
     $Ctx.Files.Add($jobFile); $Ctx.Files.Add($resultFile); foreach ($f in @($Watch.get_Values()) + @($ReportEnv.get_Values())) { $Ctx.Files.Add($f) }
     $full = @{ step = $Step; result = $resultFile; extensions = @($Ctx.LuaExtensions) }
     foreach ($k in $Job.get_Keys()) { $full[$k] = $Job[$k] }
+    if (Test-HarnessMac) { # nobody answers the save prompt there, so the driver changes to this empty project before it quits
+        $full.blank = Join-Path $Ctx.Work 'blank.rpp'
+        $Ctx.Files.Add($full.blank)
+        Write-HarnessText -Path $full.blank -Text "<REAPER_PROJECT 0.1 `"7.0`" 0`n>`n"
+    }
     Write-HarnessText -Path $jobFile -Text (ConvertTo-HarnessLuaTable $full)
     $launchHost = @{
         ReaperArgs = @($Ctx.Driver); Environment = $environment; WatchFiles = $Watch

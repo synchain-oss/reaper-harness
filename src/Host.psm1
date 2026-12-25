@@ -22,6 +22,7 @@ Import-Module (Join-Path $PSScriptRoot 'Guard.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'Locks.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'MacProcess.psm1') -ErrorAction Stop
+Import-Module (Join-Path $PSScriptRoot 'MacWindows.psm1') -ErrorAction Stop
 
 if (-not ('HarnessWin' -as [type])) {
     Add-Type -TypeDefinition @'
@@ -115,6 +116,16 @@ function Get-HarnessModalVerdict {
     if ($Title -imatch '^About REAPER') { return [pscustomobject]@{ Action = 'Fatal'; Name = 'license-nag' } }
     $name = $script:KnownModals.Contains($Title) ? $script:KnownModals[$Title] : 'unknown-dialog'
     [pscustomobject]@{ Action = 'Fatal'; Name = $name }
+}
+
+# The same for a dialog on macOS (MacWindows.psm1), by the same titles. Nothing is clicked there, so the save prompt is a
+# dialog like any other, and stuck. Whether macOS tells titles is Told: without them a dialog may as well be a window that
+# shows progress, so REAPER is left to its time limit, and the reason says that there was one.
+function Get-HarnessMacPanelVerdict([string]$Told, [string]$Title) {
+    if ($Told -cne 'told') { return [pscustomobject]@{ Action = 'Benign'; Name = 'dialog-without-title' } }
+    $verdict = Get-HarnessModalVerdict -Class '#32770' -Visible $true -Title $Title
+    if ($verdict.Action -ceq 'PressNo') { $verdict.Action = 'Fatal' }
+    $verdict
 }
 
 # A title may contain a project path, and a path may contain spaces (a user name, for one), so nothing short of the
@@ -251,8 +262,9 @@ function Write-LeftRunning([string]$note) { [Console]::Error.WriteLine($note) }
 # windows. CaptureStopped: whether it stopped in time ($null without captures).
 # Off Windows, where Assert-HarnessPlatform lets nobody get to yet, REAPER is started, found and ended by MacProcess.psm1.
 # It is not a child of this process, so there is no exit code (CrashReport: whether macOS wrote a report about it, $null
-# when that is not known), and its windows are not looked at. One that cannot be found
-# after the start may run all the same: that is StillRunning with the Pid 0. So is one that left a process of its own.
+# when that is not known), and only its dialogs are looked at (MacWindows.psm1): none is clicked or closed, and when they
+# cannot be looked at nothing is started. One that cannot be found after the start may run all the same: that is
+# StillRunning with the Pid 0. So is one that left a process of its own.
 function Invoke-HarnessHost {
     param(
         [Parameter(Mandatory)][string]$ReaperExe,
@@ -274,6 +286,7 @@ function Invoke-HarnessHost {
     )
     if (-not (Test-HarnessLockHeld -Lock $Lock -Name (Get-HarnessDefaultGuiLock))) { Stop-HostRefuse 'REAPER is only started while holding the default GUI lock: pass the object from Enter-HarnessLocks as -Lock' }
     if (-not $IsWindows -and $Captures.Count) { Stop-HostRefuse 'shots of a window are taken on Windows only' }
+    if (-not $IsWindows -and -not $Launcher) { $null = Get-HarnessMacPanels $PID }
     $cfgArgs = @('-nosplash', '-newinst', '-cfgfile', (Get-HarnessCfgArgument)) + @($IsWindows ? @() : '-noactivate')
     foreach ($element in $ReaperArgs) {
         $text = [string]$element
@@ -349,9 +362,9 @@ function Invoke-HarnessHost {
                     }
                 }
             }
-            foreach ($row in ($IsWindows ? [HarnessWin]::Windows([uint32]$ownPid) : @())) {
+            foreach ($row in ($IsWindows ? [HarnessWin]::Windows([uint32]$ownPid) : ($mac ? (Get-HarnessMacPanels $ownPid) : @()))) {
                 $f = $row -split "`t", 4
-                $verdict = Get-HarnessModalVerdict -Class $f[2] -Visible ($f[1] -eq '1') -Title $f[3]
+                $verdict = $IsWindows ? (Get-HarnessModalVerdict -Class $f[2] -Visible ($f[1] -eq '1') -Title $f[3]) : (Get-HarnessMacPanelVerdict $f[2] $f[3])
                 if ($verdict.Action -eq 'Ignore') { continue }
                 $null = $titles.Add($verdict.Name + ($verdict.Name -eq 'unknown-dialog' ? ':' + (ConvertTo-HarnessSafeTitle $f[3]) : ''))
                 $h = [long]$f[0]
@@ -359,7 +372,7 @@ function Invoke-HarnessHost {
                     if ([HarnessWin]::Press($h, $script:IdNo)) { $dismissed.Add($verdict.Name) }
                 } elseif ($verdict.Action -eq 'Fatal') {
                     if (-not $firstSeen.ContainsKey($h)) { $firstSeen[$h] = $now }
-                    elseif ($now - $firstSeen[$h] -ge 0.5) { $modal = $verdict.Name; [HarnessWin]::Close($h); $status = 'Modal'; break }
+                    elseif ($now - $firstSeen[$h] -ge 0.5) { $modal = $verdict.Name; if ($IsWindows) { [HarnessWin]::Close($h) }; $status = 'Modal'; break }
                 }
             }
             if ($status) { break }
@@ -447,5 +460,5 @@ function Get-HarnessOwnProcessesLeft {
     }
 }
 
-Export-ModuleMember -Function Get-HarnessModalVerdict, ConvertTo-HarnessSafeTitle, Resolve-HarnessExitedUtc, Invoke-HarnessHost, Get-HarnessReaperProcessIds, Get-HarnessProcessSample,
+Export-ModuleMember -Function Get-HarnessModalVerdict, Get-HarnessMacPanelVerdict, ConvertTo-HarnessSafeTitle, Resolve-HarnessExitedUtc, Invoke-HarnessHost, Get-HarnessReaperProcessIds, Get-HarnessProcessSample,
     Get-HarnessMarkProblem, Get-HarnessModuleVerdict, Get-HarnessProcessModulePaths, Test-HarnessSameFile, Get-HarnessProcessStartUtc, Get-HarnessOwnProcessesLeft
