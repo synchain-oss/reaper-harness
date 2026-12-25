@@ -4,8 +4,9 @@ Every run that got past the guards writes one JSON file (UTF-8, no BOM):
 `<ResultDir>/<yyyyMMdd-HHmmss>-<config name>-<build label>.json`. A SKIPPED run writes one too, with the reasons.
 Runs refused by a guard or stopped by a usage error (exit 64) write nothing. A run that stops on an unexpected error
 past the preflight writes its file, with `error` set and a verdict of at least INCOMPLETE; an error before that only
-reaches the console (exit 2). When the file itself cannot be written, the console says so and the verdict stands: a FAIL
-stays a FAIL (exit 1), anything else has no record and so no conclusion (exit 2).
+reaches the console (exit 2). A run stopped with Ctrl+C before its verdict writes none (exit 2). When the file itself
+cannot be written, the console says so and the verdict stands: a FAIL stays a FAIL (exit 1), anything else has no record
+and so no conclusion (exit 2).
 `report.ps1` reads such a file (`tool` `reaper-harness`, `schema` 1, not a listing) and writes a short Markdown
 report of it ([USAGE.md](USAGE.md#acceptance-report)).
 
