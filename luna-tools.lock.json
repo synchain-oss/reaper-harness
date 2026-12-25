@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "repository": "https://github.com/synchain-oss/luna-tools",
+  "version": "0.2.0",
+  "commit": "4d7d0cfbbd222bfb8aae328c5aa81d9fa07809bb",
+  "files": {
+    "bin/luna-tools.mjs": "eaa0dc6fd0bb026bc9eccd16974dbfe2740c83e11f5918024e28189fda0b8ed6",
+    "package.json": "f78feb2441b60bfd506830ebdf04311dc4ef6a6177fe6aa118bd9cdf9ba04fe3",
+    "src/args.mjs": "fee767108503a7bd13699bbac2521c008cb5b05259ef0d759fd51ae8769925e9",
+    "src/cli.mjs": "5a6cb58494e96d59d8661790aff1d26de305f1ca292e14e28c46d0dbbfda8ed8",
+    "src/commands/clean.mjs": "2b9f2e5dd223b8f00445094310db5eec2bf5b4a3b2303ebfc4d9db244df6fae6",
+    "src/commands/devices.mjs": "3408eeaeacf2fd8b3425da3bb0a9bb3a791513605a1285022825d816decfbd3a",
+    "src/commands/plugins.mjs": "2c0e3f8b1caf99145086610815099da44dd7d20a1402a082ef9e3959022aa69c",
+    "src/commands/render.mjs": "5e22c248ed3234d7f9a6506a581675d3f9f0f57f2bbba50dcef3469b5b368ac1",
+    "src/commands/status.mjs": "4b9fd3e4c5ae349ffcd89f7ae5ab887861fe18b973e02e47a259cef6ea21f713",
+    "src/errors.mjs": "c6f6257dcbc8c730bd8a63f0aded0f6a5e62c5ca847e6ebb73939ceea3cb62f8",
+    "src/luna.mjs": "51ed4dc89f06c4990f7991b0d016fa406d2fa915e60ce2b8b91f224982b1a986",
+    "src/paths.mjs": "81fdd6a9da60d2579d3d3211baaa2ff4545759c181cdee35b80791380163ec29",
+    "src/plugin-cache.mjs": "693b07918b5eaafb28772d873a2e9b3c79f3c27fca563ae105e0d75f90860364",
+    "src/signals.mjs": "302dbf407f42af9ff0b41d92c3aa2bbac925b5b489f02ccd51e3236f8fc26a73",
+    "src/wav.mjs": "8232f0b4c37a7b95880fe42b802d3fc3113d8906e6ec82c4673a6c996f4e8748"
+  }
+}

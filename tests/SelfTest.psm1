@@ -7713,7 +7713,7 @@ $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 41; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 10; 'Get-WiringCases' = 78; 'Get-SummaryCases' = 11
-    'Get-LunaConfigCases' = 60; 'Get-LunaJudgeCases' = 97
+    'Get-LunaConfigCases' = 61; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97
 }
 
 # What a run is short of: a line for each pinned group with fewer cases run for real than its number. OfGroup holds the
@@ -7813,7 +7813,7 @@ function Invoke-HarnessSelfTest {
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-LockCases }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
-            { Get-LunaConfigCases $scratch }, { Get-LunaJudgeCases $scratch },
+            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }

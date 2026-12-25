@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 #
-# Self-test cases of the LUNA preview: its configuration (src/LunaConfig.psm1). Every case runs on every
-# platform.
-#   Get-LunaConfigCases -Tmp <scratch>     returns { Label; Bad; Passed }
+# Self-test cases of the LUNA preview: its configuration (src/LunaConfig.psm1) and calling luna-tools (src/LunaTools.psm1).
+# No LUNA and no luna-tools: tests/FakeLunaTools.ps1 stands in for it. Every case runs on every platform.
+#   Get-LunaConfigCases -Tmp <scratch>     Get-LunaToolsCases -Tmp <scratch>     both return { Label; Bad; Passed }
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-foreach ($m in 'Json', 'Wav', 'LunaConfig') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
+foreach ($m in 'Json', 'Wav', 'LunaConfig', 'LunaTools') { Import-Module (Join-Path $PSScriptRoot "../src/$m.psm1") -ErrorAction Stop }
 
 # The message an action ends with, '' when it does not throw
 function Get-Thrown([scriptblock]$Action) { try { $null = & $Action; '' } catch { $_.Exception.Message } }
@@ -85,7 +85,7 @@ function Get-LunaConfigCases([Parameter(Mandatory)][string]$Tmp) {
             @('one below -300 dB', { param($r) $r.checks[0].expect.changedAtLeastDb = -301 }, 'config.checks(0).expect.changedAtLeastDb: must*'), @('silent where nothing has to change', { param($r) $r.checks[1].silent = $true }, 'config.checks(1).silent: only goes with*')
             @('repeatIdentical as text', { param($r) $r.checks[1].repeatIdentical = 'false' }, 'config.checks(1).repeatIdentical: must be true or false'), @('silent as text', { param($r) $r.checks[0].silent = 'true' }, 'config.checks(0).silent: must be true or false')
             @('a skipped head as long as the source', { param($r) $r.source.seconds = 2; $r.checks[0].realtimeHeadSec = 2 }, 'config.checks(0).realtimeHeadSec: must be shorter than the source*'), @('one longer than a source that is a file', { param($r) $r.source = @{ file = 'in.wav' } }, 'config.checks(0).realtimeHeadSec: must be shorter than the source*')
-            @('a skipped head in a list', { param($r) $r.checks[0].realtimeHeadSec = @(0.5) }, 'config.checks(0).realtimeHeadSec: must be a number*'), @('a source of more than ten minutes', { param($r) $r.source = @{ file = '601.wav' } }, 'config.source.file: is longer than 600 s'), @('a check that is no object, and nothing about the plugins only it may use', { param($r) $r.checks = @(1) }, 'config.checks(0): must be an object')
+            @('a skipped head in a list', { param($r) $r.checks[0].realtimeHeadSec = @(0.5) }, 'config.checks(0).realtimeHeadSec: must be a number*'), @('a source of more than ten minutes', { param($r) $r.source = @{ file = '601.wav' } }, 'config.source.file: is longer than 600 s'), @('a check that is no object, and nothing about the plugins only it may use', { param($r) $r.checks = @(1) }, 'config.checks(0): must be an object'), @('one without its plugins, likewise', { param($r) $r.checks[0].Remove('plugins') }, "config.checks(0): missing 'plugins'")
             @('a switch as text', { param($r) $r.checks[1].realtime = 'true' }, 'config.checks(1).realtime: must be true or false'), @('6 s of skipped head', { param($r) $r.checks[0].realtimeHeadSec = 6 }, 'config.checks(0).realtimeHeadSec: must*'))) {
         $why = (& $check $row[1]).Problems -join '|'
         & $add "$($row[0]) is a problem ($why)" $true ($why.Replace('[', '(').Replace(']', ')') -clike $row[2] -and $why.Split('|').Count -eq $row[2].Split('|').Count)
@@ -107,4 +107,222 @@ function Get-LunaConfigCases([Parameter(Mandatory)][string]$Tmp) {
     $cases
 }
 
-Export-ModuleMember -Function Get-LunaConfigCases
+function Get-LunaToolsCases([Parameter(Mandatory)][string]$Tmp) {
+    $cases = [Collections.Generic.List[object]]::new()
+    $add = { param($Label, $Bad, $Passed) $cases.Add([pscustomobject]@{ Label = "luna-tools: $Label"; Bad = $Bad; Passed = [bool]$Passed }) }
+    $module = (Get-Command Invoke-HarnessLunaTool).Module
+    $dir = New-Folder (Join-Path $Tmp 'luna tools') # with a blank: arguments are never one command line
+    $sha = 'a' * 40
+    # Runs an action with one inner function of the module replaced, for what cannot be made on every machine
+    $withStub = { param([string]$Inner, [scriptblock]$Stub, [scriptblock]$Action)
+        $original = & $module { param($n) (Get-Item "function:$n").ScriptBlock } $Inner
+        & $module { param($n, $s) Set-Item "function:script:$n" $s } $Inner $Stub
+        try { & $Action } finally { & $module { param($n, $s) Set-Item "function:script:$n" $s } $Inner $original } }
+
+    # ---- the lock file and the pinned files
+    $makeTree = { param([string]$EndOfLine = "`n")
+        $at = New-Folder (Join-Path $dir ([guid]::NewGuid().ToString('N')))
+        foreach ($rel in 'package.json', 'bin/luna-tools.mjs', 'src/a.mjs', 'src/commands/b.mjs') { $null = New-Folder (Split-Path (Join-Path $at $rel)); [IO.File]::WriteAllText((Join-Path $at $rel), "// $rel${EndOfLine}x$EndOfLine") }
+        $at }
+    $tree = & $makeTree
+    $files = [ordered]@{}
+    foreach ($rel in 'bin/luna-tools.mjs', 'package.json', 'src/a.mjs', 'src/commands/b.mjs') { $files[$rel] = Get-HarnessLunaFileHash (Join-Path $tree $rel) }
+    $lockFile = Join-Path $dir 'lock.json'
+    $readLock = { param([scriptblock]$Change)
+        $raw = [ordered]@{ schema = 1; repository = 'https://github.com/synchain-oss/luna-tools'; version = '0.2.0'; commit = $sha; files = [ordered]@{} + $files }
+        & $Change $raw
+        [IO.File]::WriteAllText($lockFile, (ConvertTo-HarnessJsonText $raw))
+        Get-HarnessLunaToolsLock $lockFile }
+    $lock = & $readLock { }
+    & $add 'the lock file of the repository is well-formed and pins a commit' $false ((Get-HarnessLunaToolsLock).Commit -cmatch '\A[0-9a-f]{40}\z' -and $lock.Commit -ceq $sha -and $lock.Files.get_Count() -eq 4)
+    foreach ($row in @(
+            @('an unknown key', { param($r) $r.note = 'x' }), @('a missing key', { param($r) $r.Remove('version') }), @('another schema', { param($r) $r.schema = 2 }), @('another repository', { param($r) $r.repository += '-fork' })
+            @('a version that is none', { param($r) $r.version = 'main' }), @('a short commit', { param($r) $r.commit = 'a' * 39 }), @('a list without the program', { param($r) $r.files.Remove('bin/luna-tools.mjs') }), @('one without package.json', { param($r) $r.files.Remove('package.json') })
+            @('a file outside bin/ and src/', { param($r) $r.files['src/../x.mjs'] = 'a' * 64 }), @('a hash that is none', { param($r) $r.files['src/a.mjs'] = 'A' * 64 }))) {
+        & $add "a lock file with $($row[0]) is refused" $true ((Get-Thrown { & $readLock $row[1] }) -clike 'REFUSED: luna-tools.lock.json *')
+    }
+    & $add 'a checkout with the pinned files passes, with CRLF line ends too, and gives its full path without a separator at the end' $false (
+        (Assert-HarnessLunaTools "$tree/" $lock) -ceq $tree -and (Assert-HarnessLunaTools (& $makeTree "`r`n") $lock))
+    $link = { param([string]$Path, [string]$LeadsTo) $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $Path -Target $LeadsTo }
+    foreach ($row in @(
+            @('a missing file', { param($t) [IO.File]::Delete("$t/src/a.mjs") }, 'src/a.mjs is missing'), @('a missing directory', { param($t) [IO.Directory]::Delete("$t/bin", $true) }, 'bin is missing')
+            @('a changed file', { param($t) [IO.File]::AppendAllText("$t/src/commands/b.mjs", ' ') }, 'src/commands/b.mjs differs'), @('one more file', { param($t) [IO.File]::WriteAllText("$t/src/package.json", '{}') }, 'src/package.json does not belong to it')
+            @('node_modules', { param($t) New-Folder "$t/node_modules" }, 'it has node_modules*'), @('a link in it', { param($t) [IO.Directory]::Delete("$t/src/commands", $true); & $link "$t/src/commands" "$tree/src/commands" }, 'src/commands is a link'))) {
+        $other = & $makeTree
+        $null = & $row[1] $other
+        $why = Get-Thrown { Assert-HarnessLunaTools $other $lock }
+        & $add "a checkout with $($row[0]) is refused, naming the commit and no path ($why)" $true ($why -clike "REFUSED: *(commit $sha): $($row[2])" -and -not $why.Contains($Tmp))
+    }
+    & $link (Join-Path $dir 'linked') $tree
+    $denied = & $withStub 'Get-HarnessTreeScan' { [pscustomobject]@{ Link = ''; Unreadable = 'src/x'; Files = @{} } } { Get-Thrown { Assert-HarnessLunaTools $tree $lock } }
+    & $add 'a link to the checkout, a directory that is not there and one in it that cannot be listed are refused' $true ($denied -clike 'REFUSED: *src/x cannot be listed' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'linked') $lock }) -clike 'REFUSED: *a link on the way*' -and (Get-Thrown { Assert-HarnessLunaTools (Join-Path $dir 'none') $lock }) -clike 'REFUSED: *no such directory')
+
+    # ---- Node, the scratch directory, the time limits
+    $pwshExe = [Environment]::ProcessPath
+    $said = @('v22.0.0', 'v100.1.2', 'v21.9.9', 'v9.0.0', 'x v22.0.0', '' | ForEach-Object { $version = $_; & $withStub 'Get-LunaNodeVersion' { $version }.GetNewClosure() { Get-Thrown { Resolve-HarnessNode $pwshExe } } })
+    & $add 'Node 22 and later are accepted' $false ($said[0] -ceq '' -and $said[1] -ceq '')
+    & $add 'an older Node, and a program that does not answer as Node does, are usage errors' $true (
+        $said[2] -ceq 'USAGE: Node 22 or newer is needed, this is Node 21' -and $said[3] -clike 'USAGE: *Node 9' -and $said[4] -clike 'USAGE: *' -and $said[5] -clike 'USAGE: *' -and (Get-Thrown { Resolve-HarnessNode $pwshExe }) -clike 'USAGE: -Node does not answer*')
+    # A program that answers as Node does and then fails is no Node that works. A file of its own is the only way to have one
+    $broken = Join-Path (New-Folder (Join-Path $dir 'broken')) ($IsWindows ? 'node.cmd' : 'node')
+    [IO.File]::WriteAllText($broken, ($IsWindows ? "@echo v22.0.0`r`n@exit /b %BROKEN_NODE_EXIT%`r`n" : "#!/bin/sh`necho v22.0.0`nexit `$BROKEN_NODE_EXIT`n"))
+    if (-not $IsWindows) { [IO.File]::SetUnixFileMode($broken, 'UserRead, UserWrite, UserExecute') }
+    $answered = @('0', '3' | ForEach-Object { $env:BROKEN_NODE_EXIT = $_; & $module { param($Exe) Get-LunaNodeVersion $Exe } $broken }); $env:BROKEN_NODE_EXIT = $null
+    & $add 'a program that names a version of Node and ends with an error has none' $true ($answered.Count -eq 2 -and $answered[0].Trim() -ceq 'v22.0.0' -and $answered[1] -ceq '')
+    $shim = Join-Path (New-Folder (Join-Path $dir 'shim')) 'node.cmd'
+    [IO.File]::WriteAllText($shim, "@echo v22.0.0`r`n")
+    $searched = $env:PATH
+    try { $env:PATH = Split-Path $shim; $none = Get-Thrown { Resolve-HarnessNode } } finally { $env:PATH = $searched }
+    & $add 'a script that starts Node is not used, given or found, nor is a directory' $true ($none -clike 'USAGE: *none was found*' -and (Get-Thrown { Resolve-HarnessNode $shim }) -clike 'USAGE: *itself*' -and (Get-Thrown { Resolve-HarnessNode $dir }) -clike 'USAGE: *itself*')
+    # Two directories of the search path: in the first one a file named node, as some tools for other shells put it there
+    $bare = Join-Path (New-Folder (Join-Path $dir 'bare')) 'node'; $proper = Join-Path (New-Folder (Join-Path $dir 'exe')) ($IsWindows ? 'node.exe' : 'node')
+    foreach ($f in $bare, $proper) { [IO.File]::WriteAllText($f, "#!/bin/sh`n"); if (-not $IsWindows) { [IO.File]::SetUnixFileMode($f, 'UserRead, UserWrite, UserExecute') } }
+    try { $env:PATH = (Split-Path $bare), (Split-Path $proper) -join [IO.Path]::PathSeparator; $found = & $withStub 'Get-LunaNodeVersion' { 'v22.0.0' } { Resolve-HarnessNode } } finally { $env:PATH = $searched }
+    & $add 'on Windows a file named node without .exe is passed over for the program behind it; elsewhere that is the program' $true ($found -ceq ($IsWindows ? $proper : $bare))
+    $scratch = New-HarnessLunaScratch
+    [IO.File]::WriteAllText((Join-Path $scratch 'left'), 'x')
+    & $add 'a scratch directory with something in it stays and counts as a leftover' $true (-not (Remove-HarnessLunaScratch $scratch) -and (Test-Path -LiteralPath (Join-Path $scratch 'left')))
+    [IO.File]::Delete((Join-Path $scratch 'left'))
+    & $add 'an empty one is removed; the time limits are 5 minutes, and for a render its parts together; ten minutes pass before a hard end' $false ((Remove-HarnessLunaScratch $scratch) -and -not (Test-Path -LiteralPath $scratch) -and
+        (Get-HarnessLunaTimeLimit status) -eq 300 -and (Get-HarnessLunaTimeLimit render 8 60) -eq 676 -and (Get-HarnessLunaTimeLimit render 8 60 -Realtime) -eq 684 -and (Get-Command Invoke-HarnessLunaTool).Definition.Contains('[double]$StopWaitSec = 600)'))
+
+    # ---- what an answer comes to, without a process: the stand-in's good answers, changed
+    $fake = Join-Path $PSScriptRoot 'FakeLunaTools.ps1'
+    $planFile = Join-Path $dir 'plan.json'; $log = Join-Path $dir 'log.txt'; $sourceWav = Join-Path $dir 'in.wav'; $export = Join-Path $dir 'out 1.wav'
+    New-HarnessSignalFile -Path $sourceWav -Seconds 0.1
+    $setPlan = { param($Steps) [IO.File]::Delete($log); [IO.File]::Delete($export); [IO.File]::WriteAllText($planFile, (ConvertTo-HarnessJsonText @{ log = $log; plugins = [ordered]@{ 'fx:one' = 0.5; 'fx:one more' = 1 }; steps = $Steps })) }
+    & $setPlan @{}
+    $answers = @{}
+    foreach ($call in @(, @('status') + , @('plugins', 'fx:one') + , @('render', '--wav', $sourceWav, '--out', $export, '--insert', 'fx:one'))) {
+        $answers[$call[0]] = "$(& $pwshExe -NoProfile -File $fake $planFile @call 2>$null)"
+        if ($LASTEXITCODE -ne 0) { throw "the stand-in failed for $($call[0])" }
+    }
+    $asked = @{ status = @{}; plugins = @{ Id = 'fx:one' }; render = @{ Inserts = @('fx:one') } }
+    $outcome = { param([string]$Command, [string]$Text, [int]$ExitCode = 0, [bool]$First = $false, [string]$Stopped = '', $Options = $asked[$Command])
+        & $module { param($a) ConvertTo-LunaOutcome @a } @{ Text = $Text; ExitCode = $ExitCode; Command = $Command; Options = $Options; First = $First; Stopped = $Stopped } }
+    # The good answer of a command with changes ("a.b" -> value), or with an error (then the exit code is 1)
+    $changed = { param([string]$Command, [Collections.IDictionary]$Set = @{}, [string]$ErrorCode = '', [bool]$First = $false, [string]$Stopped = '', [string[]]$Without = @(), $Options = $asked[$Command])
+        $raw = ConvertFrom-HarnessJson $answers[$Command]
+        foreach ($k in $Set.get_Keys()) { $at = $raw; $parts = $k.Split('.'); foreach ($part in @($parts | Select-Object -SkipLast 1)) { $at = $at[$part] }; $at[$parts[-1]] = $Set[$k] }
+        foreach ($k in $Without) { $raw.Remove($k) }
+        if ($ErrorCode) { $raw.ok = $false; $raw.error = [ordered]@{ code = $ErrorCode; message = 'LEAK'; rawCode = 'LEAK' } }
+        & $outcome $Command (ConvertTo-HarnessJsonText $raw) ([int][bool]$ErrorCode) $First $Stopped $Options }
+    $show = { param($Result) ConvertTo-HarnessJsonText $Result }
+    & $add 'good answers are OK, with the listed fields and nothing else of what LUNA said' $false (
+        (& $show (& $changed status)) -ceq '{"Exit":0,"Answer":{"lunaVersion":"3.1.3","sdkVersion":"1.0.0","bufferSize":512,"sampleRate":48000,"sessions":0,"scratchSessions":0,"otherSessions":0},"Code":"","Status":"OK","Why":"","Stopped":"","LeftBehind":false}' -and
+        (& $show (& $changed plugins)) -ceq '{"Exit":0,"Answer":{"lunaVersion":"3.1.3","sdkVersion":"1.0.0","listed":true},"Code":"","Status":"OK","Why":"","Stopped":"","LeftBehind":false}' -and
+        (& $show (& $changed render)) -ceq ('{"Exit":0,"Answer":{"lunaVersion":"3.1.3","sdkVersion":"1.0.0","created":true,"removed":true,"leftBehind":false,' +
+            '"insertsLoaded":[true]},"Code":"","Status":"OK","Why":"","Stopped":"","LeftBehind":false}'))
+    foreach ($row in @(
+            @('no answer', '', 0, 'no answer'), @('two lines', "{}`n{}", 0, 'more than one line'), @('what is no JSON', 'LEAK', 0, 'no JSON object'), @('a JSON list', '[1]', 0, 'no JSON object'), @('success with exit code 1', $answers.render, 1, 'contradicts*')
+            @('another outputVersion', $answers.render.Replace('"outputVersion":1', '"outputVersion":2'), 0, 'another format version than 1'), @('an error with exit code 0', '{"outputVersion":1,"ok":false,"error":{"code":"internal"}}', 0, 'contradicts*')
+            @('an ok that is text', $answers.render.Replace('"ok":true', '"ok":"true"'), 0, 'contradicts*'), @('success with an error', $answers.render.Replace('"error":null}', '"error":{"code":"internal"}}'), 0, 'contradicts*'), @('the answer of another command', $answers.status, 0, 'for another command'))) {
+        $r = & $outcome render $row[1] $row[2]
+        & $add "$($row[0]) is INCOMPLETE, and after a render something may be left ($($r.Why))" $true ($r.Status -ceq 'INCOMPLETE' -and $r.LeftBehind -and $null -eq $r.Answer -and $r.Why -clike "*$($row[3])" -and -not $r.Why.Contains('LEAK'))
+    }
+    $wrong = @('status', @{ openSessions = 5 }), @('status', @{ 'openSessions.count' = '0' }), @('status', @{ 'openSessions.otherCount' = -1 }), @('status', @{ 'openSessions.scratchCount' = 0.5 }),
+    @('render', @{ 'session.created' = 'true' }), @('render', @{ 'cleanup.removed' = 1 }), @('render', @{ 'cleanup.leftBehind' = $null })
+    $usable = @($wrong | Where-Object { $r = & $changed $_[0] $_[1]; $r.Status -cne 'INCOMPLETE' -or $r.Why -cnotlike '*no usable value for *' } | ForEach-Object { "$($_[1].get_Keys())" })
+    & $add "a field of another type, out of its range or missing makes an answer INCOMPLETE ($($usable -join ', '))" $true ($usable.Count -eq 0)
+    # Nothing is decided by these. An answer that says that the session is gone is not thrown away for a buffer size of 0
+    $odd = @{ ioBufferSize = 0 }, @{ ioBufferSize = '512' }, @{ ioBufferSize = 1e9 }, @{ sampleRate = 0 }, @{ sampleRate = 'LEAK' } | ForEach-Object { & $changed status $_ }
+    $zero = & $changed render @{ 'engine.after.bufferSize' = 0; 'engine.before.sampleRate' = 'LEAK'; 'render.durationSec' = -1 }
+    & $add 'a buffer size or rate that makes no sense is not taken over, and does not cost the answer' $true (@($odd | Where-Object { $_.Status -ceq 'OK' -and ($null -eq $_.Answer.bufferSize) -ne ($null -eq $_.Answer.sampleRate) }).Count -eq 5 -and $zero.Status -ceq 'OK' -and -not $zero.LeftBehind)
+    & $add 'a LUNA that does not say whether a session is open is INCOMPLETE; one that does not say its rate or buffer size is not' $true (
+        (& $changed status @{ openSessions = $null }).Why -clike '*did not say whether a session is open' -and (& $changed status @{ 'openSessions.otherCount' = $null }).Status -ceq 'INCOMPLETE' -and (& $changed status @{ 'openSessions.scratchCount' = $null }).Status -ceq 'INCOMPLETE' -and (& $changed status @{ ioBufferSize = $null; sampleRate = $null }).Status -ceq 'OK')
+    & $add 'a version that does not look like one is not taken over' $true ($null -eq (& $changed status @{ 'versions.luna' = 'LEAK/3 x' }).Answer.lunaVersion -and $null -eq (& $changed status @{ 'versions.sdk' = 'a' * 41 }).Answer.sdkVersion)
+
+    $known = 'already_exists bad_args cleanup_failed close_failed connect_failed delete_failed disconnected identity_mismatch import_failed internal interrupted invalid_response luna_error name_in_use no_effect not_listed not_running not_scratch plugin_load_failed plugin_load_timeout plugin_not_listed render_failed render_file_missing sdk_load_failed sdk_missing session_gone session_open'
+    $table = & $module { $script:Codes }
+    & $add 'the table of errors has the codes of docs/JSON.md of the pinned luna-tools, no other, each with a sentence' $true ((@($table.get_Keys() | Sort-Object) -join ' ') -ceq $known -and @($table.get_Values() | Where-Object { $_.Count -ne 3 -or -not $_[2] }).Count -eq 0)
+    $statusOf = { param([string]$Command, [bool]$First, [Collections.IDictionary]$Set = @{}) @($known.Split(' ') | ForEach-Object { $r = & $changed $Command $Set $_ $First; if ($r.Code -cne $_ -or -not $r.Why) { "$_ lost" } elseif ($r.Status -cne 'INCOMPLETE') { "$_ $($r.Status)" } }) -join ', ' }
+    & $add 'only at the start do some errors skip or refuse the run' $false ((& $statusOf status $true) -ceq 'bad_args REFUSED, connect_failed SKIPPED, not_running SKIPPED, sdk_load_failed REFUSED, sdk_missing REFUSED' -and
+        (& $statusOf render $true @{ 'session.created' = $false }) -ceq 'session_open SKIPPED')
+    & $add 'later every error is INCOMPLETE, and so is another session once ours was created or left' $true ((& $statusOf status $false) -ceq '' -and (& $statusOf render $false) -ceq '' -and (& $statusOf render $true) -ceq '' -and
+        (& $statusOf render $true @{ 'session.created' = $false; 'cleanup.leftBehind' = $true }) -ceq '')
+    $odd = & $changed status @{} 'LEAK_code' $true
+    & $add 'an error code nobody knows, one in other letters and one that is a number are "unknown", with nothing of what was said' $true (
+        $odd.Code -ceq 'unknown' -and $odd.Status -ceq 'INCOMPLETE' -and -not (& $show $odd).Contains('LEAK') -and (& $changed status @{} 'Not_Running' $true).Code -ceq 'unknown' -and (& $outcome status '{"outputVersion":1,"ok":false,"error":{"code":3}}' 1 $true).Code -ceq 'unknown')
+    $early = & $changed render @{} 'not_running' $true -Without 'session', 'render', 'inserts', 'engine', 'cleanup'
+    $twice = & $changed render @{ command = $null } 'interrupted' $true -Without 'session', 'render', 'inserts', 'engine', 'cleanup'
+    & $add 'a render that failed before it was connected left nothing behind' $false (-not $early.LeftBehind -and $early.Answer.created -eq $false -and $early.Code -ceq 'not_running')
+    $unread = & $changed render @{ command = $null } 'bad_args' $true -Without 'session', 'render', 'inserts', 'engine', 'cleanup'
+    & $add 'one whose command line was not understood names no command, and left nothing behind either' $false (-not $unread.LeftBehind -and $unread.Code -ceq 'bad_args')
+    & $add 'one ended by a second signal has the same gap in its answer, but may have left its session' $true ($twice.LeftBehind)
+    $left = & $changed render @{ 'cleanup.leftBehind' = $true }
+    & $add 'something left behind counts although the render went well' $true ($left.LeftBehind -and $left.Status -ceq 'OK')
+    $hidden = @(@{ render = $null }, @{ inserts = @([ordered]@{ pluginId = 'fx:one'; loaded = $false; error = $null }) }, @{ inserts = @([ordered]@{ pluginId = 'fx:one'; loaded = $true; error = 'LEAK' }) }, @{ inserts = @() }, @{ inserts = @([ordered]@{ pluginId = 'FX:one'; loaded = $true; error = $null }) })
+    & $add 'success without an export, with a plugin that is not loaded or has an error, or about other plugins, is INCOMPLETE' $true (@($hidden | Where-Object { (& $changed render $_).Status -cne 'INCOMPLETE' }).Count -eq 0)
+    $torn = @((& $changed render @{ 'session.created' = $false }), (& $changed render @{ 'cleanup.removed' = $false }), (& $changed render @{ 'cleanup.removed' = $false } 'render_failed'))
+    & $add 'success without a session, and a session that is neither removed nor left behind, are INCOMPLETE and may have left one' $true (@($torn | Where-Object { $_.Status -ceq 'INCOMPLETE' -and $_.LeftBehind -and $_.Why -clike '*contradicts itself about its session' }).Count -eq 3)
+    $ids = 'fx:on', 'FX:one', 'fx:one more!' | ForEach-Object { & $changed plugins @{} -Options @{ Id = $_ } }
+    & $add 'a plugin LUNA lists only under an ID that is longer, shorter or in other letters is not listed' $true (@($ids | Where-Object { $_.Status -ceq 'INCOMPLETE' -and $_.Code -ceq 'plugin_not_listed' -and -not $_.Answer.listed }).Count -eq 3)
+    $hard = & $changed render -Stopped 'hard'
+    & $add 'an answer that came only after the time limit is no result, and after a hard end something may be left whatever it says' $true ((& $changed status -Stopped 'asked').Status -ceq 'INCOMPLETE' -and (& $changed status @{} 'not_running' $true 'asked').Status -ceq 'INCOMPLETE' -and $hard.Status -ceq 'INCOMPLETE' -and $hard.LeftBehind)
+
+    # ---- the process: the stand-in started, watched and stopped by the real runner
+    $sdk = Join-Path $dir 'the sdk'
+    $newTool = { param([string]$Exe = $pwshExe, [switch]$Sound) New-HarnessLunaTool -Node $Exe -Directory $tree -Lock $lock -SdkDirectory $sdk -ScratchDir $dir -AllowSound:$Sound }
+    # Only the program is stood in for: the files of $tree are compared with $lock before every call here as well
+    $standing = { param($Node, $Directory) $Node, '-NoProfile', '-File', $fake, $planFile }.GetNewClosure()
+    $invoke = { param([hashtable]$Wanted) & $withStub 'Get-LunaToolsProgram' $standing { Invoke-HarnessLunaTool @Wanted } }
+    & $add 'the program is Node with the script of the checkout' $false ((@(& $module { Get-LunaToolsProgram -Node 'a node' -Directory 'a tree' }) -join '|') -ceq "a node|$(Join-Path 'a tree' 'bin/luna-tools.mjs')")
+    $logged = { if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllLines($log) | ForEach-Object { ConvertFrom-HarnessJson $_ } } }
+    $tool = & $newTool -Sound
+    $umlaut = "fx:zw$([char]0xF6)lf" # luna-tools answers in UTF-8, whatever the console here is set to
+    $render = @{ Wav = $sourceWav; Out = $export; Inserts = @('fx:one', $umlaut); PluginTimeoutSec = 30; Realtime = $true }
+    $kept = @{}; foreach ($name in 'NODE_OPTIONS', 'LUNA_URL', 'LUNA_SDK', 'OPENSSL_CONF', 'SSL_CERT_FILE') { $kept[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, 'LEAK') }
+    try { $r = & $invoke @{ Tool = $tool; Command = 'render'; Options = $render; TimeoutSec = 60 } } finally { foreach ($name in $kept.get_Keys()) { [Environment]::SetEnvironmentVariable($name, $kept[$name]) } }
+    $call = @(& $logged)[-1]
+    & $add "a render reaches luna-tools argument by argument, and its export is there ($($r.Status) $($r.Why))" $false ($r.Status -ceq 'OK' -and -not $tool.LeftBehind -and (Test-Path -LiteralPath $export) -and
+        ($call.args -join '|') -ceq "render|--scratch-dir|$dir|--wav|$sourceWav|--out|$export|--insert|fx:one|--insert|$umlaut|--plugin-timeout|30|--realtime|--json|--exit-with-stdin")
+    & $add 'the SDK goes through the environment of luna-tools alone, and no other variable of Node, OpenSSL or LUNA gets there' $true ((ConvertTo-HarnessJsonText $call.env) -ceq (ConvertTo-HarnessJsonText @{ LUNA_SDK = $sdk }) -and -not ($call.args -join '|').Contains($sdk))
+    $argsOf = { param([string]$Command, $Options) & $withStub 'New-LunaStartInfo' { param($Exe, $Arguments) throw (@($Arguments | Select-Object -Skip 4) -join '|') } { Get-Thrown { & $invoke @{ Tool = $tool; Command = $Command; Options = $Options; TimeoutSec = 60 } } } }
+    & $add 'status, plugins and an offline render without plugins ask for that and nothing more' $false ((& $argsOf status @{}) -ceq 'status|--json|--exit-with-stdin' -and (& $argsOf plugins @{ Id = 'fx:one' }) -ceq 'plugins|fx:one|--json|--exit-with-stdin' -and
+        (& $argsOf render @{ Wav = 'in'; Out = 'out' }) -ceq "render|--scratch-dir|$dir|--wav|in|--out|out|--json|--exit-with-stdin")
+    [IO.File]::Delete($log)
+    & $add 'clean is never run, nor a realtime export without -AllowSound: neither starts anything' $true ((Get-Thrown { & $invoke @{ Tool = $tool; Command = 'clean'; TimeoutSec = 60 } }) -and (Get-Thrown { & $invoke @{ Tool = $tool; Command = 'Status'; TimeoutSec = 60 } }) -and
+        (Get-Thrown { & $invoke @{ Tool = (& $newTool); Command = 'render'; Options = $render; TimeoutSec = 60 } }) -clike '*needs -AllowSound' -and @(& $logged).Count -eq 0)
+    $absent = & $newTool (Join-Path $dir 'none.exe')
+    $r = & $invoke @{ Tool = $absent; Command = 'render'; Options = @{ Wav = $sourceWav; Out = $export }; TimeoutSec = 60; First = $true }
+    & $add "a program that cannot be started is INCOMPLETE, without its path, and left nothing behind ($($r.Why))" $true ($r.Status -ceq 'INCOMPLETE' -and $r.Why -clike '*could not be started' -and -not $r.LeftBehind -and -not $absent.LeftBehind)
+    $updated = & $makeTree
+    $own = New-HarnessLunaTool -Node $pwshExe -Directory $updated -Lock $lock -SdkDirectory $sdk -ScratchDir $dir
+    $early = & $invoke @{ Tool = $own; Command = 'status'; TimeoutSec = 60 }
+    [IO.File]::AppendAllText((Join-Path $updated 'src/a.mjs'), 'x')
+    $why = Get-Thrown { & $invoke @{ Tool = $own; Command = 'status'; TimeoutSec = 60 } }
+    & $add 'a checkout that changes after a good call is refused at the next one, and nothing is started' $true ($early.Status -ceq 'OK' -and $why -clike 'REFUSED: *src/a.mjs differs' -and @(& $logged).Count -eq 1)
+    & $setPlan @{ status = @(@{ hang = 'stdin' }); plugins = @(@{ hang = 'forever' }); render = @(@{ hang = 'stdin' }) }
+    $r = & $invoke @{ Tool = $tool; Command = 'plugins'; Options = @{ Id = 'fx:one' }; TimeoutSec = 1; StopWaitSec = 1 }
+    & $add "one that does not stop is ended, which counts as a leftover ($($r.Why))" $true ($r.Stopped -ceq 'hard' -and $null -ne $r.Exit -and $r.Exit -ne 0 -and $r.LeftBehind -and $tool.LeftBehind)
+    $r = & $invoke @{ Tool = $tool; Command = 'status'; TimeoutSec = 1; First = $true }
+    & $add "after the time limit the input is closed and the cleanup waited for; what an earlier call left still counts ($($r.Why))" $true (
+        $r.Stopped -ceq 'asked' -and $r.Code -ceq 'interrupted' -and $r.Exit -eq 4 -and $r.Status -ceq 'INCOMPLETE' -and @(& $logged)[-1]['ended'] -ceq 'stdin' -and -not $r.LeftBehind -and $tool.LeftBehind)
+    # Ctrl+C stops a pipeline; so does Stop(), which returns when every finally has run. Each stopped render has a log of its own.
+    # With a time limit of a second the finally is entered before the stop, which then comes in the middle of it
+    $render.Remove('Realtime')
+    $halted = @(foreach ($row in @(
+                @('says that nothing is left, that is taken over', $false, @{ hang = 'stdin' }), @('says that something is left, that is taken over', $true, @{ hang = 'stdin'; set = @{ 'cleanup.leftBehind' = $true } }),
+                @('says nothing any more, something may be left', $true, @{ hang = 'stdin'; text = '' }),
+                @('is cleaning up already, after its time limit, and says that nothing is left, that is taken over', $false, @{ hang = 'stdin' }, 1), @('is cleaning up already and says that something is left, that is taken over', $true, @{ hang = 'stdin'; set = @{ 'cleanup.leftBehind' = $true } }, 1))) {
+            $n = [guid]::NewGuid().ToString('N'); $ownPlan = Join-Path $dir "plan-$n.json"; $ownLog = Join-Path $dir "log-$n.txt"
+            [IO.File]::WriteAllText($ownPlan, (ConvertTo-HarnessJsonText @{ log = $ownLog; steps = @{ render = @($row[2]) } }))
+            $tool = & $newTool
+            $shell = [powershell]::Create()
+            $null = $shell.AddScript('param($m, $t, $o, $s, $f, $p) & (Import-Module $m -PassThru) { param($File, $Plan) $script:Standing = $File, $Plan; function script:Get-LunaToolsProgram($Node) { @($Node, "-NoProfile", "-File") + $script:Standing } } $f $p; Invoke-HarnessLunaTool -Tool $t -Command render -Options $o -TimeoutSec $s').AddArgument($module.Path).AddArgument($tool).AddArgument($render).AddArgument(($row.Count -gt 3) ? $row[3] : 60).AddArgument($fake).AddArgument($ownPlan)
+            $null = $shell.BeginInvoke()
+            [pscustomobject]@{ Label = $row[0]; Left = $row[1]; Tool = $tool; Shell = $shell; Log = $ownLog; Late = $row.Count -gt 3 }
+        })
+    $limit = [datetime]::UtcNow.AddSeconds(60)
+    foreach ($h in $halted) { while (-not (Test-Path -LiteralPath $h.Log) -and [datetime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 100 } } # read only later, when nobody writes it any more
+    $halted = @($halted | Where-Object Late) + @($halted | Where-Object { -not $_.Late }) # those are not cleaning up for long
+    foreach ($h in $halted) {
+        while ($h.Late -and -not @($h.Shell.Streams.Information -clike '*waiting for luna-tools*').Count -and [datetime]::UtcNow -lt $limit) { Start-Sleep -Milliseconds 20 }
+        $h.Shell.Stop(); $h.Shell.Dispose()
+        $lastLine = (Test-Path -LiteralPath $h.Log) ? (ConvertFrom-HarnessJson @([IO.File]::ReadAllLines($h.Log))[-1]) : @{}
+        & $add "when the harness is stopped (Ctrl+C) luna-tools is asked to stop and waited for; when it $($h.Label)" $true ($lastLine['ended'] -ceq 'stdin' -and $h.Tool.LeftBehind -eq $h.Left)
+    }
+    $cases
+}
+
+Export-ModuleMember -Function Get-LunaConfigCases, Get-LunaToolsCases
