@@ -12,9 +12,10 @@ foreach ($m in 'Guard', 'MacFiles') { Import-Module (Join-Path $PSScriptRoot "..
 
 function Get-Refusal([scriptblock]$Action) { try { $null = & $Action; '' } catch { $_.Exception.Message } }
 
-# Functions of a module are others for one action, and are put back whatever happens
-function Invoke-WithOther([string]$Of, [hashtable]$Others, [scriptblock]$Action) {
-    $module = (Get-Command $Of).Module
+# Functions of a module are others for one action, and are put back whatever happens. Of: a function of that module, by
+# its name or, where this file does not know it, as Get-Command gives it
+function Invoke-WithOther($Of, [hashtable]$Others, [scriptblock]$Action) {
+    $module = ($Of -is [string] ? (Get-Command $Of) : $Of).Module
     $were = @{}
     foreach ($fn in $Others.get_Keys()) { $were[$fn] = & $module { param($n) (Get-Item "function:$n").ScriptBlock } $fn }
     $put = { param($n, $code) Set-Item "function:script:$n" $code }
@@ -153,4 +154,4 @@ function Get-MacFileCases([Parameter(Mandatory)][string]$Tmp) {
     $cases
 }
 
-Export-ModuleMember -Function Get-MacFileCases
+Export-ModuleMember -Function Get-MacFileCases, Get-Refusal, Invoke-WithOther # the last two for MacProcessCases.psm1

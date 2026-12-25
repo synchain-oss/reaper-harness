@@ -48,6 +48,14 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - `~` is the home directory macOS has for the account. A `HOME` or a `CFFIXED_USER_HOME` that leads to another directory
   is refused: REAPER gets them too, and which one it would use for its default resource directory is not known.
   *Cases: `mac files:`.*
+- REAPER is started through `/usr/bin/open`, which does not say which process came of it. It is found in the list of
+  processes by the full path of the private configuration file in its command line, never by its name, and not mistaken
+  for a process it started itself. While any process carries that path no other REAPER is started. When none comes, or
+  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. It is
+  ended by its process ID, after asking again whether that process still carries the path and started when ours did, and
+  is only gone when nothing carries the path any more. *Cases: `mac process:`.*
+- There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
+  macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
