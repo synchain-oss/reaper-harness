@@ -235,20 +235,22 @@ function Assert-HarnessOutsideDefaultDir([string]$CfgDir) {
     $real
 }
 
-# The same for macOS: not in one of the directories Get-HarnessMacPlaces closes, by path and by file identity, as given
+# The same for macOS: not in the default resource directory, which can be a link to anywhere, and not in one of the
+# directories Get-HarnessMacPlaces closes, by path and by file identity, as given
 # and after expanding links, and on the volume of the home directory. Another volume can be an external or a network drive:
 # macOS asks before a program may read those too, and they can be gone in the middle of a run.
 function Assert-HarnessOutsideMacPlaces([string]$CfgDir) {
     $own = Get-HarnessAccountHome
-    $closed = (Get-HarnessMacPlaces $own).Closed
+    $places = Get-HarnessMacPlaces $own
+    $closed = @($places.Closed) + $places.Default
     $full = Remove-HarnessEndSeparator ([IO.Path]::GetFullPath($CfgDir))
     $real = Remove-HarnessEndSeparator (Resolve-HarnessRealPath $full)
-    $said = 'the configuration directory is in Library, Desktop, Documents or Downloads of your home directory (or points there): the default REAPER resource directory is never touched, and in the others macOS may keep REAPER from its private configuration'
+    $said = 'the configuration directory is in Library, Desktop, Documents or Downloads of your home directory or in the default REAPER resource directory (or points there): the latter is never touched, and in the others macOS may keep REAPER from its private configuration'
     foreach ($base in @($closed) + @($closed | ForEach-Object { Resolve-HarnessRealPath $_ })) {
         if ((Test-HarnessUnder $full $base) -or (Test-HarnessUnder $real $base)) { Stop-Refuse $said }
     }
     $closedIds = @($closed | ForEach-Object { Get-HarnessFileIdentity $_ }) # one that does not exist has none
-    if (-not $closedIds.Count -or @($closedIds -clike 'ERROR:*').Count) { Stop-Refuse 'the file identity of Library, Desktop, Documents or Downloads of your home directory cannot be read, so the configuration directory cannot be proven to be outside them' }
+    if (-not $closedIds.Count -or @($closedIds -clike 'ERROR:*').Count) { Stop-Refuse 'the file identity of Library, Desktop, Documents or Downloads of your home directory or of the default REAPER resource directory cannot be read, so the configuration directory cannot be proven to be outside them' }
     $ownVolume = Get-HarnessPosixDevice $own
     foreach ($start in $full, $real) {
         $volume = $null # of the nearest part that is there

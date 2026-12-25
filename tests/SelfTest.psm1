@@ -7827,7 +7827,7 @@ $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 20; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
-    'Get-MacFileCases' = ($IsWindows ? 2 : 22) # Windows has none of what most of them look at
+    'Get-MacFileCases' = ($IsWindows ? 2 : 26) # Windows has none of what most of them look at
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 

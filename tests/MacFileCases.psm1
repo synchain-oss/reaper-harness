@@ -64,7 +64,7 @@ function Get-MacFileCases([Parameter(Mandatory)][string]$Tmp) {
         $changed.Kind -eq [DateTimeKind]::Utc -and [Math]::Abs(([DateTime]::UtcNow - $changed).TotalSeconds) -lt 300 -and $null -eq (Get-HarnessFileChangeUtc "$own/none"))
 
     # ---- where the private directory may be. The platform is let through here, which no run is
-    $savedHome = $env:HOME
+    $savedHome = $env:HOME; $savedFixed = $env:CFFIXED_USER_HOME
     $guard = (Get-Command Assert-HarnessCfgDir).Module
     $accept = { param([string]$Asked) & $guard { param($p) Assert-HarnessOutsideDefaultDir $p } $Asked }
     $ownLine = { & $lineOf $own }.GetNewClosure()
@@ -74,7 +74,7 @@ function Get-MacFileCases([Parameter(Mandatory)][string]$Tmp) {
     $inside = 'REFUSED: the configuration directory is in Library, Desktop, Documents or Downloads*'; $byIdentity = "$inside(detected by file identity)"
     $unmarked = { param([string[]]$Refusals) @($Refusals | Where-Object { $_ -cnotlike $inside -or $_ -clike $byIdentity }).Count }
     try {
-        $env:HOME = $own
+        $env:HOME = $own; $env:CFFIXED_USER_HOME = $null
         $given = @(& $guarded { "$own/cfg", "$own/cfg/", "$own/to-cfg", "$own/new/deep" | ForEach-Object { & $accept $_ } })
         & $add 'a directory of its own in the home directory is accepted, there or not, and its real path comes back' $false (($given -join '|') -ceq "$own/cfg|$own/cfg|$own/cfg|$own/new/deep")
         $spelled = @($default, "$default/", "$default/x/y", "$own/cfg/../Library/Application Support/REAPER", $default.ToUpperInvariant().Replace($own.ToUpperInvariant(), $own), "$own/Library", "$own/Library/Mobile Documents/x" | ForEach-Object { & $check $_ })
@@ -88,6 +88,16 @@ function Get-MacFileCases([Parameter(Mandatory)][string]$Tmp) {
         $blind = @{ 'Test-HarnessUnder' = { $false } }
         $known = @("$default/x/y", "$own/to-default", "$own/Desktop" | ForEach-Object { & $check $_ $blind })
         & $add 'without the comparison of paths the file identity still finds all of them' $true ($known.Count -eq 3 -and -not @($known -cnotlike $byIdentity).Count)
+        # Somebody who keeps the configuration in a synchronised directory has a link in the place of the default one
+        $null = [IO.Directory]::CreateDirectory("$own/synced/Scripts"); [IO.File]::WriteAllText("$own/synced/reaper.ini", '[REAPER]')
+        [IO.Directory]::Move($default, "$default.aside"); & $link $default "$own/synced"
+        try {
+            $linked = @("$own/synced", "$own/synced/x", "$own/synced/Scripts/x", "$own/SYNCED/x" | ForEach-Object { & $check $_ })
+            $linkedKnown = @("$own/synced/x", "$own/synced/Scripts" | ForEach-Object { & $check $_ $blind })
+            $throughLink = & $guarded { Get-HarnessDefaultCfgSnapshot }
+        } finally { [IO.File]::Delete($default); [IO.Directory]::Move("$default.aside", $default) }
+        & $add 'where the default resource directory is a link, the directory it leads to is refused by its path and by its identity, and is the one listed' $true (
+            (& $unmarked $linked) -eq 0 -and $linkedKnown.Count -eq 2 -and -not @($linkedKnown -cnotlike $byIdentity).Count -and $throughLink.Contains('reaper.ini'))
         $identityOf = & $guard { (Get-Item function:Get-HarnessFileIdentity).ScriptBlock }
         $sealed = @{ 'Get-HarnessFileIdentity' = { param([string]$Path) $Path.EndsWith('/Library') ? 'ERROR:Test' : (& $identityOf $Path) }.GetNewClosure() }
         $empty = @{ 'Get-HarnessFileIdentity' = { } }
@@ -127,13 +137,18 @@ function Get-MacFileCases([Parameter(Mandatory)][string]$Tmp) {
         & $add 'results may go to Documents, but never into the default resource directory' $true (-not @($results[0..2] -cnotlike 'REFUSED: -ResultDir is the default REAPER resource directory*').Count -and $results[3] -ceq '')
 
         # ---- HOME
-        $elsewhere = 'REFUSED: HOME is not the home directory macOS has for this account*'
+        $elsewhere = 'REFUSED: HOME or CFFIXED_USER_HOME is not the home directory macOS has for this account*'
         $env:HOME = "$own/cfg"; $moved = & $check "$own/new"
         $env:HOME = "$own/none"; $lost = & $check "$own/new"
         $null = [IO.Directory]::CreateSymbolicLink("$own/again", $own); $env:HOME = "$own/again"; $alias = & $check "$own/new"
         & $add 'a HOME that is another directory, or none, is refused; another path to the same one is not' $true ($moved -clike $elsewhere -and $lost -clike $elsewhere -and $alias -ceq '')
-    } finally { $env:HOME = $savedHome }
+        $env:HOME = $own
+        $fixed = @("$own/cfg", "$own/none", "$own/again" | ForEach-Object { $env:CFFIXED_USER_HOME = $_; & $check "$own/new" })
+        & $add 'the same goes for CFFIXED_USER_HOME, which CoreFoundation looks at first' $true ($fixed[0] -clike $elsewhere -and $fixed[1] -clike $elsewhere -and $fixed[2] -ceq '')
+    } finally { $env:HOME = $savedHome; $env:CFFIXED_USER_HOME = $savedFixed }
     & $add "the system tells the home directory of this account$($IsMacOS ? '' : ' (about macOS; not run for real on this platform)')" $false (-not $IsMacOS -or (Get-HarnessAccountHome).StartsWith('/'))
+    $failing = $IsMacOS ? '' : (Get-Refusal { & (Get-Command Get-HarnessAccountHome).Module { Get-AccountLine 2>$null } }) # the id of other systems has no -P
+    & $add "a system tool that fails is not listened to$($IsMacOS ? ' (it does not fail on macOS; not run for real)' : '')" $true ($IsMacOS -or $failing -clike 'id ended with exit code *')
     & $add 'no run gets here: off Windows the platform is still refused first' $true ((Get-Refusal { & $accept "$own/cfg" }) -clike 'REFUSED: reaper-harness runs REAPER on Windows only*')
     $cases
 }

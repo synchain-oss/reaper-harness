@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 #
 # What macOS says about files and places, for the guards in Guard.psm1, which decide what to make of it. It only looks:
-# nothing here writes, starts REAPER or refuses a run by itself. Everything goes by the entry PowerShell reads from the
+# nothing here writes or starts REAPER, and only Get-HarnessAccountHome refuses anything by itself. Everything goes by the entry PowerShell reads from the
 # system (UnixStat), so it works on Linux too, where the self-test runs it. No run gets here yet: Assert-HarnessPlatform
 # (Guard.psm1) still refuses every platform but Windows.
 #   Get-HarnessPosixIdentity    which file or directory a path leads to: the same one has the same identity, however it is
@@ -9,7 +9,8 @@
 #   Get-HarnessPosixDevice      the volume it is on, in the same three answers
 #   Get-HarnessPosixLinkCount / Get-HarnessPosixChangeUtc
 #                               how many names a file has, and when it was last changed in any way; a link is not followed
-#   Get-HarnessAccountHome      the home directory macOS has for this account, whatever HOME says
+#   Get-HarnessAccountHome      the home directory macOS has for this account; refused when it cannot be read, or when the
+#                               environment names another one
 #   Get-HarnessMacPlaces        REAPER's default resource directory, and the directories a private one must stay out of
 
 Set-StrictMode -Version Latest
@@ -39,16 +40,23 @@ function Get-HarnessPosixLinkCount([string]$Path) { try { [long](Get-PosixEntry 
 function Get-HarnessPosixChangeUtc([string]$Path) { try { (Get-PosixEntry $Path).UnixStat.StatusChangeTime.ToUniversalTime() } catch { $null } }
 
 # The line macOS has for this account. A function of its own so that the self-test can stand in for it.
-function Get-AccountLine { & /usr/bin/id -P }
+function Get-AccountLine {
+    $line = & /usr/bin/id -P
+    if ($LASTEXITCODE -ne 0) { throw "id ended with exit code $LASTEXITCODE" }
+    $line
+}
 
-# A program can go by HOME, which open hands on to what it starts, or ask the system. Which one REAPER takes for its default
-# resource directory is not known here, and the guards can only watch one: so both have to lead to the same directory.
+# A program can go by HOME or, where it asks CoreFoundation, by CFFIXED_USER_HOME, both of which open hands on to what it
+# starts, or ask the system. Which one REAPER takes for its default resource directory is not known here, and the guards
+# can only watch one: so all of them have to lead to the same directory.
 function Get-HarnessAccountHome {
     $fields = @(try { "$(Get-AccountLine)".Trim().Split(':') } catch { }) # name:password:uid:gid:class:change:expire:full name:home:shell
     $own = ($fields.Count -eq 10) ? $fields[8] : ''
     $id = $own.StartsWith('/') ? (Get-HarnessPosixIdentity $own) : $null
     if (-not $id -or $id.StartsWith('ERROR:')) { throw [System.InvalidOperationException]::new('REFUSED: the home directory of this account cannot be read from the system, so the default REAPER resource directory cannot be told') }
-    if ((Get-HarnessPosixIdentity ([Environment]::GetFolderPath('UserProfile'))) -cne $id) { throw [System.InvalidOperationException]::new('REFUSED: HOME is not the home directory macOS has for this account, so it cannot be told which of the two REAPER would use') }
+    foreach ($named in @([Environment]::GetFolderPath('UserProfile')) + @($env:CFFIXED_USER_HOME | Where-Object { $_ })) {
+        if ((Get-HarnessPosixIdentity $named) -cne $id) { throw [System.InvalidOperationException]::new('REFUSED: HOME or CFFIXED_USER_HOME is not the home directory macOS has for this account, so it cannot be told which of them REAPER would use') }
+    }
     $own
 }
 

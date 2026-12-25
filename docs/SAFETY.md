@@ -38,14 +38,16 @@ masking of results and logs and the checks of the configuration are the same eve
 
 Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run:
 
-- The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be anywhere in
+- The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be in it, nor where
+  it leads when it is a link (a synchronised directory, for one), nor anywhere in
   `~/Library`, `~/Desktop`, `~/Documents` or `~/Downloads`: macOS asks the user before a program may read the last three,
   and a REAPER that is not let in does not find its private configuration and uses the default one. It has to be on the
   volume of the home directory, so not on an external, a network or an image drive. All of that is asked of the path as
   given and after expanding links, by path without regard to case and by file identity (volume and inode), and what
   cannot be read is refused. Hard links and symbolic links in it are refused as on Windows. *Cases: `mac files:`.*
-- `~` is the home directory macOS has for the account. A `HOME` that leads to another directory is refused: REAPER gets
-  it too, and which of the two it would use for its default resource directory is not known. *Cases: `mac files:`.*
+- `~` is the home directory macOS has for the account. A `HOME` or a `CFFIXED_USER_HOME` that leads to another directory
+  is refused: REAPER gets them too, and which one it would use for its default resource directory is not known.
+  *Cases: `mac files:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
