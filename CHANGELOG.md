@@ -38,8 +38,8 @@ INCOMPLETE (exit code 2), see Fixed.
   waited without a word and could not be stopped until the lock was free or the time was up.
 - The scenario id `crash-report` is refused, on every platform: it is the id of a row the tool writes now. Rename the
   scenario.
-- `LunaConfig`, `LunaJudge`, `LunaSuite` and `LunaTools` are names of the harness's own modules now. A configuration
-  with an extension module of such a name is refused (exit 64); rename the file.
+- `LunaConfig`, `LunaJudge`, `LunaSuite`, `LunaTools`, `MacFiles` and `MacProcess` are names of the harness's own modules
+  now, on every platform. A configuration with an extension module of such a name is refused (exit 64); rename the file.
 
 ### Fixed
 

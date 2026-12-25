@@ -116,7 +116,7 @@ function Start-HarnessMacReaper([Diagnostics.ProcessStartInfo]$Info, [string]$Ma
     $Info.FileName = Get-OpenTool
     $sinceUtc = [DateTime]::UtcNow
     $opener = $null
-    $why = 'open did not end'
+    $why = ''
     $told = $false # a stopped pipeline runs no catch and leaves no result, only the finally below
     try {
         $opener = [Diagnostics.Process]::Start($Info) # in here: nothing may come between the start and the finally
@@ -124,21 +124,23 @@ function Start-HarnessMacReaper([Diagnostics.ProcessStartInfo]$Info, [string]$Ma
         # a stop does not reach into one long WaitForExit, and would be noticed only when this start counts as told
         $clock = [Diagnostics.Stopwatch]::StartNew()
         while (-not $opener.HasExited -and $clock.Elapsed.TotalSeconds -lt $WaitSec) { Start-Sleep -Milliseconds 50 }
-        if ($opener.HasExited) {
-            $clock.Restart()
-            do {
-                Start-Sleep -Milliseconds 200
-                try {
-                    $ids = @(Get-MacReaperIds $Mark)
-                    if ($ids.Count -eq 1) {
-                        $found = [Diagnostics.Process]::GetProcessById($ids[0])
-                        $told = $true
-                        return [pscustomobject]@{ Process = $found; Why = '' }
-                    }
-                    $why = "$($ids.Count) processes with this configuration file, open ended with exit code $($opener.ExitCode)"
-                } catch { $why = $_.Exception.GetBaseException().Message }
-            } while ($clock.Elapsed.TotalSeconds -lt $WaitSec)
-        }
+        # Left alone it could have REAPER started later, with nobody to know of it. What it started before is looked for below
+        $hung = -not $opener.HasExited
+        if ($hung) { $opener.Kill(); $null = $opener.WaitForExit(2000) }
+        $ending = $hung ? 'open did not end by itself' : "open ended with exit code $($opener.ExitCode)"
+        $clock.Restart()
+        do {
+            Start-Sleep -Milliseconds 200
+            try {
+                $ids = @(Get-MacReaperIds $Mark | Where-Object { $_ -ne $opener.Id }) # open has the mark too, should it still be there
+                if ($ids.Count -eq 1) {
+                    $found = [Diagnostics.Process]::GetProcessById($ids[0])
+                    $told = $true
+                    return [pscustomobject]@{ Process = $found; Why = '' }
+                }
+                $why = "$($ids.Count) processes with this configuration file, $ending"
+            } catch { $why = $_.Exception.GetBaseException().Message }
+        } while ($clock.Elapsed.TotalSeconds -lt $WaitSec)
         $told = $true
     } catch {
         $why = $_.Exception.GetBaseException().Message

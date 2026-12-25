@@ -19,7 +19,8 @@ app=$3; shift 4
 case "$FAKE_OPEN" in
 none | unlisted) exit 1 ;;
 deaf) echo $$ > "$(dirname "$2").pid"; exec sleep 20 ;;
-slow) sleep 3; exit 0 ;;
+slow) sleep 20; exit 0 ;;
+stays) "$app/Contents/MacOS/REAPER" "$@" > /dev/null 2>&1 < /dev/null & sleep 20; exit 0 ;;
 late) sleep 1 ;;
 stuck) exec sleep 20 ;;
 two) "$app/Contents/MacOS/REAPER" "$@" > /dev/null 2>&1 < /dev/null & ;;
@@ -35,11 +36,11 @@ quick) sleep 1; exit 0 ;;
 scan) "$here/scanner" "$@" __vst_scan__ & ;;
 leave) "$here/scanner" "$@" __vst_scan__ & sleep 1; exit 0 ;;
 esac
-i=0; while [ ! -e "$here/stop" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ ! -e "$here/stop" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 '@
 $script:FakeScanner = @'
 #!/bin/sh
-i=0; while [ ! -e "${0%/*}/stop" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+i=0; while [ ! -e "${0%/*}/stop" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 '@
 
 function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
@@ -154,7 +155,14 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         $noOpen = & $start 'no-open' @{} @() @{ 'Get-OpenTool' = { '/no/such/tool' } }
         & $add 'when open itself cannot be started that is said, and is no exception' $true ($null -eq $noOpen.Process -and $noOpen.Why -clike '*/no/such/tool*')
         $slow = & $start 'slow' @{ FAKE_OPEN = 'slow' }
-        & $add "open that does not end is not taken for REAPER, though it carries the same path ($($slow.Why))" $true ($null -eq $slow.Process -and $slow.Why -ceq 'open did not end')
+        & $add "open that does not end is not taken for REAPER, though it carries the same path, and is ended ($($slow.Why))" $true (
+            $null -eq $slow.Process -and $slow.Why -ceq '0 processes with this configuration file, open did not end by itself' -and (& $idsOf "$own/slow/reaper.ini") -ceq '')
+        $held = & $start 'held' @{ FAKE_OPEN = 'deaf' } @() @{ 'Get-MacReaperIds' = { if ([IO.File]::Exists("$own/held.pid")) { [int][IO.File]::ReadAllText("$own/held.pid") } }.GetNewClosure() }
+        & $add "open is not taken for REAPER either when it is still there after it was told to end ($($held.Why))" $true (
+            [IO.File]::Exists("$own/held.pid") -and $null -eq $held.Process -and $held.Why -ceq '0 processes with this configuration file, open did not end by itself')
+        $stays = & $start 'stays' @{ FAKE_OPEN = 'stays' }
+        & $add "a REAPER that open had started before it was ended is found ($($stays.Why))" $false (
+            $stays.Process -and (& $alive $stays.Process) -and (& $idsOf "$own/stays/reaper.ini") -ceq "$($stays.Process.Id)")
         $turn = @{ N = 0 }; $real = & $module { (Get-Item function:Get-ProcessLines).ScriptBlock }
         $blind = & $start 'blind' @{} @() @{ 'Get-ProcessLines' = { $turn.N++; if ($turn.N -eq 1) { & $real } }.GetNewClosure() }
         & $add "a list that cannot be read after the start is no exception: it may run, and that is said ($($blind.Why))" $true ($null -eq $blind.Process -and $blind.Why -ceq 'REFUSED: the list of processes cannot be read' -and (& $idsOf "$own/blind/reaper.ini") -cne '')

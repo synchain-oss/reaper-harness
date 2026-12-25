@@ -36,7 +36,8 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
-Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run:
+Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run. What is
+known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.md):
 
 - The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be in it, nor where
   it leads when it is a link (a synchronised directory, for one), nor anywhere in
@@ -51,7 +52,8 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - REAPER is started through `/usr/bin/open`, which does not say which process came of it. It is found in the list of
   processes by the full path of the private configuration file in its command line, never by its name, and not mistaken
   for a process it started itself. While any process carries that path no other REAPER is started. When none comes, or
-  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. It is
+  two do, or the list cannot be read, it counts as still running: the locks stay held and nothing more is started. An
+  `open` that does not end is ended, and what it had started is looked for all the same. REAPER is
   ended by its process ID, after asking again whether that process still carries the path and started when ours did, and
   is only gone when nothing carries the path any more, also when it ended by itself. When the start is stopped half way
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
@@ -88,7 +90,7 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
   there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
   that come inside an app, and those of macOS itself (`/System/Library/Components`), are in none of these directories:
-  they are not shielded, and the result does not count them. *Cases: `mac scan:`.*
+  they are not shielded, REAPER looks at those of macOS, and the result does not count them. *Cases: `mac scan:`.*
 - There is no exit code for a process started that way. A launch is a good one when REAPER ended by itself, macOS wrote no
   new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
   whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
@@ -96,6 +98,10 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
   counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
   makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
+- Windows and dialogs are not looked at: finding them by process ID has no equivalent yet. A dialog that holds up REAPER,
+  the evaluation reminder too, lets the launch run into its time limit: it is ended by its process ID and INCOMPLETE, and is
+  not started again. Nothing is clicked. Shots of a window are refused. This is one of the guards named above: as long as it
+  has no equivalent, with self-test cases and proven on a real Mac, the refusal stays. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

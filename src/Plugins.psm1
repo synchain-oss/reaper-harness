@@ -482,7 +482,7 @@ $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\C
 $script:IniBlanks = [char[]]" `t`r"
 
 # The plugin path as the pinned private ini has it. The ini is read and written one character per byte, so that every byte
-# of it stays. A path in it is UTF-8 (seen with REAPER 7.82 on Windows and 7.86 on macOS) and has to be made out of those
+# of it stays. A path in it is UTF-8 (seen with REAPER 7.82 on Windows, taken to be so on macOS) and has to be made out of those
 # bytes, or a directory with an accent in its name is not found and what is in it not shielded; Set-HarnessPluginPath does
 # the opposite before it writes. What REAPER makes of other bytes is not known, so those stop the run.
 function Get-IniPluginPath([string]$PathKey) {
@@ -579,9 +579,10 @@ function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
 }
 
 # The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. Not even whether there is a program in a
-# bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds (measured,
-# as is the skipping). Every file has a line for each way its name can be spelled; unshielded is what may be in a directory
-# that cannot be listed, counted as one.
+# bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds. The
+# seconds are seen in files REAPER wrote; that it takes the time of the bundle and leaves such an entry alone has yet to be
+# seen on a Mac (docs/validation/2026-12-25-reaper-on-macos.md, also for what is below). Every file has a line for each way
+# its name can be spelled; unshielded is what may be in a directory that cannot be listed, counted as one.
 function Get-MacScanItems([string[]]$Dirs) {
     $seenThere = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')
     $found = @($seenThere | Where-Object { $_.Real })
@@ -617,7 +618,7 @@ function Get-MacUnits([string[]]$Dirs) {
 
 # The scan shield for Audio Units. REAPER for macOS loads each one it has no lines for, whatever a run is about: one in
 # reaper-auplugins_arm64.ini (is it an instrument), one in reaper-auplugins_arm64-bc.ini (its codes, as numbers). With
-# both it was seen to load none of them. What REAPER wrote there itself stays. Those of the plugin under test are
+# both it left 19 of others alone on one Mac. What REAPER wrote there itself stays. Those of the plugin under test are
 # shielded too: what is tested here is its VST3. Returns @{ Dirs; Scanned; Added; Unshielded }.
 function Update-MacUnitCache([string]$cfgDir) {
     $unitDirs = @((Get-ScanPlaces).Units)
@@ -644,7 +645,7 @@ function Update-MacUnitCache([string]$cfgDir) {
     [pscustomobject]@{ Dirs = $unitDirs.Count; Scanned = $known.Units.Count; Added = $added; Unshielded = $known.Unshielded }
 }
 
-# How REAPER spells a file name in its cache on macOS has been seen for plain names only. So a name gets every spelling
+# How REAPER spells a file name in its cache on macOS has been seen for ASCII names only. So a name gets every spelling
 # it could have: with a _ for each other character, for each byte of it, or only for what an ini cannot hold; as it is
 # and in both forms Unicode has for an accent. As the bytes of UTF-8, one character each, which is how the cache is kept here.
 function Get-MacCacheKeys([string]$Name) {
