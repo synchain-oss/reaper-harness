@@ -483,7 +483,7 @@ function Get-HarnessParamListing {
     $status = ('FAIL' -cin $statuses) ? 'FAIL' : ((('INCOMPLETE' -cin $statuses) -or -not $statuses.Count) ? 'INCOMPLETE' : 'PASS')
     $detail = $whys.Count ? ($whys -join '; ') : "$(Format-HarnessCount $listedCount 'plugin') listed, $(Format-HarnessCount $total 'parameter')$(($sweepCount) ? ", $sweepCount swept at $(Format-HarnessCount @($Request['Values']).Count 'value')" : '')"
     if (-not $statuses.Count) { $detail = 'no plugin to list' }
-    $listing = [ordered]@{ kind = 'params'; values = ($Request.Params ? @($Request['Values']) : $null); readAt = [ordered]@{ sr = $script:LearnRate; block = $script:LearnBlock }; plugins = $entries.ToArray() }
+    $listing = [ordered]@{ kind = 'params'; values = ($Request.Params ? @($Request['Values']) : $null); readAt = (Get-HarnessRanAt $script:LearnRate $script:LearnBlock); plugins = $entries.ToArray() }
     [pscustomobject]@{
         Status = $status; Detail = $detail; Lines = $lines.ToArray(); Listing = (Hide-HarnessFacts $listing)
         Facts = [ordered]@{ plugins = $entries.Count; listed = $listedCount; params = $total; sweeps = $sweepCount; notFound = $missing.ToArray() }

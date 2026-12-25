@@ -18,7 +18,7 @@ $script:Src = Join-Path $PSScriptRoot '../src'
 foreach ($m in 'Guard', 'MacFiles', 'MacProcess', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
-$script:CaseFiles = 'StopCases.psm1', 'MacFileCases.psm1', 'MacProcessCases.psm1', 'MacPluginCases.psm1', 'MacScanCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$script:CaseFiles = 'StopCases.psm1', 'MacFileCases.psm1', 'MacProcessCases.psm1', 'MacPluginCases.psm1', 'MacScanCases.psm1', 'MacRunCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 foreach ($m in $script:CaseFiles) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
@@ -1925,6 +1925,7 @@ function Get-ConfigCases([string]$Tmp, [string]$RepoRoot) {
         @{ L = 'a variant whose scenario id is that of another scenario'; E = { param($c) $s = & $scenario $c 'bus'; $s['compare'] = [ordered]@{ block = 256 }; $s['variants'] = @([ordered]@{ id = 'device' }) }; M = "scenario id 'bus-device' is used twice" }
         @{ L = 'a scenario with the id of the learn row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'learn' }; M = "scenario id 'learn' is the id of a row the tool writes" }
         @{ L = 'a scenario with the id of the round-error row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'round-error' }; M = "scenario id 'round-error' is the id of a row the tool writes" }
+        @{ L = 'a scenario with the id of the crash-report row'; E = { param($c) (& $scenario $c 'bus')['id'] = 'crash-report' }; M = "scenario id 'crash-report' is the id of a row the tool writes" }
         @{ L = 'two display texts for one learned setting'; E = { param($c) $c['layouts']['chain']['tracks'][0]['fx'][0]['params']['Gain'] = [ordered]@{ normalized = 0.25; display = '0.3' } }; M = "plugin 'gain' parameter 'Gain' at 0.25 is asked to show both '0.3' and '0.25'" }
         @{ L = 'variants on a device scenario (only renders have variants)'; E = { param($c) (& $scenario $c 'bus-device')['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
         @{ L = 'variants in a negative case'; E = { param($c) $c['negative'][0]['variants'] = @([ordered]@{ id = 'a' }) }; M = "unknown key 'variants'" }
@@ -7831,8 +7832,8 @@ $script:PortableGroups = [ordered]@{
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
     'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 13; 'Get-StopCases' = 15
     'Get-MacFileCases' = ($IsWindows ? 2 : 25) # Windows has none of what most of them look at; root is refused nothing and has one less
-    'Get-MacProcessCases' = ($IsWindows ? 10 : 36) # nor a process list or programs like these
-    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 20)
+    'Get-MacProcessCases' = ($IsWindows ? 11 : 37) # nor a process list or programs like these
+    'Get-MacPluginCases' = ($IsWindows ? 20 : 23); 'Get-MacScanCases' = ($IsWindows ? 4 : 21); 'Get-MacRunCases' = ($IsWindows ? 9 : 22)
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 
@@ -7931,7 +7932,7 @@ function Invoke-HarnessSelfTest {
     # A self-test ended hard leaves subst letters pointing at deleted scratch directories: cleaned first (only those
     # pointing at scratch directories of the self-test; any other mapping is left alone), reported on the console
     foreach ($stale in ($PortableOnly ? @() : (Clear-HarnessSelftestSubst))) {
-        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, $stale.Target, ($stale.Cleared ? '' : ' (could not be cleared)'))
+        Write-Host ('  cleared a subst mapping left by an earlier self-test {0}: -> {1}{2}' -f $stale.Letter, (Hide-HarnessPaths $stale.Target), ($stale.Cleared ? '' : ' (could not be cleared)'))
     }
     $scratch = New-SelfTestScratch
     & (Get-Command Enter-HarnessLocks).Module { param($FileDir) $script:FileFolder = $FileDir } (Join-Path $scratch 'locks') # off Windows: not in the home directory
@@ -7949,7 +7950,7 @@ function Invoke-HarnessSelfTest {
             { Get-GuardCases $scratch $RepoRoot }, { Get-SubstResidueCases $scratch }, { Get-IniCases }, { Get-SnapshotCases $scratch }, { Get-LintCases $scratch $RepoRoot $CollisionSample }, { Get-PathCases $scratch $RepoRoot },
             { Get-HostCases }, { Get-LockCases $scratch }, { Get-WavCases $scratch }, { Get-VerdictCases $scratch $RepoRoot }, { Get-ConfigCases $scratch $RepoRoot }, { Get-ProjectCases $scratch $RepoRoot }, { Get-SourceCases $scratch }, { Get-RenderCases $scratch $RepoRoot },
             { Get-PluginCases $scratch $RepoRoot }, { Get-LearnCases $scratch $RepoRoot }, { Get-VariantCases $scratch $RepoRoot }, { Get-ListingCases $scratch $RepoRoot }, { Get-StateCases $scratch $RepoRoot }, { Get-ExtensionCases $scratch $RepoRoot }, { Get-TransportCases $scratch $RepoRoot }, { Get-ReportCases $scratch $RepoRoot }, { Get-CaptureCases $scratch $RepoRoot }, { Get-ProbeCases $scratch $RepoRoot }, { Get-ExampleCases $RepoRoot }, { Get-WiringCases $RepoRoot }, { Get-AcceptanceCases $scratch $RepoRoot }, { Get-SummaryCases },
-            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot }, { Get-MacFileCases $scratch }, { Get-MacProcessCases $scratch }, { Get-MacPluginCases $scratch }, { Get-MacScanCases $scratch },
+            { Get-LunaConfigCases $scratch }, { Get-LunaToolsCases $scratch }, { Get-LunaJudgeCases $scratch }, { Get-LunaSuiteCases $scratch $RepoRoot }, { Get-StopCases $scratch $RepoRoot }, { Get-MacFileCases $scratch }, { Get-MacProcessCases $scratch }, { Get-MacPluginCases $scratch }, { Get-MacScanCases $scratch }, { Get-MacRunCases $scratch },
             { Get-ChildCases $scratch $RepoRoot $ExtraGuiLock }
         )
         foreach ($c in (Invoke-CaseGroups $groups $script:PortableGroups $PortableOnly)) { $cases.Add($c) }
@@ -7957,7 +7958,7 @@ function Invoke-HarnessSelfTest {
         $env:APPDATA = $savedRoaming
         & (Get-Command Enter-HarnessLocks).Module { $script:FileFolder = '' }
         $why = Remove-HarnessTempDir -Path $scratch -WaitSeconds 10
-        if ($why) { Write-Host "  the scratch directory was not removed: $why" }
+        if ($why) { Write-Host "  the scratch directory was not removed: $(Hide-HarnessPaths $why)" }
     }
     if (-not $PortableOnly) {
         $after = Get-HarnessDefaultCfgSnapshot

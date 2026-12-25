@@ -1695,9 +1695,10 @@ Write-Case "end to end: keep: a JSFX in the manifest: its file, the parameters a
 Write-Case 'end to end: keep: a render without a tail and without a reported residual: tailSeconds 0, tailFrames 0 and no end level in its line, comparison null; each FX has the version of its plugin, null for a JSFX' $false (
     $kRender['tailSeconds'] -eq 0 -and $kRender['tailFrames'] -eq 0 -and $kRender.Contains('endPeakDb') -and $null -eq $kRender['endPeakDb'] -and $kEntry.Contains('comparison') -and $null -eq $kEntry['comparison'] -and
     $gainFx['version'] -ceq '1.0.0' -and $delayFx.Contains('version') -and $null -eq $delayFx['version'])
-Write-Case 'end to end: keep: every line names the REAPER, the harness version and commit, the build label, and the configuration file with its full sha256' $false (
+Write-Case 'end to end: keep: every line names the REAPER, the harness version and commit, the build label, and the configuration file with its full sha256; the result names the system too' $false (
     @($entries | Where-Object { $_['reaper'] -cne $r.reaper -or $_['toolVersion'] -cne '0.2.1' -or $_['toolCommit'] -cne $r.toolCommit -or $_['buildLabel'] -cne $r.buildLabel -or
-            $_['config']['name'] -cne 'variant-config.json' -or $_['config']['sha256'] -cne (& $hashOf $keepCfg.Config) }).Count -eq 0 -and $r.toolVersion -ceq '0.2.1' -and $r.PSObject.Properties['toolCommit'])
+            $_['config']['name'] -cne 'variant-config.json' -or $_['config']['sha256'] -cne (& $hashOf $keepCfg.Config) }).Count -eq 0 -and $r.toolVersion -ceq '0.2.1' -and $r.PSObject.Properties['toolCommit'] -and
+    $r.platform.system -ceq 'Windows' -and $r.platform.version -ceq [string][Environment]::OSVersion.Version -and $r.platform.architecture -cin 'x64', 'arm64')
 $kFacts = (& $keepRow 'kept').facts['kept']
 Write-Case 'end to end: keep: the row of a kept render repeats its line, paths relative to the result directory; a row without keep has no such facts' $false (
     $kFacts['output']['path'] -ceq "renders/$keepStamp/run1/kept.wav" -and $kFacts['stems'][0]['path'] -ceq "renders/$keepStamp/run1/kept-stem-Voice.wav" -and $kFacts['output']['sha256'] -ceq $kOut['sha256'] -and

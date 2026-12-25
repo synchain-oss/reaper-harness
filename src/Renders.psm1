@@ -162,7 +162,7 @@ function Get-HarnessFxFacts([Parameter(Mandatory)]$Ctx, [Parameter(Mandatory)]$L
                             $back = ($read -and $read.Params.Contains($pn)) ? $read.Params[$pn] : $null
                             [ordered]@{ name = $pn; normalized = $fx.Params[$pn].Normalized; display = $fx.Params[$pn].Display; readNormalized = ($back ? $back.Read : $null); readDisplay = ($back ? $back.Display : $null) }
                         })
-                    pdc = (($read -and [int]::TryParse([string]$read.Pdc, [ref]$pdc)) ? $pdc : $null); pdcReadAt = ($read ? [ordered]@{ sr = $read.Sr; block = $read.Block } : $null)
+                    pdc = (($read -and [int]::TryParse([string]$read.Pdc, [ref]$pdc)) ? $pdc : $null); pdcReadAt = ($read ? (Get-HarnessRanAt $read.Sr $read.Block) : $null)
                 }
             }
         })
@@ -278,7 +278,7 @@ function Save-HarnessKeptRender {
             schema = 1; runStamp = $Keep.Stamp; round = $Round; scenario = $s.id; baseScenario = ($s.PSObject.Properties['baseId'] ? $s.baseId : $s.id)
             variant = ($s.PSObject.Properties['variant'] ? $s.variant : $null); layout = $s.layout; kind = $s.kind
             status = $Status; detail = $Detail; output = $out[0]; stems = @($out | Select-Object -Skip 1)
-            render = [ordered]@{ sr = $s.sr; block = $s.block; mode = $s.mode; channels = ($s.mono ? 1 : 2)
+            render = [ordered]@{ sr = $s.sr; block = (Get-HarnessRanAt $s.sr $s.block).block; mode = $s.mode; channels = ($s.mono ? 1 : 2)
                 tailSeconds = ($s.PSObject.Properties['tailSeconds'] ? [double]$s.tailSeconds : 0.0); tailFrames = ($s.PSObject.Properties['tailFrames'] ? [long]$s.tailFrames : [long]0)
                 endPeakDb = (($Tail -is [Collections.IDictionary]) ? $Tail['endPeakDb'] : $null)
                 host = [ordered]@{ anticipativeFx = [bool]$s.host.AnticipativeFx; runFxWhenStopped = [bool]$s.host.RunFxWhenStopped; informOfflineState = [bool]$s.host.InformOfflineState } }

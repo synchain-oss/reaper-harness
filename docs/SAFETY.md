@@ -59,6 +59,16 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
   `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
   *Cases: `mac plugin:`.*
+- No silent sound device is known there. The private `reaper.ini` has the default output and asks it for no rate and
+  no block size, because they belong to the whole Mac, and it has no input, for which macOS would ask the user.
+  Whether REAPER sets the rate of the device all the same when it opens a project with another one has not been
+  measured, which has to be done on a real Mac before the refusal is lifted. So only what needs no device at a given
+  rate can be run: offline renders, also at 1x, and saving and reopening. Any other scenario that is picked is a usage
+  error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds of an
+  extension); none is left out in silence. The block size is the one the device has and is not known: a scenario that
+  asks for another than the default, for itself or for what it is compared with, is refused the same way, and the
+  manifest of kept renders has none. Neither the manifest nor a parameter listing says at which rate and block size a
+  plugin was learned. *Cases: `mac run:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
@@ -83,8 +93,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
   whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
   `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
-  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late counts for the launch after it, and one after the last launch is not
-  seen. *Cases: `mac process:`, `render files:`.*
+  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
+  counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
+  makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the

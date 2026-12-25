@@ -18,6 +18,8 @@ INCOMPLETE (exit code 2), see Fixed.
 - `moduleCheck` in the result file has `scanned`, `unscanned` and `unseen`: how many launches had their module list
   read, which launches with a tested binary did not, and which binaries a list never showed
   ([RESULTS.md](docs/RESULTS.md)).
+- `platform` in the result file: the system, its version and the architecture the run was on, without a machine name
+  ([RESULTS.md](docs/RESULTS.md)).
 - `run.ps1 -SelfTest -Portable`: the part of the self-test that runs on every platform, without a desktop, a GUI lock or
   the default resource directory ([USAGE.md](docs/USAGE.md#self-test)). CI runs it on Linux. A group that ran fewer cases
   than it should fails it, and fails the full self-test too.
@@ -34,6 +36,8 @@ INCOMPLETE (exit code 2), see Fixed.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
 - A run that waits for a GUI lock says which one and for how long at most, and Ctrl+C ends that wait at once. Before, it
   waited without a word and could not be stopped until the lock was free or the time was up.
+- The scenario id `crash-report` is refused, on every platform: it is the id of a row the tool writes now. Rename the
+  scenario.
 - `LunaConfig`, `LunaJudge`, `LunaSuite` and `LunaTools` are names of the harness's own modules now. A configuration
   with an extension module of such a name is refused (exit 64); rename the file.
 

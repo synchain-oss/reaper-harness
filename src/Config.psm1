@@ -1246,7 +1246,7 @@ function Test-HarnessConfigData {
     $seen = @{}
     foreach ($s in $all) {
         if ($s.id.Length -gt 80) { $Problems.Add("scenario id '$($s.id)' is longer than 80 characters after matrix and variant expansion") }
-        if ([Array]::IndexOf(@('learn', 'round-error'), $s.id) -ge 0) { $Problems.Add("scenario id '$($s.id)' is the id of a row the tool writes") }
+        if ([Array]::IndexOf(@('learn', 'round-error', 'crash-report'), $s.id) -ge 0) { $Problems.Add("scenario id '$($s.id)' is the id of a row the tool writes") }
         elseif ([Array]::IndexOf($reserved, $s.id) -ge 0) { $Problems.Add("scenario id '$($s.id)' is reserved for a built-in negative case") }
         if ($seen.ContainsKey($s.id)) { $Problems.Add("scenario id '$($s.id)' is used twice") }
         $seen[$s.id] = $true

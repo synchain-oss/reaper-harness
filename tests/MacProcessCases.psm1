@@ -75,6 +75,13 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
     }
     & $forget
     & $add "a crash report is new once: not the ones there at first, and one that comes late counts for the launch after it ($($said -join ' '))" $true (($said -join ' ') -ceq 'untold untold False True untold False True False')
+    # The last look of a round: what it is told one after the other, the last of it again and again
+    $waited = foreach ($answers in @(@($false, $false), @($null, $null), @($null, $false), @($false, $null), @($null, $true), @($false, $true))) {
+        $turn = [Collections.Generic.Queue[object]]::new([object[]]$answers)
+        $answer = Invoke-WithOther $crash @{ 'Test-HarnessMacCrash' = { ($turn.Count -gt 1) ? $turn.Dequeue() : $turn.Peek() }.GetNewClosure() } { Wait-HarnessMacCrash 0.6 }
+        ($null -eq $answer) ? 'untold' : [string]$answer
+    }
+    & $add "a list that could not be read to the end is not one without a new report ($($waited -join ' '))" $true (($waited -join ' ') -ceq 'False untold False untold True True')
     $someone = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'crash-home'); $reports = [IO.Path]::Join($someone, 'Library/Logs/DiagnosticReports')
     $itsHome = @{ 'Get-HarnessAccountHome' = { $someone }.GetNewClosure() }
     $namesOf = { Invoke-WithOther $crash $itsHome { & $crash.Module { @(Get-CrashReportNames) -join ' ' } } }

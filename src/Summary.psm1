@@ -575,7 +575,8 @@ function Get-HarnessSummaryShots {
 }
 
 # ---- the baseline ----
-function Get-SummaryFinalPath([string]$Path) { [HarnessFileId]::FinalPath($Path) }
+# Off Windows there are no drives made of directories: with its links resolved, a path is where it leads
+function Get-SummaryFinalPath([string]$Path) { $IsWindows ? [HarnessFileId]::FinalPath($Path) : (Resolve-HarnessRealPath $Path) }
 
 # A subst drive can start below the repository's .git. Follow an open handle to the volume path of the nearest
 # existing ancestor, and append any missing components so the check also works before creating the root.
