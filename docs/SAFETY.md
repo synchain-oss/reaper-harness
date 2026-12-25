@@ -59,9 +59,10 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
-  same name. A bundle that does not name one is refused, and so is a single file. Another bundle of the same name is
-  another plugin whatever its program is called; another library in the private bundle is none, and no proof either. An
-  answer of `lsof` without a file of the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
+  same name. A bundle that does not name one is refused, and so is a single file. Another bundle of the same name counts
+  as loaded from elsewhere (`Foreign`) whatever its program is called, and the round is INCOMPLETE. Another library in the
+  private bundle is not counted among the other plugins, and is no proof either. An answer of `lsof` without a file of
+  the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
 - The scan shield covers what REAPER for macOS could look into: the plugin path of the private `reaper.ini`
   (`vstpath_arm64`), and `Audio/Plug-Ins/VST3` and `VST` in `/Library` and in `~/Library`. Every `*.vst3`, `*.vst` and
   `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time

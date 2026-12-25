@@ -194,9 +194,9 @@ function Test-HarnessSameFile([string]$A, [string]$B) {
 # name from anywhere else? Expected: binary leaf name -> expected full path. Seen: leaf name -> full paths seen
 # loaded in the process (any spelling). SameFile: scriptblock (a, b) -> whether two paths are the same file
 # (string comparison first, file identity second; injectable for the self-test).
-# On macOS a name stands for a bundle: another file of the same one is no other plugin, and does not prove it either.
-# Per binary: Private (only the expected file seen), Foreign (some other file of that name seen, whether or not the
-# private one was too), Unseen (not seen at all). Verdict: Proven when all are Private; Foreign when any is Foreign;
+# On macOS a name stands for a bundle: another file of the private one changes nothing, any file of another one is Foreign.
+# Per binary: Private (the expected file seen and none of that name from elsewhere), Foreign (some other file of that name
+# seen, whether or not the private one was too), Unseen (neither). Verdict: Proven when all are Private; Foreign when any is Foreign;
 # otherwise Unseen. Nothing expected is Unseen as well: with no binary checked nothing has been proven.
 function Get-HarnessModuleVerdict {
     param([Parameter(Mandatory)][hashtable]$Expected, [hashtable]$Seen = @{}, [scriptblock]$SameFile = $null)
