@@ -460,13 +460,21 @@ function Get-HarnessPluginPathValue {
 
 $script:SystemVst3Dirs = '%COMMONPROGRAMFILES%\VST3', '%LOCALAPPDATA%\Programs\Common\VST3'
 
+# The plugin path as the pinned private ini has it. The ini is read and written one character per byte, so that every byte
+# of it stays. On macOS a path in it is UTF-8 and has to be made out of those bytes, or a directory with an accent in its
+# name is not found and what is in it not shielded; Set-HarnessPluginPath does the opposite before it writes.
+function Get-IniPluginPath([string]$PathKey) {
+    $ini = [IO.File]::ReadAllText((Join-Path (Get-HarnessPinnedCfgDir) 'reaper.ini'), [Text.Encoding]::Latin1)
+    $m = [regex]::Match($ini, "(?im)^$PathKey=(.*)`$")
+    $kept = $m.Success ? $m.Groups[1].Value.Trim() : ''
+    (Test-HarnessMac) ? [Text.Encoding]::UTF8.GetString([Text.Encoding]::Latin1.GetBytes($kept)) : $kept
+}
+
 # Writes that order into the pinned private ini. Returns whether the ini changed.
 function Set-HarnessPluginPath {
-    $cfgDir = Get-HarnessPinnedCfgDir
     $places = Get-ScanPlaces
-    $ini = [IO.File]::ReadAllText((Join-Path $cfgDir 'reaper.ini'), [Text.Encoding]::Latin1)
-    $m = [regex]::Match($ini, "(?im)^$($places.PathKey)=(.*)`$")
-    $value = Get-HarnessPluginPathValue -Current ($m.Success ? $m.Groups[1].Value.Trim() : '') -Private (Join-Path $cfgDir 'plugins') -System $places.System
+    $value = Get-HarnessPluginPathValue -Current (Get-IniPluginPath $places.PathKey) -Private (Join-Path (Get-HarnessPinnedCfgDir) 'plugins') -System $places.System
+    if (Test-HarnessMac) { $value = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($value)) }
     Set-HarnessIniValue -Section REAPER -Key $places.PathKey -Value $value
 }
 
@@ -477,9 +485,7 @@ function Get-HarnessForeignScanDirs {
     $cfgDir = Get-HarnessPinnedCfgDir
     $privateDir = Join-Path $cfgDir 'plugins'
     $places = Get-ScanPlaces
-    $ini = [IO.File]::ReadAllText((Join-Path $cfgDir 'reaper.ini'), [Text.Encoding]::Latin1)
-    $m = [regex]::Match($ini, "(?im)^$($places.PathKey)=(.*)`$")
-    $listed = $m.Success ? @($m.Groups[1].Value.Trim() -split ';' | Where-Object { $_ }) : @()
+    $listed = @((Get-IniPluginPath $places.PathKey) -split ';' | Where-Object { $_ })
     $found = [Collections.Generic.List[string]]::new()
     foreach ($d in @($listed) + $places.System + $places.Also) {
         $x = [Environment]::ExpandEnvironmentVariables($d)
@@ -528,14 +534,18 @@ function Get-HarnessScanItems([string[]]$Dirs) {
 }
 
 # What has a name of that pattern in the directories and below, { Name; Real }: Real is the thing itself, or what a link
-# leads to. A directory that is a link is followed, each real one once. What is in a bundle is not looked at.
+# leads to. A directory that is a link is followed, each real one once. What is in a bundle is not looked at. A directory
+# that is there and cannot be listed has an entry without Real: macOS decides per program what may be read, so REAPER may
+# well see what is in it.
 function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
     $been = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $queue = [Collections.Generic.Queue[string]]::new([string[]]$Dirs)
     while ($queue.Count) {
         $dir = $queue.Dequeue()
-        if (-not $been.Add((Resolve-HarnessRealPath $dir))) { continue }
-        $children = try { @([IO.DirectoryInfo]::new($dir).GetFileSystemInfos() | Sort-Object Name) } catch { @() }
+        $children = try {
+            if (-not $been.Add((Resolve-HarnessRealPath $dir))) { continue }
+            @([IO.DirectoryInfo]::new($dir).GetFileSystemInfos() | Sort-Object Name)
+        } catch [IO.DirectoryNotFoundException] { continue } catch { [pscustomobject]@{ Name = $dir; Real = $null }; continue }
         foreach ($c in $children) {
             $real = $c
             if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { $real = try { $c.ResolveLinkTarget($true) } catch { $null } }
@@ -547,23 +557,26 @@ function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
 
 # The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. Not even whether there is a program in a
 # bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds (measured,
-# as is the skipping). Every file has a line for each way its name can be spelled, so none is unshielded.
+# as is the skipping). Every file has a line for each way its name can be spelled; unshielded is what may be in a directory
+# that cannot be listed, counted as one.
 function Get-MacScanItems([string[]]$Dirs) {
-    $found = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')
+    $seenThere = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')
+    $found = @($seenThere | Where-Object { $_.Real })
     $scanned = foreach ($entry in $found) {
         $written = $entry.Real.LastWriteTimeUtc
         $stamp = ConvertTo-HarnessCacheStamp $written.AddTicks(-($written.Ticks % [TimeSpan]::TicksPerSecond))
         foreach ($key in (Get-MacCacheKeys $entry.Name)) { [pscustomobject]@{ Key = $key; Stamp = $stamp } }
     }
-    [pscustomobject]@{ Items = @($scanned); Files = $found.Count; Unshielded = 0 }
+    [pscustomobject]@{ Items = @($scanned); Files = $found.Count; Unshielded = $seenThere.Count - $found.Count }
 }
 
 # The Audio Units of the *.component bundles there, by what their Info.plist says (AudioComponents): @{ Units; Unshielded }.
 # A unit: Main and Rest, its line in each of the two files REAPER keeps them in (Update-MacUnitCache). Unshielded: how
-# many bundles or units have no line, because the list cannot be read or a line cannot hold what it says.
+# many directories, bundles or units have no line, because they cannot be read or a line cannot hold what they say.
 function Get-MacUnits([string[]]$Dirs) {
     $unshielded = 0
     $units = foreach ($entry in (Get-MacEntries $Dirs '(?i)\.component$')) {
+        if (-not $entry.Real) { $unshielded++; continue }
         $rows = @(try { (Read-PropertyList ([IO.Path]::Join($entry.Real.FullName, 'Contents/Info.plist'))).SelectNodes("/plist/dict/key[.='AudioComponents']/following-sibling::*[1][self::array]/dict") } catch { })
         if (-not $rows.Count) { $unshielded++ }
         foreach ($row in $rows) {
@@ -612,7 +625,7 @@ function Update-MacUnitCache([string]$cfgDir) {
 function Get-MacCacheKeys([string]$Name) {
     $asBytes = { param([string]$Shown) [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($Shown)) }
     $spelled = foreach ($form in $Name, $Name.Normalize('FormC'), $Name.Normalize('FormD')) {
-        ($form -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[ =\[\];]', '_')
+        ($form -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[^A-Za-z0-9.]', '_'), ((& $asBytes $form) -creplace '[\x00-\x20\x7F=\[\];<]', '_')
     }
     [Linq.Enumerable]::Distinct([string[]]$spelled, [StringComparer]::Ordinal)
 }

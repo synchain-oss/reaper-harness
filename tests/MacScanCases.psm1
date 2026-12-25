@@ -50,6 +50,19 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'everything REAPER could look into is listed: the path, with ~ as the home directory, and the system directories for VST3 and VST' $false (
         ($dirs -join '|') -ceq "$own/mine|/Library/Audio/Plug-Ins/VST3|$own/Library/Audio/Plug-Ins/VST3|/Library/Audio/Plug-Ins/VST|$own/Library/Audio/Plug-Ins/VST")
 
+    # The ini in bytes: REAPER for macOS has UTF-8 in it, and what is written goes through the real Set-HarnessIniValue
+    $accented = "$own/Pl$([char]0xFC)gins $([char]0x97F3)"; $iniFile = "$cfg/reaper.ini"
+    [IO.File]::WriteAllText($iniFile, "[REAPER]`nvstpath_arm64=$accented`n", [Text.UTF8Encoding]::new($false))
+    $pin = { param([scriptblock]$Body) $guard = (Get-Command Set-HarnessIniValue).Module # nothing is pinned in this process, and nothing is afterwards
+        try { & $guard { param($f) New-Variable -Name HarnessPinnedCfgIni -Value $f -Scope Script } $iniFile; Invoke-WithOther 'Set-HarnessIniValue' @{ 'Get-HarnessCfgArgument' = { } } $Body } finally { & $guard { Remove-Variable -Name HarnessPinnedCfgIni -Scope Script } } }
+    $wrote = & $pin { & $asMac { Set-HarnessPluginPath } }
+    $nowThere = [IO.File]::ReadAllText($iniFile, [Text.UTF8Encoding]::new($false, $true)) # throws where it is not UTF-8
+    $wroteAgain = & $pin { & $asMac { Set-HarnessPluginPath } }
+    & $add "a directory with an accent in its name is looked into, and is written back as it was ($wrote $wroteAgain)" $true (
+        $wrote -and -not $wroteAgain -and $nowThere.Contains("`nvstpath_arm64=$accented;/Library/Audio/") -and (& $asMac { Get-HarnessForeignScanDirs })[0] -ceq $accented)
+    $asBefore = & $asMac { & $module { Get-IniPluginPath 'vstpath_arm64' } } @{ 'Test-HarnessMac' = { $false } }
+    & $add 'on Windows it is read as before, one character per byte' $false ($asBefore.StartsWith("$own/Pl$([char]0xC3)$([char]0xBC)gins "))
+
     # ---- what is there. Time: whole seconds, of the bundle itself
     $at = [datetime]::new(2026, 1, 2, 3, 4, 5, [DateTimeKind]::Utc); $stampOf = { param([datetime]$When) ConvertTo-HarnessCacheStamp $When }
     $place = { param([string]$Path, [switch]$AsFile, [datetime]$When = $at)
@@ -69,6 +82,16 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "bundles, libraries and what links lead to are found, each directory once, with the time in whole seconds; nothing inside a bundle ($($scan.Files))" $true (
         ($shown -join '|') -ceq (($expected | Sort-Object -Unique) -join '|') -and $scan.Files -eq 6 -and $scan.Unshielded -eq 0)
 
+    $null = [IO.Directory]::CreateDirectory("$own/partly/a\b"); & $place "$own/partly/Seen.vst3"; & $place "$own/partly/shut/Hidden.vst3"
+    [IO.File]::SetUnixFileMode("$own/partly/shut", [IO.UnixFileMode]::None)
+    try {
+        $isShut = try { $null = [IO.Directory]::GetFileSystemEntries("$own/partly/shut"); 0 } catch { 1 } # root is refused nothing
+        $partly = & $asMac { Get-HarnessScanItems @("$own/partly", "$own/none") }
+        $partlyUnits = & $module { param($d) Get-MacUnits @($d) } "$own/partly"
+    } finally { [IO.File]::SetUnixFileMode("$own/partly/shut", [IO.UnixFileMode]'UserRead, UserWrite, UserExecute') }
+    & $add "a directory that is there and cannot be looked into is told in the result and stops nothing; one that is not there is not ($($partly.Unshielded) $($partlyUnits.Unshielded))" $true (
+        $partly.Files -eq 1 -and $partly.Unshielded -eq 1 + $isShut -and $partlyUnits.Unshielded -eq 1 + $isShut)
+
     # ---- the cache
     $cacheFile = "$cfg/reaper-vstplugins_arm64.ini"
     $listed = @{ 'Get-HarnessForeignScanDirs' = { , @("$own/mine") }.GetNewClosure() }
@@ -84,6 +107,12 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a line that is up to date stays, one of another time is replaced, those of the one under test go, and an accent is written as REAPER would ($($again.Replaced) $($again.Removed))" $true (
         $again.Replaced -eq 1 -and $again.Removed -eq 3 -and $text.Contains("`nOld.vst=$(& $stampOf $at),123{45,Old (Maker)`n") -and $text.Contains("`nDeep.vst3=$(& $stampOf $at.AddSeconds(1))`n") -and
         -not $text.Contains('Gain') -and $text.Contains("`nPl$([char]0xFC)g.vst3=$(& $stampOf $at)`n"))
+    $strange = "$own/strange"; & $place "$strange/two`nlines.vst3"; & $place "$strange/less<than.vst3"
+    $listedStrange = @{ 'Get-HarnessForeignScanDirs' = { , @($strange) }.GetNewClosure() }
+    $before = @([IO.File]::ReadAllLines($cacheFile)); $one = & $asMac { Update-HarnessScanCache } $listedStrange; $two = & $asMac { Update-HarnessScanCache } $listedStrange
+    $after = @([IO.File]::ReadAllLines($cacheFile))
+    & $add "a name with a line break or a < gets one line, once ($($one.Added) $($two.Added))" $true (
+        $one.Added -eq 2 -and $two.Added -eq 0 -and $after.Count -eq $before.Count + 2 -and "two_lines.vst3=$(& $stampOf $at)" -cin $after -and "less_than.vst3=$(& $stampOf $at)" -cin $after)
     & $add 'where there is no Audio Unit nothing is written about them' $false (-not [IO.File]::Exists("$cfg/reaper-auplugins_arm64.ini") -and -not [IO.File]::Exists("$cfg/reaper-auplugins_arm64-bc.ini"))
 
     # ---- Audio Units

@@ -59,8 +59,8 @@ kept render or of a parameter listing). A hash says nothing about the content it
 | `states` | object[] | the named states of the configuration: `plugin`, `state`, `sha256` (12 hex digits of the hash of the block); never the block itself |
 | `sources` | object[] | the WAV files the layouts of the picked scenarios name, each once, as checked before the start ([CONFIG.md](CONFIG.md#source-files); a `transport` scenario checks and lists its file without playing it): `path` (relative to the configuration file, parts joined by `/`), `sha256` (all 64 hex digits: the files are the user's own, not plugins), `frames`, `channels`, `sampleRate`, `format`; empty when there are none |
 | `manifest` | string or null | `renders/<run stamp>/manifest.jsonl` when a scenario with `keep` wrote a line ([kept renders](#kept-renders)); null otherwise, also when only collected [probe](CONFIG.md#probes) files are there |
-| `pluginPath` | string | how `vstpath64` was written |
-| `scanShield` | object | `directories`, `files` (scanned outside the private directory), `added`, `replaced`, `removed`, `unshielded` |
+| `pluginPath` | string | how `vstpath64` (on macOS `vstpath_arm64`) was written |
+| `scanShield` | object | `directories`, `files` (scanned outside the private directory), `added`, `replaced`, `removed`, `unshielded`; on macOS all but `directories` are about Audio Units too, `added` counts lines (a file can have several, one for each way to spell its name) and `unshielded` each directory that cannot be listed as well |
 | `runs` | object[] | one per round |
 | `error` | string or null | why the run stopped on an unexpected error (paths masked); null otherwise |
 | `listing` | object or null | the parameter listing of `run.ps1 -List params` ([parameter listing](#parameter-listing)) or the class listing of `run.ps1 -List classes` ([class listing](#class-listing)); null for any other run |

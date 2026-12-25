@@ -67,13 +67,15 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   (`vstpath_arm64`), and `Audio/Plug-Ins/VST3` and `VST` in `/Library` and in `~/Library`. Every `*.vst3`, `*.vst` and
   `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
   of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
-  private plugins directory is last in the path. A Mac without Apple silicon is refused: what REAPER calls these there is
+  private plugins directory is last in the path. A directory that is there and cannot be listed is counted once as not
+  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is
   not known. *Cases: `mac scan:`.*
 - REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
   `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
   `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
   there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
-  that come inside an app are in none of these directories and are not shielded. *Cases: `mac scan:`.*
+  that come inside an app, and those of macOS itself (`/System/Library/Components`), are in none of these directories:
+  they are not shielded, and the result does not count them. *Cases: `mac scan:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
@@ -529,7 +531,7 @@ PASS about the wrong build.
 
 The `resources` of a plugin ([CONFIG.md](CONFIG.md#resources)) are copied into the private plugins directory beside
 it, so REAPER scans them like everything there: a resource that is or holds a file REAPER would load as a plugin
-(`*.dll`, `*.vst3`, `*.clap`, any case) is refused before REAPER starts, as is one that is or holds a link or junction
+(`*.dll`, `*.vst3`, `*.clap`, on macOS `*.vst` and `*.dylib` too, any case) is refused before REAPER starts, as is one that is or holds a link or junction
 (nothing is copied through one), and one over 2000 files, 2000 directories or 256 MiB (its walk stops as soon as a
 count is past its limit, so very many directories cannot keep the preflight busy). Windows reads some names as others
 (`Helper.dll.` and `Helper.dll ` as `Helper.dll`, `...` as the directory itself), so a resource name may not end in
