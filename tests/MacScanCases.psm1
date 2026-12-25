@@ -84,6 +84,50 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "a line that is up to date stays, one of another time is replaced, those of the one under test go, and an accent is written as REAPER would ($($again.Replaced) $($again.Removed))" $true (
         $again.Replaced -eq 1 -and $again.Removed -eq 3 -and $text.Contains("`nOld.vst=$(& $stampOf $at),123{45,Old (Maker)`n") -and $text.Contains("`nDeep.vst3=$(& $stampOf $at.AddSeconds(1))`n") -and
         -not $text.Contains('Gain') -and $text.Contains("`nPl$([char]0xFC)g.vst3=$(& $stampOf $at)`n"))
+    & $add 'where there is no Audio Unit nothing is written about them' $false (-not [IO.File]::Exists("$cfg/reaper-auplugins_arm64.ini") -and -not [IO.File]::Exists("$cfg/reaper-auplugins_arm64-bc.ini"))
+
+    # ---- Audio Units
+    $units = "$own/Library/Audio/Plug-Ins/Components"
+    $unit = { param([string]$Name, [string]$Type, [string]$Sub = 'Gain', [string]$Maker = 'Made') "<dict><key>description</key><string>x</string><key>manufacturer</key><string>$Maker</string><key>name</key><string>$Name</string><key>subtype</key><string>$Sub</string><key>type</key><string>$Type</string><key>version</key><integer>1</integer></dict>" }
+    $bundle = { param([string]$Folder, [string]$Says)
+        $null = [IO.Directory]::CreateDirectory("$Folder/Contents")
+        [IO.File]::WriteAllText("$Folder/Contents/Info.plist", "<?xml version=`"1.0`" encoding=`"UTF-8`"?>`n<!DOCTYPE plist PUBLIC `"-//Apple//DTD PLIST 1.0//EN`" `"http://www.apple.com/DTDs/PropertyList-1.0.dtd`">`n<plist version=`"1.0`"><dict><key>CFBundleExecutable</key><string>x</string>$Says</dict></plist>") }
+    $array = { param([string[]]$Rows) "<key>AudioComponents</key><array>$($Rows -join '')</array>" }
+    & $bundle "$units/Two.component" (& $array @((& $unit 'Maker: My Gain' 'aufx'), (& $unit 'Maker:Keys' 'aumu' 'Key1')))
+    & $bundle "$own/elsewhere/Far.component" (& $array @(, (& $unit "Maker: Pl$([char]0xFC)g" 'aumf')))
+    $null = [IO.Directory]::CreateSymbolicLink("$units/more", "$own/elsewhere")
+    $first = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    $mainFile = "$cfg/reaper-auplugins_arm64.ini"; $restFile = "$cfg/reaper-auplugins_arm64-bc.ini"
+    $keyLine = 'AU Maker:Keys Maker:Keys 1635085685 8 1635085685 1264941361 1298228325'; $gainLine = 'AU "Maker: My Gain" "Maker: My Gain" 1635083896 8 1635083896 1197566318 1298228325'
+    $farLine = "AU `"Maker: Pl$([char]0xFC)g`" `"Maker: Pl$([char]0xFC)g`" 1635085670 8 1635085670 1197566318 1298228325"
+    $sorted = { param([string]$Path) (@([IO.File]::ReadAllLines($Path)) | Sort-Object -CaseSensitive) -join '|' }
+    & $add "every Audio Unit is one REAPER has seen already: what it is, and its codes as numbers ($($first.Scanned) $($first.Added))" $true (
+        [IO.File]::ReadAllText($mainFile).StartsWith("[auplugins]`n") -and
+        (& $sorted $mainFile) -ceq ((@('[auplugins]', 'Maker: My Gain=<!inst>', 'Maker:Keys=<inst>', "Maker: Pl$([char]0xFC)g=<!inst>") | Sort-Object -CaseSensitive) -join '|') -and
+        (& $sorted $restFile) -ceq ((@($keyLine, $gainLine, $farLine) | Sort-Object -CaseSensitive) -join '|') -and $first.Scanned -eq 10 -and $first.Added -eq 6 -and $first.Unshielded -eq 0)
+    $asRead = [IO.File]::ReadAllText($mainFile) + [IO.File]::ReadAllText($restFile)
+    $null = [IO.Directory]::CreateDirectory("$units/Broken.component")
+    $second = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    & $add 'a second time there is nothing to add; a bundle without a list is told in the result' $true ($second.Added -eq 0 -and $second.Unshielded -eq 1 -and $asRead -ceq [IO.File]::ReadAllText($mainFile) + [IO.File]::ReadAllText($restFile))
+    [IO.File]::WriteAllText($mainFile, "[other]`na=1`n[auplugins]`nMaker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n"); [IO.File]::WriteAllText($restFile, "$gainLine`nAU Apple Apple 1 8 1 2 3`n")
+    $null = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
+    $kept = [IO.File]::ReadAllText($mainFile); $keptRest = @([IO.File]::ReadAllLines($restFile))
+    & $add 'what REAPER wrote there itself stays, and the new lines go into the right section' $true (
+        $kept.StartsWith("[other]`na=1`n[auplugins]`n") -and $kept.EndsWith("Maker:Keys=REAPER wrote this`nApple: Delay=<!inst>`n") -and $kept.Contains("`nMaker: My Gain=<!inst>`n") -and -not $kept.Contains('Keys=<inst>') -and
+        $keptRest.Count -eq 4 -and @($keptRest | Where-Object { $_ -ceq $gainLine }).Count -eq 1 -and 'AU Apple Apple 1 8 1 2 3' -cin $keptRest)
+    $odd = [ordered]@{
+        'no list' = ''; 'no units' = (& $array @()); 'a code of three' = (& $array @(, (& $unit 'M: a' 'auf'))); 'a code beyond ASCII' = (& $array @(, (& $unit 'M: b' "auf$([char]0xFC)")))
+        'no name' = (& $array @(, (& $unit ' ' 'aufx'))); 'an equals sign' = (& $array @(, (& $unit 'M: c=d' 'aufx'))); 'a quote' = (& $array @(, (& $unit 'M: "e"' 'aufx')))
+        'two lines' = (& $array @(, (& $unit "M: f`ng" 'aufx'))); 'a section' = (& $array @(, (& $unit '[M: h]' 'aufx'))); 'two names' = (& $array @(, (& $unit 'M: i</string><key>name</key><string>M: j' 'aufx')))
+        'deeper' = "<key>More</key><dict>$(& $array @(, (& $unit 'M: k' 'aufx')))</dict>"; 'no property list' = '<'
+    }
+    $wrong = foreach ($what in $odd.get_Keys()) {
+        $there = "$dir/odd-$($what -replace ' ', '-')"
+        & $bundle "$there/Odd.component" $odd[$what]
+        $said = & $module { param($d) Get-MacUnits @($d) } $there
+        if ($said.Units.Count -or $said.Unshielded -ne 1) { "$what ($($said.Units.Count) $($said.Unshielded))" }
+    }
+    & $add "one that cannot be written down is counted as not shielded, and spoils no line: $($odd.get_Keys() -join ', ') ($($wrong -join '; '))" $true (-not $wrong)
     $cases
 }
 

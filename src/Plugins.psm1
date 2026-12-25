@@ -55,20 +55,24 @@ function Get-PropertyListText([string]$listFile) {
     $converted -join "`n"
 }
 
+# A property list as an XmlDocument. The file comes with a plugin, so nothing it refers to is read.
+function Read-PropertyList([string]$listFile) {
+    $bytes = [IO.File]::ReadAllBytes($listFile)
+    if ([Text.Encoding]::Latin1.GetString($bytes).StartsWith('bplist', [StringComparison]::Ordinal)) { $bytes = [Text.Encoding]::UTF8.GetBytes((Get-PropertyListText $listFile)) }
+    $rules = [Xml.XmlReaderSettings]::new(); $rules.DtdProcessing = 'Ignore'; $rules.XmlResolver = $null
+    $list = [Xml.XmlDocument]::new(); $list.XmlResolver = $null
+    $list.Load([Xml.XmlReader]::Create([IO.MemoryStream]::new($bytes), $rules))
+    , $list
+}
+
 # What Contents/Info.plist of a bundle says its program is called (CFBundleExecutable of the outermost dictionary). The
-# file comes with the plugin, so nothing it refers to is read, and the name has to be one of a file in Contents/MacOS.
+# name has to be one of a file in Contents/MacOS.
 function Get-MacProgramName([string]$Bundle) {
     $leaf = Split-Path -Leaf $Bundle
     $listFile = [IO.Path]::Join($Bundle, 'Contents/Info.plist')
     if (-not [IO.File]::Exists($listFile)) { Stop-Plugin "$leaf has no Contents/Info.plist, so it is no bundle for macOS" }
-    try {
-        $bytes = [IO.File]::ReadAllBytes($listFile)
-        if ([Text.Encoding]::Latin1.GetString($bytes).StartsWith('bplist', [StringComparison]::Ordinal)) { $bytes = [Text.Encoding]::UTF8.GetBytes((Get-PropertyListText $listFile)) }
-        $rules = [Xml.XmlReaderSettings]::new(); $rules.DtdProcessing = 'Ignore'; $rules.XmlResolver = $null
-        $list = [Xml.XmlDocument]::new(); $list.XmlResolver = $null
-        $list.Load([Xml.XmlReader]::Create([IO.MemoryStream]::new($bytes), $rules))
-        $given = @($list.SelectNodes("/plist/dict/key[.='CFBundleExecutable']/following-sibling::*[1][self::string]"))
-    } catch { Stop-Plugin "$leaf Contents/Info.plist cannot be read: $($_.Exception.GetBaseException().Message)" }
+    try { $given = @((Read-PropertyList $listFile).SelectNodes("/plist/dict/key[.='CFBundleExecutable']/following-sibling::*[1][self::string]")) }
+    catch { Stop-Plugin "$leaf Contents/Info.plist cannot be read: $($_.Exception.GetBaseException().Message)" }
     $program = ($given.Count -eq 1) ? $given[0].InnerText : ''
     if (-not $program -or $program -in '.', '..' -or $program -match '[/\\\p{Cc}]') { Stop-Plugin "$leaf Contents/Info.plist does not name its program (CFBundleExecutable)" }
     $program
@@ -423,15 +427,17 @@ function Update-HarnessScanCacheText {
 function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
 
 # What REAPER has for its scan on this platform: PathKey (the plugin path in reaper.ini), Cache (the file), System (the
-# directories it scans whatever the path says, written before the private one) and Also (more that are shielded, in case
-# it scans them). On macOS it keeps both by architecture; only the names on Apple silicon have been seen.
+# directories it scans whatever the path says, written before the private one), Also (more that are shielded, in case
+# it scans them) and Units (where the Audio Units are). On macOS it keeps both by architecture; only the names on Apple
+# silicon have been seen.
 function Get-ScanPlaces {
-    if (-not (Test-HarnessMac)) { return [pscustomobject]@{ PathKey = 'vstpath64'; Cache = 'reaper-vstplugins64.ini'; System = $script:SystemVst3Dirs; Also = @() } }
+    if (-not (Test-HarnessMac)) { return [pscustomobject]@{ PathKey = 'vstpath64'; Cache = 'reaper-vstplugins64.ini'; System = $script:SystemVst3Dirs; Also = @(); Units = @() } }
     if ((Get-MacArchitecture) -cne 'Arm64') { Stop-Plugin 'this Mac has no Apple silicon: what REAPER calls its plugin path and its cache there is not known, so other plugins could not be kept out' }
     $roots = '/Library', [IO.Path]::Join((Get-HarnessAccountHome), 'Library')
     [pscustomobject]@{
         PathKey = 'vstpath_arm64'; Cache = 'reaper-vstplugins_arm64.ini'
         System = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST3" }); Also = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST" })
+        Units = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/Components" })
     }
 }
 
@@ -521,13 +527,9 @@ function Get-HarnessScanItems([string[]]$Dirs) {
     [pscustomobject]@{ Items = $scanned.ToArray(); Files = $scanned.Count; Unshielded = $unshielded }
 }
 
-# The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. What is in a bundle is not looked at, not
-# even whether there is a program in it: one entry too many does no harm. A directory that is a link is followed, each
-# real one once. Stamp: the time of the bundle itself, in whole seconds (measured, as is the skipping), of what a link
-# leads to. Every file has a line for each way its name can be spelled, so none is unshielded.
-function Get-MacScanItems([string[]]$Dirs) {
-    $scanned = [Collections.Generic.List[object]]::new()
-    $files = 0
+# What has a name of that pattern in the directories and below, { Name; Real }: Real is the thing itself, or what a link
+# leads to. A directory that is a link is followed, each real one once. What is in a bundle is not looked at.
+function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
     $been = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $queue = [Collections.Generic.Queue[string]]::new([string[]]$Dirs)
     while ($queue.Count) {
@@ -538,14 +540,70 @@ function Get-MacScanItems([string[]]$Dirs) {
             $real = $c
             if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { $real = try { $c.ResolveLinkTarget($true) } catch { $null } }
             if (-not $real -or -not $real.Exists) { continue }
-            if ($c.Name -notmatch '\.(vst3|vst|dylib)$') { if ($real -is [IO.DirectoryInfo]) { $queue.Enqueue($c.FullName) }; continue }
-            $files++
-            $written = $real.LastWriteTimeUtc
-            $stamp = ConvertTo-HarnessCacheStamp $written.AddTicks(-($written.Ticks % [TimeSpan]::TicksPerSecond))
-            foreach ($key in (Get-MacCacheKeys $c.Name)) { $scanned.Add([pscustomobject]@{ Key = $key; Stamp = $stamp }) }
+            if ($c.Name -match $Pattern) { [pscustomobject]@{ Name = $c.Name; Real = $real } } elseif ($real -is [IO.DirectoryInfo]) { $queue.Enqueue($c.FullName) }
         }
     }
-    [pscustomobject]@{ Items = $scanned.ToArray(); Files = $files; Unshielded = 0 }
+}
+
+# The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. Not even whether there is a program in a
+# bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds (measured,
+# as is the skipping). Every file has a line for each way its name can be spelled, so none is unshielded.
+function Get-MacScanItems([string[]]$Dirs) {
+    $found = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')
+    $scanned = foreach ($entry in $found) {
+        $written = $entry.Real.LastWriteTimeUtc
+        $stamp = ConvertTo-HarnessCacheStamp $written.AddTicks(-($written.Ticks % [TimeSpan]::TicksPerSecond))
+        foreach ($key in (Get-MacCacheKeys $entry.Name)) { [pscustomobject]@{ Key = $key; Stamp = $stamp } }
+    }
+    [pscustomobject]@{ Items = @($scanned); Files = $found.Count; Unshielded = 0 }
+}
+
+# The Audio Units of the *.component bundles there, by what their Info.plist says (AudioComponents): @{ Units; Unshielded }.
+# A unit: Main and Rest, its line in each of the two files REAPER keeps them in (Update-MacUnitCache). Unshielded: how
+# many bundles or units have no line, because the list cannot be read or a line cannot hold what it says.
+function Get-MacUnits([string[]]$Dirs) {
+    $unshielded = 0
+    $units = foreach ($entry in (Get-MacEntries $Dirs '(?i)\.component$')) {
+        $rows = @(try { (Read-PropertyList ([IO.Path]::Join($entry.Real.FullName, 'Contents/Info.plist'))).SelectNodes("/plist/dict/key[.='AudioComponents']/following-sibling::*[1][self::array]/dict") } catch { })
+        if (-not $rows.Count) { $unshielded++ }
+        foreach ($row in $rows) {
+            $says = @{}
+            foreach ($field in 'name', 'type', 'subtype', 'manufacturer') { $says[$field] = (@($row.SelectNodes("key[.='$field']/following-sibling::*[1][self::string]")) | ForEach-Object { $_.InnerText }) -join "`n" }
+            $codes = foreach ($field in 'type', 'subtype', 'manufacturer') { if ($says[$field] -cmatch '^[ -~]{4}\z') { [Buffers.Binary.BinaryPrimitives]::ReadUInt32BigEndian([Text.Encoding]::ASCII.GetBytes($says[$field])) } }
+            $called = $says.name.Trim()
+            if (@($codes).Count -ne 3 -or $called -notmatch '^[^\p{Cc}="\[;][^\p{Cc}="]*\z') { $unshielded++; continue }
+            $quoted = ($called -match '\s') ? "`"$called`"" : $called
+            [pscustomobject]@{ Main = "$called=$(($says.type -ceq 'aumu') ? '<inst>' : '<!inst>')"; Rest = "AU $quoted $quoted $($codes[0]) 8 $($codes -join ' ')" }
+        }
+    }
+    [pscustomobject]@{ Units = @($units); Unshielded = $unshielded }
+}
+
+# The scan shield for Audio Units. REAPER for macOS loads each one it has no lines for, whatever a run is about: one in
+# reaper-auplugins_arm64.ini (is it an instrument), one in reaper-auplugins_arm64-bc.ini (its codes, as numbers). With
+# both it was seen to load none of them. What REAPER wrote there itself stays. Those of the plugin under test are
+# shielded too: what is tested here is its VST3. Returns @{ Dirs; Scanned; Added; Unshielded }.
+function Update-MacUnitCache([string]$cfgDir) {
+    $unitDirs = @((Get-ScanPlaces).Units)
+    $known = Get-MacUnits $unitDirs
+    $enc = [Text.Encoding]::Latin1
+    $asBytes = { param([string]$Shown) $enc.GetString([Text.Encoding]::UTF8.GetBytes($Shown)) }
+    $added = 0
+    foreach ($part in @{ File = 'reaper-auplugins_arm64.ini'; Field = 'Main'; Head = '[auplugins]' }, @{ File = 'reaper-auplugins_arm64-bc.ini'; Field = 'Rest'; Head = '' }) {
+        $cache = [IO.Path]::Join($cfgDir, $part.File)
+        $old = [IO.File]::Exists($cache) ? $enc.GetString([IO.File]::ReadAllBytes($cache)) : ''
+        $lines = [Collections.Generic.List[string]]::new([string[]]@($old -split '\r?\n' | Where-Object { $_ }))
+        $has = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $keyOf = { param([string]$each) $part.Head ? ($each -split '=', 2)[0] : $each } # of an ini the key counts: REAPER may have written another value
+        foreach ($held in $lines) { $null = $has.Add((& $keyOf $held)) }
+        $new = @($known.Units | ForEach-Object { & $asBytes $_.($part.Field) } | Where-Object { $has.Add((& $keyOf $_)) })
+        if (-not $new.Count) { continue }
+        $added += $new.Count
+        if ($part.Head -and -not $lines.Contains($part.Head)) { $lines.Insert(0, $part.Head) }
+        $lines.InsertRange($lines.IndexOf($part.Head) + 1, [string[]]$new) # without a head at the top
+        [IO.File]::WriteAllBytes($cache, $enc.GetBytes(($lines -join "`n") + "`n"))
+    }
+    [pscustomobject]@{ Dirs = $unitDirs.Count; Scanned = $known.Units.Count; Added = $added; Unshielded = $known.Unshielded }
 }
 
 # How REAPER spells a file name in its cache on macOS has been seen for plain names only. So a name gets every spelling
@@ -559,8 +617,8 @@ function Get-MacCacheKeys([string]$Name) {
     [Linq.Enumerable]::Distinct([string[]]$spelled, [StringComparer]::Ordinal)
 }
 
-# The scan shield for the pinned private configuration. Keep: bundle directory names of the configured plugins.
-# Returns @{ Dirs; Scanned; Added; Replaced; Removed; Unshielded }.
+# The scan shield for the pinned private configuration, on macOS with the Audio Units. Keep: bundle directory names of the
+# configured plugins. Returns @{ Dirs; Scanned; Added; Replaced; Removed; Unshielded }.
 function Update-HarnessScanCache {
     param([string[]]$Keep = @())
     $cfgDir = Get-HarnessPinnedCfgDir
@@ -573,7 +631,11 @@ function Update-HarnessScanCache {
     $keys = @($Keep | ForEach-Object { $mac ? (Get-MacCacheKeys $_) : (Get-HarnessCacheKey $_) } | Where-Object { $_ })
     $r = Update-HarnessScanCacheText -Text $old -Items $scan.Items -Keep $keys
     if ($r.Text -cne $old) { [IO.File]::WriteAllBytes($cache, $enc.GetBytes($r.Text)) }
-    [pscustomobject]@{ Dirs = $scanDirs.Count; Scanned = $scan.Files; Added = $r.Added; Replaced = $r.Replaced; Removed = $r.Removed; Unshielded = $scan.Unshielded }
+    $units = $mac ? (Update-MacUnitCache $cfgDir) : [pscustomobject]@{ Dirs = 0; Scanned = 0; Added = 0; Unshielded = 0 }
+    [pscustomobject]@{
+        Dirs = $scanDirs.Count + $units.Dirs; Scanned = $scan.Files + $units.Scanned; Added = $r.Added + $units.Added; Replaced = $r.Replaced; Removed = $r.Removed
+        Unshielded = $scan.Unshielded + $units.Unshielded
+    }
 }
 
 Export-ModuleMember -Function Get-HarnessPrivateSubdir, Read-HarnessModuleInfo, Get-HarnessBundleBinary, Get-HarnessClassFrom, Get-HarnessClassSays, Select-HarnessPluginClass, Get-HarnessTreeScan,

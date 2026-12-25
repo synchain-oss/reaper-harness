@@ -67,7 +67,12 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
   `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
   of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
   private plugins directory is last in the path. A Mac without Apple silicon is refused: what REAPER calls these there is
-  not known. Audio Units are not shielded yet. *Cases: `mac scan:`.*
+  not known. *Cases: `mac scan:`.*
+- REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
+  `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
+  `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
+  there stays. A unit whose name or codes cannot be written down is counted as not shielded in the result. Audio Units
+  that come inside an app are in none of these directories and are not shielded. *Cases: `mac scan:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
