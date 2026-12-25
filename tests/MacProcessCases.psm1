@@ -17,7 +17,8 @@ here=${0%/*}
 echo "$1 $2 $4" >> "$here/opened"
 app=$3; shift 4
 case "$FAKE_OPEN" in
-none) exit 1 ;;
+none | unlisted) exit 1 ;;
+deaf) echo $$ > "$(dirname "$2").pid"; exec sleep 20 ;;
 slow) sleep 3; exit 0 ;;
 late) sleep 1 ;;
 stuck) exec sleep 20 ;;
@@ -139,11 +140,13 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
             $shell = [powershell]::Create()
             $null = $shell.AddScript({ param($ModuleFile, $Place, $Name, $Option, $Word)
                     Import-Module $ModuleFile
-                    & (Get-Module MacProcess) { param($Place, $Name)
+                    & (Get-Module MacProcess) { param($Place, $Name, $Word)
                         $script:OrphanSec = 2
                         Set-Item function:script:Get-OpenTool ([scriptblock]::Create("'$Place/open'"))
                         Set-Item function:script:Write-LeftBehind ([scriptblock]::Create("param(`$Text) [IO.File]::WriteAllText('$Place/$Name.left', `$Text)"))
-                    } $Place $Name
+                        if ($Word -ceq 'unlisted') { $script:unlisted = 0; Set-Item function:script:Get-ProcessLines { if ($script:unlisted++) { throw "no process, in $Place" }; "$PID 1 pwsh" } }
+                        if ($Word -ceq 'deaf') { Set-Item function:script:Get-MacReaperIds ([scriptblock]::Create("[IO.File]::Exists('$Place/$Name.pid') ? [int][IO.File]::ReadAllText('$Place/$Name.pid') : @()")) }
+                    } $Place $Name $Word
                     $info = [Diagnostics.ProcessStartInfo]::new("$Place/Fake.app"); $info.Environment['FAKE_OPEN'] = $Word
                     foreach ($element in $Option, "$Place/$Name/reaper.ini") { $info.ArgumentList.Add($element) }
                     [IO.File]::WriteAllText("$Place/$Name.at", 'x')
@@ -161,9 +164,14 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "stopped before REAPER was found: it is waited for and ended, and there is nothing to say ($lateSaid)" $true ($lateSaid -ceq '' -and (& $idsOf "$own/stop-late/reaper.ini") -ceq '' -and ([IO.File]::ReadAllLines("$own/seen"))[1] -ceq "$own/stop-late/reaper.ini")
         $stuckSaid = & $stopIn 'stop-stuck' 'stuck'
         $twoSaid = & $stopIn 'stop-two' 'two'
+        $unlistedSaid = & $stopIn 'stop-unlisted' 'unlisted'
+        $deafSaid = & $stopIn 'stop-deaf' 'deaf'
         $left = 'stopped while REAPER was being started, and a REAPER with the private configuration may be running: '
         & $add "stopped, and it cannot be told what came of it: that is said, and none of two is ended ($stuckSaid | $twoSaid)" $true (
             $stuckSaid -ceq "${left}0 were found" -and $twoSaid -ceq "${left}2 were found" -and (& $idsOf "$own/stop-two/reaper.ini").Split(' ').Count -eq 2)
+
+        & $add "what is said then has no words of the system in it, which can name a directory ($unlistedSaid)" $true ($unlistedSaid -ceq "${left}the processes could not be listed or ended")
+        & $add "open, which has the path in its command line too, is not taken for REAPER ($deafSaid)" $true ($deafSaid -ceq "${left}0 were found")
 
         # ---- Invoke-HarnessHost as a whole; the platform, the lock and the configuration are let through here, which no run is
         $launch = { param([string]$Name, [hashtable]$Words, [hashtable]$More)
@@ -181,7 +189,8 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         $left = & $launch 'host-left' @{ FAKE_REAPER = 'scan' } @{ TimeoutSec = 1 }
         & $add "when a process it started is left behind it counts as still running ($($left.Status))" $true ($left.Status -ceq 'Timeout' -and $left.StillRunning -eq $true -and (& $idsOf "$own/host-left/reaper.ini") -cne '')
         $gone = & $launch 'host-gone' @{ FAKE_REAPER = 'leave' } @{ TimeoutSec = 20 }
-        & $add "and when REAPER ended by itself ($($gone.Status))" $true ($gone.Status -ceq 'Exited' -and $gone.StillRunning -eq $true -and (& $idsOf "$own/host-gone/reaper.ini") -cne '')
+        & $add "and when REAPER ended by itself ($($gone.Status))" $true ($gone.Status -ceq 'Exited' -and $gone.StillRunning -eq $true -and (& $idsOf "$own/host-gone/reaper.ini") -cne '' -and
+            (Get-HarnessHostFailure $gone) -clike 'REAPER ended by itself, but a process it had started may still be running:*')
         $lost = Invoke-WithOther $hostRun @{ 'Start-HarnessMacReaper' = { [pscustomobject]@{ Process = $null; Why = "0`nprocesses" } } } { & $launch 'host-lost' @{} @{ StartedList = $rows } }
         $fieldsOf = { param($Result) ($Result.PSObject.Properties.Name | Sort-Object) -join ' ' }
         & $add 'one that cannot be found counts as still running, with everything a launch says' $true ($lost.StillRunning -eq $true -and $lost.Pid -eq 0 -and $lost.Status -ceq 'Error' -and $lost.Error -ceq '0 processes' -and $rows.Count -eq 1 -and (& $fieldsOf $lost) -ceq (& $fieldsOf $quick))

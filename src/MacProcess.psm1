@@ -45,26 +45,27 @@ function Wait-HarnessMacGone([string]$Mark, [double]$WaitSec = 5) {
 }
 
 # For a start that was stopped half way (Ctrl+C): what came of it, or is about to, is known to nobody else. Before the
-# start no process had the mark, so the one that has it now is ours. Nothing throws, and what cannot be ended is said.
+# start no process had the mark, so the one that has it now is ours. Nothing throws, and what cannot be ended is said, in
+# words of its own: this goes straight to the console, and the text of an exception can have a path in it.
 function Stop-MacOrphan([Diagnostics.Process]$opener, [string]$Mark, [datetime]$sinceUtc) {
     $why = 'none was found'
     try {
-        if (-not $opener.WaitForExit([int]($script:OrphanSec * 1000))) { $opener.Kill() } # it is a process of this one
+        if (-not $opener.WaitForExit([int]($script:OrphanSec * 1000))) { $opener.Kill(); $null = $opener.WaitForExit(2000) } # it is a process of this one
         $clock = [Diagnostics.Stopwatch]::StartNew()
         do {
             try {
-                $ids = @(Get-MacReaperIds $Mark)
+                $ids = @(Get-MacReaperIds $Mark | Where-Object { $_ -ne $opener.Id }) # open has the mark too, while it is there
                 $found = ($ids.Count -eq 1) ? [Diagnostics.Process]::GetProcessById($ids[0]) : $null
                 if ($found -and $found.get_StartTime().ToUniversalTime() -ge $sinceUtc.AddSeconds(-1)) {
                     $found.Kill()
                     if (Wait-HarnessMacGone $Mark) { return }
                 }
                 $why = "$($ids.Count) were found"
-            } catch { $why = $_.Exception.GetBaseException().Message }
+            } catch { $why = 'the processes could not be listed or ended' }
             Start-Sleep -Milliseconds 200
         } while ($clock.Elapsed.TotalSeconds -lt $script:OrphanSec)
-    } catch { $why = $_.Exception.GetBaseException().Message }
-    Write-LeftBehind "stopped while REAPER was being started, and a REAPER with the private configuration may be running: $($why -replace '\s+', ' ')"
+    } catch { $why = 'open could not be ended' }
+    Write-LeftBehind "stopped while REAPER was being started, and a REAPER with the private configuration may be running: $why"
 }
 
 # Info: how REAPER would be started directly (its .app, the arguments, the environment). Refused before anything is asked

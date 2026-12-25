@@ -300,6 +300,7 @@ function Invoke-HarnessLaunchOnce {
 # process that is still there has a text of its own: the watchdog did not do its job).
 function Get-HarnessHostFailure($Run) {
     if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning -and -not $Run.Pid) { return "which process REAPER is could not be told ($($Run.Error)): the GUI locks stay held and REAPER is not started again" }
+    if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning -and $Run.Status -ceq 'Exited') { return 'REAPER ended by itself, but a process it had started may still be running: the GUI locks stay held and REAPER is not started again' }
     if ($Run.PSObject.Properties['StillRunning'] -and $Run.StillRunning) { return "the watchdog could not end process $($Run.Pid) ($($Run.Status) after $($Run.Seconds) s): the GUI locks stay held and REAPER is not started again" }
     switch ($Run.Status) {
         'Blocked' { return 'an earlier REAPER of this round could not be ended; REAPER was not started' }
