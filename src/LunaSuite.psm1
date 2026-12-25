@@ -197,8 +197,10 @@ function Invoke-LunaCall($Run, [string]$Command, [hashtable]$Options = @{}, [dou
     try { Invoke-HarnessLunaTool -Tool $Run.Tool -Command $Command -Options $Options -TimeoutSec $TimeoutSec -First:$First }
     catch {
         if ($_.Exception.Message -cnotlike 'REFUSED: *') { throw }
-        # Any other refusal says that they could not be looked at, not that somebody changed them
-        $told = ($_.Exception.Message -clike 'REFUSED: -LunaTools is not luna-tools *') ? 'changed during the run' : 'could not be checked again'
+        # Any other refusal, and a directory that cannot be listed, says that they could not be looked at, not that somebody
+        # changed them
+        $changed = $_.Exception.Message -clike 'REFUSED: -LunaTools is not luna-tools *' -and $_.Exception.Message -cnotlike '* cannot be listed'
+        $told = $changed ? 'changed during the run' : 'could not be checked again'
         Stop-LunaRun "the files of luna-tools ${told}: $(Hide-HarnessPaths $_.Exception.Message.Substring(9))"
     }
 }

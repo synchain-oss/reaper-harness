@@ -272,7 +272,7 @@ audio criteria and at least `min` files were collected; what the files say is fo
 |---|---|
 | 0 | PASS: every row of every round passed |
 | 1 | FAIL, also when the result file could not be written |
-| 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error, or the result file of anything but a FAIL could not be written; this is never a PASS |
+| 2 | INCOMPLETE: some row could not run or could not be checked, the run stopped on an unexpected error or was stopped (Ctrl+C) before it had a verdict, or the result file of anything but a FAIL could not be written; this is never a PASS |
 | 3 | SKIPPED: the suite did not run (the reasons are printed and in the result file) |
 | 64 | refused by a guard (a run on a platform other than Windows too), or a usage error (including any problem in the configuration); nothing was started |
 
@@ -283,7 +283,12 @@ An option given without its value (`-Config` or `-List` as the last argument, fo
 PowerShell refuses it (`Missing an argument for parameter ...`) and exits 1, not 64. Nothing was started and no result
 file was written.
 
-`doctor.ps1` exits 0 when ready, 2 when the check itself stopped on an unexpected error, 3 when `run.ps1` would be SKIPPED, 64 when refused.
+`doctor.ps1` exits 0 when ready, 2 when the check itself stopped on an unexpected error or was stopped, 3 when `run.ps1` would be SKIPPED, 64 when refused.
+
+After Ctrl+C, `run.ps1` (the self-test included), `doctor.ps1` and `report.ps1` print `INCOMPLETE: stopped before it was
+finished` and exit 2; a run that had printed its verdict already keeps the code of the verdict. That is the exit code of
+a PowerShell started for the script (`pwsh run.ps1 ...`). At a prompt, or in a script of yours that calls them, PowerShell
+stops your command as well and does not set `$LASTEXITCODE`: go by the last line there.
 
 ## Acceptance report
 

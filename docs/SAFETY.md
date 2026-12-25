@@ -365,6 +365,11 @@ the guarded launch, which is no new way to start REAPER.
 - PASS, FAIL, INCOMPLETE (no conclusion: something did not run or could not be checked), SKIPPED (the suite did not
   run at all), REFUSED (a guard said no). INCOMPLETE is never counted as PASS; an empty set of outcomes is
   INCOMPLETE; SKIPPED mixed with PASS is INCOMPLETE.
+- A run that is stopped has no verdict, so it does not end like a PASS. With Ctrl+C PowerShell ends every script with 0;
+  `run.ps1` (the self-test included), `doctor.ps1` and `report.ps1` set 2 on the way out and say that they were stopped.
+  A run whose verdict was printed already keeps its code. What the run holds is given back as at any other end. *Cases: a
+  real Ctrl+C to each of them on Windows, before the verdict and after it; what was not stopped keeps its own code; called
+  by another script, the exit code of that process is left alone.*
 - A handler that throws gives INCOMPLETE, never PASS. So does any other unexpected error past the guards: it is
   something that could not be done, not a criterion that was checked, so the exit code is 2 and never 1. A round that
   breaks still gets the checks of the end of a round (a change in the default resource directory, or a process it left,

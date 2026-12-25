@@ -436,6 +436,13 @@ function Get-LunaSuiteCases([Parameter(Mandatory)][string]$Tmp, [Parameter(Manda
     $looped = Join-Path $dir 'looped place'
     $r = & $go @{ on = @{ 'check.changes.offline.1' = { throw [System.InvalidOperationException]::new("REFUSED: links nested too deep: $looped") }.GetNewClosure() } }
     & $add 'files of luna-tools that could not be looked at are not said to have changed, and the reason is told without the path in it' $true ($r.Code -eq 2 -and $r.Detail['null compare'] -clike 'not carried out: the files of luna-tools could not be checked again: links nested too deep: <path>*' -and -not (Find-Leak "$($r.Screen)$(ConvertTo-HarnessJsonText $r.Json)" $looped))
+    # The real refusal of the check, for a directory that cannot be listed: it begins like the one for a file that differs
+    $unlisted = & (Get-Module LunaTools) { param($Directory, $Lock)
+        function Get-HarnessTreeScan { [pscustomobject]@{ Link = ''; Unreadable = 'src/x'; Files = @{} } }
+        try { Assert-HarnessLunaTools -Directory $Directory -Lock $Lock } catch { $_.Exception.Message }
+    } $tools ([pscustomobject]@{ Version = '0.0.0'; Commit = 'c' * 40; Files = @{} })
+    $r = & $go @{ on = @{ 'check.changes.offline.1' = { throw [System.InvalidOperationException]::new($unlisted) }.GetNewClosure() } }
+    & $add 'a directory of luna-tools that cannot be listed any more is not said to have changed either' $true ($r.Code -eq 2 -and $r.Detail['null compare'] -clike 'not carried out: the files of luna-tools could not be checked again: *src/x cannot be listed*')
     $start = New-Said status
     foreach ($row in @(
             @('a scratch session still open at the end', (New-Said status @{} @{ sessions = 1; scratchSessions = 1 }), '*clean --sdk*'), @('another version of LUNA at the end', (New-Said status @{} @{ lunaVersion = '3.1.4' }), '*another version*'), @('a LUNA that does not answer at the end', (New-Said status @{ Code = 'not_running' }), '*not known*'), @('a LUNA that does not say its version at the end', (New-Said status @{} @{ lunaVersion = $null }), 'LUNA did not say its version*'))) {
@@ -663,30 +670,8 @@ Export-ModuleMember -Function Invoke-HarnessLunaSuite
         $r = & $via '0' ($full + $row[1])
         & $add "luna.ps1: $($row[0]) is a usage error (64) on the last line, and nothing is run" $true ($r.Code -eq 64 -and $r.Last -clike "LUNA PREVIEW: USAGE: $($row[2])" -and -not $r.Given)
     }
-    # A real Ctrl+C. This process must not get it, so a helper has a console of its own, without a window, and starts luna.ps1
-    # there; it waits until a file has so many lines, and answers with the exit code of luna.ps1 and what that printed
-    $helper = Join-Path $dir 'ctrl-c.ps1'
-    [IO.File]::WriteAllText($helper, @'
-$ErrorActionPreference = 'Stop'
-$file, $count, $screen, $script = $args[0..3]
-Add-Type -Namespace SelfTest -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add); [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint kind, uint group);'
-$null = [SelfTest.Console]::SetConsoleCtrlHandler([IntPtr]::Zero, $false) # whoever ignores Ctrl+C hands that down to what it starts
-$psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
-foreach ($a in @('-NoProfile', '-File', $script) + @($args | Select-Object -Skip 4)) { $psi.ArgumentList.Add($a) }
-$psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true
-$p = [Diagnostics.Process]::Start($psi)
-$out = $p.StandardOutput.ReadToEndAsync()
-$null = [SelfTest.Console]::SetConsoleCtrlHandler([IntPtr]::Zero, $true)
-$limit = [DateTime]::UtcNow.AddSeconds(60); $seen = 0
-while ($seen -lt $count -and -not $p.HasExited -and [DateTime]::UtcNow -lt $limit) {
-    Start-Sleep -Milliseconds 100
-    try { $s = [IO.FileStream]::new($file, 'Open', 'Read', 'ReadWrite'); $r = [IO.StreamReader]::new($s); $seen = @($r.ReadToEnd().Split("`n") | Where-Object { $_ }).Count; $r.Dispose() } catch { $seen = 0 }
-}
-if ($seen -ge $count) { $null = [SelfTest.Console]::GenerateConsoleCtrlEvent(0, 0) }
-if (-not $p.WaitForExit(60000)) { $p.Kill(); $p.WaitForExit(); exit 98 }
-[IO.File]::WriteAllText($screen, $out.Result)
-exit (($seen -ge $count) ? $p.ExitCode : 99)
-'@)
+    # A real Ctrl+C, see tests/CtrlC.ps1
+    $helper = Join-Path $PSScriptRoot 'CtrlC.ps1'
     $interrupt = { param([string]$From, [string]$Watched, [int]$Count, [string[]]$Line)
         $psi = [Diagnostics.ProcessStartInfo]::new([Environment]::ProcessPath)
         $shown = Join-Path $dir 'ctrl-c.txt'; [IO.File]::Delete($shown)

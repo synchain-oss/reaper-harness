@@ -37,6 +37,8 @@ INCOMPLETE (exit code 2), see Fixed.
 
 ### Fixed
 
+- `run.ps1`, its self-test, `doctor.ps1` and `report.ps1` end with exit code 2 when they are stopped with Ctrl+C before
+  they came to a verdict. They ended with 0, which means PASS.
 - An empty `-ReaperExe` is a usage error (exit 64) that says so. `run.ps1` and `doctor.ps1` took it for an unexpected
   error (exit 2).
 - The root of a drive (`D:\`) is no longer taken for the current directory of that drive. When the tool was started from
