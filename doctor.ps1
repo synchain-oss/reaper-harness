@@ -11,7 +11,7 @@
 # -Init only takes over a directory that does not exist, an empty one, or one initialised before (with the
 # sentinel); a directory with content but no sentinel is refused and nothing is written. A -CfgDir under AppData (or
 # pointing there) is always refused, -Init included.
-# Exit codes: 0 ready to run, 2 the check itself failed on an unexpected error, 3 run.ps1 would be SKIPPED, 64 refused
+# Exit codes: 0 ready to run, 2 the check itself failed on an unexpected error or was stopped with Ctrl+C, 3 run.ps1 would be SKIPPED, 64 refused
 # by a guard or usage error.
 [CmdletBinding()]
 param(
@@ -31,7 +31,10 @@ $ErrorActionPreference = 'Stop'
 # ends with it: only where this script is all it runs, never somebody's prompt.
 $alone = @(Get-PSCallStack).Count -eq 1
 $done = $false; $exitCode = $null
-function Exit-Script([int]$Code) { $script:done = $true; exit $Code }
+function Exit-Script([AllowNull()][object]$Code) {
+    if ($Code -isnot [int]) { Write-Host 'INCOMPLETE: what was run gave no exit code'; $Code = 2 } # nothing would end as 0, which reads as PASS
+    $script:done = $true; exit $Code
+}
 
 try {
     Import-Module (Join-Path $PSScriptRoot 'src/Guard.psm1') -ErrorAction Stop

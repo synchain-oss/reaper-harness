@@ -18,9 +18,8 @@ $script:Src = Join-Path $PSScriptRoot '../src'
 foreach ($m in 'Guard', 'Host', 'Locks', 'LunaConfig', 'Json', 'Wav', 'Report', 'Config', 'Rpp', 'Plugins', 'Transport', 'Capture', 'Sources', 'Probe', 'Scenarios', 'Learn', 'Extensions', 'States', 'Renders', 'Suite', 'Summary') { Import-Module (Join-Path $script:Src "$m.psm1") -ErrorAction Stop }
 Import-Module (Join-Path $PSScriptRoot 'TempDir.psm1') -ErrorAction Stop
 Import-Module (Join-Path $PSScriptRoot 'FakeReaper.psm1') -ErrorAction Stop
-$script:LunaCases = 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
-Import-Module (Join-Path $PSScriptRoot 'StopCases.psm1') -ErrorAction Stop
-foreach ($m in $script:LunaCases) { Import-Module $m -ErrorAction Stop }
+$script:CaseFiles = 'StopCases.psm1', 'LunaToolsCases.psm1', 'LunaJudgeCases.psm1', 'LunaSuiteCases.psm1' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+foreach ($m in $script:CaseFiles) { Import-Module $m -ErrorAction Stop }
 
 function Test-Refused([scriptblock]$Action, [string]$Like = '*') {
     try { $null = & $Action; $false } catch { $_.Exception.Message -like 'REFUSED:*' -and $_.Exception.Message -like $Like }
@@ -6403,7 +6402,7 @@ function Get-WiringCases([string]$RepoRoot) {
     # The self-test itself: no group is left out of the run, and none of its cases out of the count
     $testTree = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'SelfTest.psm1'), [ref]$null, [ref]$null)
     $testCalls = @($testTree.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() })
-    $testFunctions = @(@($testTree) + @($script:LunaCases | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) }) |
+    $testFunctions = @(@($testTree) + @($script:CaseFiles | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_, [ref]$null, [ref]$null) }) |
             ForEach-Object { $_.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) })
     $uncalled = @($testFunctions.Name | Where-Object { $_ -clike 'Get-*Cases' -and $_ -cnotin $testCalls })
     $runner = @($testFunctions | Where-Object { $_.Name -ceq 'Invoke-HarnessSelfTest' })[0].Extent.Text
@@ -7755,7 +7754,7 @@ function Get-NotRunWarning([int]$NotRun, [string]$ActionsFlag, [bool]$OnlyPortab
 $script:PortableGroups = [ordered]@{
     'Get-IniCases' = 10; 'Get-LintCases' = 27; 'Get-PathCases' = 40; 'Get-HostCases' = 200; 'Get-LockCases' = 4; 'Get-WavCases' = 75; 'Get-VerdictCases' = 67; 'Get-ConfigCases' = 289; 'Get-ProjectCases' = 36; 'Get-SourceCases' = 38
     'Get-RenderCases' = 37; 'Get-PluginCases' = 54; 'Get-LearnCases' = 42; 'Get-VariantCases' = 48; 'Get-ListingCases' = 104; 'Get-StateCases' = 32; 'Get-ExtensionCases' = 34; 'Get-TransportCases' = 116
-    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 9
+    'Get-ReportCases' = 155; 'Get-ProbeCases' = 54; 'Get-ExampleCases' = 11; 'Get-WiringCases' = 86; 'Get-SummaryCases' = 11; 'Get-StopCases' = 10
     'Get-LunaConfigCases' = 62; 'Get-LunaToolsCases' = 67; 'Get-LunaJudgeCases' = 97; 'Get-LunaSuiteCases' = 153
 }
 

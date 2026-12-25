@@ -17,8 +17,8 @@
 #   pwsh run.ps1 -WriteSchema    regenerates schema/config.schema.json from the validator in src/Config.psm1
 # -CfgDir only accepts an explicit absolute path holding the sentinel written by doctor.ps1 -Init; the default REAPER
 # resource directory (%APPDATA%\REAPER) is never touched, and -ResultDir may not be in it either.
-# Exit codes: 0 all PASS, 1 a FAIL, 2 an INCOMPLETE (no conclusion, an unexpected error or a result file that could not be
-# written included; never counted as PASS),
+# Exit codes: 0 all PASS, 1 a FAIL, 2 an INCOMPLETE (no conclusion, an unexpected error, a result file that could not be
+# written, or stopped with Ctrl+C before there was a verdict, included; never counted as PASS),
 # 3 the whole suite SKIPPED, 64 refused by a guard or usage error (including a configuration with problems, -Only
 # picking nothing, or -List options that do not fit).
 [CmdletBinding()]
@@ -58,7 +58,10 @@ $ErrorActionPreference = 'Stop'
 # ends with it: only where this script is all it runs, never somebody's prompt.
 $alone = @(Get-PSCallStack).Count -eq 1
 $done = $false; $exitCode = $null
-function Exit-Script([int]$Code) { $script:done = $true; exit $Code }
+function Exit-Script([AllowNull()][object]$Code) {
+    if ($Code -isnot [int]) { Write-Host 'INCOMPLETE: what was run gave no exit code'; $Code = 2 } # nothing would end as 0, which reads as PASS
+    $script:done = $true; exit $Code
+}
 
 try {
     if ($Portable -and -not $SelfTest) { Write-Host 'USAGE: -Portable goes with -SelfTest: it picks the part of the self-test that runs on every platform'; Exit-Script 64 }

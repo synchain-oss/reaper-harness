@@ -55,7 +55,10 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
     $starts = [ordered]@{}
     $plan = { param([string]$Id, [string[]]$Do, [string[]]$Line, [switch]$Stop) $starts[$Id] = [pscustomobject]@{ Id = $Id; Do = $Do; Line = $Line; Stop = [bool]$Stop } }
     foreach ($name in $entries.get_Keys()) {
-        if ($name -cne 'doctor.ps1') { foreach ($code in 0, 1, 2) { & $plan "$name $code" @("run=$code") $entries[$name] } }
+        if ($name -cne 'doctor.ps1') {
+            foreach ($code in 0, 1, 2) { & $plan "$name $code" @("run=$code") $entries[$name] }
+            & $plan "$name nothing" @() $entries[$name]
+        }
         & $plan "$name refused" @('run=REFUSED: no') $entries[$name]
         & $plan "$name error" @('run=an error nobody expected') $entries[$name]
         if ($IsWindows) { & $plan "$name stopped" @('run=hang') $entries[$name] -Stop }
@@ -90,6 +93,9 @@ function Save-HarnessRerunState { Invoke-Plan 'record' }
         $codes = @(foreach ($code in 0, 1, 2) { $ended["$name $code"].Code })
         & $add "${name}: the exit code is that of what it ran ($($codes -join ' '))" $true (($codes -join ' ') -ceq '0 1 2')
     }
+    $none = @('run.ps1', 'run.ps1 -SelfTest', 'report.ps1' | ForEach-Object { $ended["$_ nothing"] })
+    & $add "run.ps1, run.ps1 -SelfTest and report.ps1: what gives no exit code ends with 2 and says so, not with 0 ($($none.Code -join ' '))" $true (
+        ($none.Code -join ' ') -ceq '2 2 2' -and @($none.Last | Where-Object { $_ -cne 'INCOMPLETE: what was run gave no exit code' }).Count -eq 0)
     foreach ($name in $entries.get_Keys()) {
         $refused = $ended["$name refused"]; $odd = $ended["$name error"]
         $wanted = ($name -ceq 'run.ps1 -SelfTest') ? 1 : 2 # an error of the self-test itself is a red self-test
