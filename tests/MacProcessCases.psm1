@@ -184,11 +184,11 @@ function Get-MacProcessCases([Parameter(Mandatory)][string]$Tmp) {
         & $add "a launch that ends by itself has no exit code, and that is not taken for a good one ($($quick.Status))" $true (
             $quick.Status -ceq 'Exited' -and $null -eq $quick.ExitCode -and -not $quick.StillRunning -and $quick.Pid -gt 0 -and $rows.Count -eq 1 -and $rows[0].Pid -eq $quick.Pid -and $null -ne $rows[0].StartUtc -and
             (Get-HarnessHostFailure $quick) -clike 'no exit code:*' -and $given -ceq "-nosplash|-newinst|$switch|$own/host-quick/reaper.ini|-noactivate|/w/driver.lua|")
-        $sampler = { "$own/cfg/A.vst3/Contents/MacOS/A", '/Library/Audio/Plug-Ins/VST3/A.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/VST3/B.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/Components/A.component/Contents/MacOS/A' }.GetNewClosure()
+        $sampler = { "$own/cfg/A.vst3/Contents/MacOS/A", '/Library/Audio/Plug-Ins/VST3/A.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/VST3/A.vst3/Contents/MacOS/A2', '/Library/Audio/Plug-Ins/VST3/B.vst3/Contents/MacOS/A', '/Library/Audio/Plug-Ins/Components/A.component/Contents/MacOS/A' }.GetNewClosure()
         $watched = & $launch 'host-watched' @{ FAKE_REAPER = 'quick' } @{ WatchModules = @('A.vst3/Contents/MacOS/A'); ModuleSampler = $sampler; TimeoutSec = 20 }
         $itsFiles = @($watched.Modules['A.vst3/Contents/MacOS/A'])
-        & $add "the files a launch loaded are kept by bundle: ours, one of that name from elsewhere, other VST3 plugins, and no AU ($($watched.PluginModules.Count))" $true (
-            $watched.ModuleScans -gt 0 -and $itsFiles.Count -eq 2 -and "$own/cfg/A.vst3/Contents/MacOS/A" -cin $itsFiles -and $watched.PluginModules.Count -eq 3 -and -not @($watched.PluginModules -clike '*.component/*').Count)
+        & $add "the files a launch loaded are kept by bundle: ours, those of that name from elsewhere whatever their program is called, other VST3 plugins, and no AU ($($watched.PluginModules.Count))" $true (
+            $watched.ModuleScans -gt 0 -and $itsFiles.Count -eq 3 -and "$own/cfg/A.vst3/Contents/MacOS/A" -cin $itsFiles -and $watched.PluginModules.Count -eq 4 -and -not @($watched.PluginModules -clike '*.component/*').Count)
         $late = & $launch 'host-late' @{} @{ TimeoutSec = 1 }
         & $add "one that takes too long is ended ($($late.Status))" $true ($late.Status -ceq 'Timeout' -and $late.StillRunning -eq $false -and (& $idsOf "$own/host-late/reaper.ini") -ceq '')
         $left = & $launch 'host-left' @{ FAKE_REAPER = 'scan' } @{ TimeoutSec = 1 }

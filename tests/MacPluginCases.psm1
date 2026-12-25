@@ -106,7 +106,26 @@ function Get-MacPluginCases([Parameter(Mandatory)][string]$Tmp) {
     & $add 'the driver is given the bundle too, to find the classes of a plugin by' $false ($stopped -ceq 'far enough' -and (@($jobs[0].binaries) -join '|') -ceq $private)
     $seen = { param([string[]]$Paths) (Get-HarnessModuleVerdict -Expected @{ $row.BinaryLeaf = $row.Binary } -Seen @{ $row.BinaryLeaf = $Paths } -SameFile $same).Verdict }
     & $add 'the loaded file proves it, and the same bundle loaded from elsewhere does the opposite' $true ((& $seen @($program)) -ceq 'Proven' -and (& $seen @($program, '/Library/Audio/Plug-Ins/VST3/My Gain.vst3/Contents/MacOS/Gain')) -ceq 'Foreign' -and (& $seen @()) -ceq 'Unseen')
+    $beside = "$private/Contents/MacOS/libx.dylib"; $renamed = '/Library/Audio/Plug-Ins/VST3/My Gain.vst3/Contents/MacOS/Gain Dev'
+    $states = (& $seen @($beside)), (& $seen @($beside, $program)), (& $seen @($program, $renamed)) -join ' '
+    & $add "a library beside the program is neither proof nor another plugin, and a bundle of the same name with another program is one ($states)" $true ($states -ceq 'Unseen Proven Foreign')
+    $round = { param([string[]]$Paths)
+        $launch = [pscustomobject]@{ Scenario = 's'; Label = ''; Plugins = @('gain'); Status = 'Exited'; ModuleScans = 1; Modules = @{ $row.BinaryLeaf = @($Paths) }; PluginModules = @($Paths) }
+        $verdict = Get-HarnessModuleCheck -Ctx @{ Installed = @{ gain = $row }; Jsfx = @{}; LaunchLog = @($launch) } -SameFile $same
+        "$($verdict.Status) $($verdict.Facts.otherPlugins) $($verdict.Facts.unseen.Count) $($verdict.Facts.foreign.Count)" }
+    $rounds = (& $round @($beside, $program)), (& $round @($beside)), (& $round @($program, $renamed)) -join '|'
+    & $add "and so it is for the whole round: such a library is not counted, and the other bundle ends it ($rounds)" $true ($rounds -ceq 'PASS 0 0 0|PASS 0 1 0|INCOMPLETE 1 0 1')
     if ($IsWindows) { return $cases }
+
+    # ---- the tools: what they are asked, and that what they complain about goes nowhere
+    $tools = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-tools'); $null = [IO.Directory]::CreateDirectory($tools)
+    foreach ($toolName in 'lsof', 'plutil') {
+        [IO.File]::WriteAllText("$tools/$toolName", "#!/bin/sh`necho `"cannot read /Users/runner/x`" >&2`nprintf '%s|' `"`$@`"`n")
+        [IO.File]::SetUnixFileMode("$tools/$toolName", [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+    }
+    $lsofSaid = @(Invoke-WithOther $loadedOf @{ 'Get-FilesTool' = { "$tools/lsof" }.GetNewClosure() } { & $loadedOf.Module { Get-LoadedLines 70 } } 2>&1) -join ' '
+    $listSaid = @(Invoke-WithOther $install @{ 'Get-PlistTool' = { "$tools/plutil" }.GetNewClosure() } { & $install.Module { Get-PropertyListText '/a b/Info.plist' } } 2>&1) -join ' '
+    & $add "lsof is asked for what one process has loaded, plutil for the list as text, and neither shows a path when it fails ($lsofSaid $listSaid)" $true ($lsofSaid -ceq '-w|-a|-p|70|-d|txt|-Fn|' -and $listSaid -ceq '-convert|xml1|-o|-|--|/a b/Info.plist|')
 
     # ---- the private copy
     $cfg = [IO.Path]::Join((Resolve-HarnessRealPath $Tmp), 'mac-plugin-cfg'); $null = [IO.Directory]::CreateDirectory($cfg)

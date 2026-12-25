@@ -22,7 +22,8 @@ function Get-ProcessLines {
     if ($LASTEXITCODE -ne 0) { throw [System.InvalidOperationException]::new("REFUSED: ps ended with exit code $LASTEXITCODE, so the list of processes cannot be read") }
 }
 function Get-OpenTool { '/usr/bin/open' }
-function Get-LoadedLines([int]$Id) { & /usr/sbin/lsof -w -a -p $Id -d txt -Fn 2>$null }
+function Get-FilesTool { '/usr/sbin/lsof' }
+function Get-LoadedLines([int]$Id) { & (Get-FilesTool) -w -a -p $Id -d txt -Fn 2>$null } # txt: loaded, not only open
 function Write-LeftBehind([string]$Text) { [Console]::Error.WriteLine($Text) }
 
 $script:OrphanSec = 5

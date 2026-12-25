@@ -629,7 +629,7 @@ function Get-HarnessModuleCheck {
         $launchName = @($launch.Scenario, $launch.Label | Where-Object { $_ }) -join ' '
         $known = $null -ne $launch.Plugins -and -not @($launch.Plugins | Where-Object { -not ($Ctx.Installed.ContainsKey($_) -or $Ctx.Jsfx.ContainsKey($_)) }).Count
         $given = @($known ? ($launch.Plugins | Where-Object { $Ctx.Installed.ContainsKey($_) } | ForEach-Object { $Ctx.Installed[$_].BinaryLeaf }) : $expected.get_Keys() | Sort-Object -Unique)
-        $strangers = @($launch.PluginModules | Where-Object { $seenPath = $_; -not ($expected.get_Values() | Where-Object { & $same $_ $seenPath }) })
+        $strangers = @($launch.PluginModules | Where-Object { $seenPath = Get-HarnessIdentPath $_; -not ($expected.get_Values() | Where-Object { & $same (Get-HarnessIdentPath $_) $seenPath }) })
         foreach ($p in $strangers) { $null = $others.Add($p) }
         if ($launch.ModuleScans -le 0) { if ($given.Count) { $unscanned.Add($launchName) }; continue }
         $scanned++

@@ -46,9 +46,10 @@ Import-Module (Join-Path $PSScriptRoot 'MacFiles.psm1') -ErrorAction Stop
 
 function Stop-Plugin([string]$Why) { throw [System.InvalidOperationException]::new("PLUGIN: $Why") }
 
-# A property list that is not kept as text, as text
+# A property list that is not kept as text, as text. What the tool says when it cannot has the full path in it.
+function Get-PlistTool { '/usr/bin/plutil' }
 function Get-PropertyListText([string]$listFile) {
-    $converted = & /usr/bin/plutil -convert xml1 -o - -- $listFile
+    $converted = & (Get-PlistTool) -convert xml1 -o - -- $listFile 2>$null
     if ($LASTEXITCODE -ne 0) { throw "plutil ended with exit code $LASTEXITCODE" }
     $converted -join "`n"
 }

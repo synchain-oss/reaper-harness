@@ -59,8 +59,9 @@ Written so far, with self-test cases that run on Linux too, but not yet run on a
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
-  same name. A bundle that does not name one is refused, and so is a single file. An answer of `lsof` without a file of
-  the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
+  same name. A bundle that does not name one is refused, and so is a single file. Another bundle of the same name is
+  another plugin whatever its program is called; another library in the private bundle is none, and no proof either. An
+  answer of `lsof` without a file of the process is no list, so nothing is proven by it. *Cases: `mac plugin:`.*
 - There is no exit code for a process started that way. A launch without one is no good launch, so nothing can pass on
   macOS until something else shows that REAPER ended well. *Cases: `mac process:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
