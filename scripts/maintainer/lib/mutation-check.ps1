@@ -20,7 +20,8 @@
 # A self-test that runs longer than -TimeoutSeconds is a CRASH as well: the process it runs in and everything it started are
 # ended, and the run goes on with the next entry.
 # A mutated file that no longer parses is an ERROR, not a kill: the self-tests would turn red for the wrong reason.
-# -Check only verifies that every text to find occurs exactly once and that every mutated file still parses (seconds, no self-test).
+# No entry at all (an empty table, or -Only / -Id / -FromId that select nothing) is an error, not a pass.
+# -Check only verifies that every text to find occurs exactly once and that every mutated file still parses (no copy, no self-test: a minute or so).
 # Every result goes to -ResultFile the moment it is known, one JSON line per entry (default: a new file in the temp directory, its
 # name is the first line of the output), so a run that is stopped keeps what it found.
 # The result is a markdown table on stdout; exit code 0 only when the unmutated copy passes and every mutation was killed.
@@ -99,6 +100,38 @@ $worker = {
     }
     try {
         $dir = Join-Path $ScratchDir ("m{0:D3}" -f $Mutation.Id)
+        # find, replace and parse first, on the text alone: -Check needs no copy of the scripts
+        $mutated = $null
+        if ($Mutation.Find.Count) {
+            $text = ([IO.File]::ReadAllText((Join-Path $SourceDir $Mutation.File))) -replace "`r`n", "`n"
+            $find = $Mutation.Find -join "`n"
+            $count = ([regex]::Matches($text, [regex]::Escape($find))).Count
+            if ($count -ne 1) {
+                $result.Status = 'ERROR'; $result.Detail = "the text to find occurs $count times (needs exactly 1)"
+                return [pscustomobject]$result
+            }
+            $mutated = $text.Replace($find, ($Mutation.Replace -join "`n"))
+            $problem = $null
+            if ($Mutation.File -like '*.mjs') {
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                $sample = Join-Path $dir 'mutated.mjs'
+                [IO.File]::WriteAllText($sample, $mutated, [Text.UTF8Encoding]::new($false))
+                $null = & $NodePath --check $sample 2>&1
+                if ($LASTEXITCODE -ne 0) { $problem = 'the mutated file does not parse (node --check)' }
+            } elseif ($Mutation.File -match '\.psm?1$') {
+                $tokens = $null; $parseErrors = $null
+                [void][System.Management.Automation.Language.Parser]::ParseInput($mutated, [ref]$tokens, [ref]$parseErrors)
+                if (@($parseErrors).Count) { $problem = "the mutated file does not parse: $(@($parseErrors)[0].Message)" }
+            }
+            if ($problem) {
+                $result.Status = 'ERROR'; $result.Detail = $problem
+                return [pscustomobject]$result
+            }
+        }
+        if ($CheckOnly) {
+            $result.Status = 'checked'
+            return [pscustomobject]$result
+        }
         $copy = Join-Path $dir 'scripts/maintainer'
         New-Item -ItemType Directory -Force -Path $copy | Out-Null
         Copy-Item -Path (Join-Path $SourceDir '*') -Destination $copy -Recurse -Force
@@ -113,35 +146,7 @@ $worker = {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
             Copy-Item -LiteralPath (Join-Path $repoRoot $relative) -Destination $to -Force
         }
-        if ($Mutation.Find.Count) {
-            $target = Join-Path $copy $Mutation.File
-            $text = ([IO.File]::ReadAllText($target)) -replace "`r`n", "`n"
-            $find = $Mutation.Find -join "`n"
-            $count = ([regex]::Matches($text, [regex]::Escape($find))).Count
-            if ($count -ne 1) {
-                $result.Status = 'ERROR'; $result.Detail = "the text to find occurs $count times (needs exactly 1)"
-                return [pscustomobject]$result
-            }
-            $replacement = $Mutation.Replace -join "`n"
-            [IO.File]::WriteAllText($target, $text.Replace($find, $replacement), [Text.UTF8Encoding]::new($false))
-            $problem = $null
-            if ($Mutation.File -like '*.mjs') {
-                $null = & $NodePath --check $target 2>&1
-                if ($LASTEXITCODE -ne 0) { $problem = 'the mutated file does not parse (node --check)' }
-            } elseif ($Mutation.File -match '\.psm?1$') {
-                $tokens = $null; $parseErrors = $null
-                [void][System.Management.Automation.Language.Parser]::ParseFile($target, [ref]$tokens, [ref]$parseErrors)
-                if (@($parseErrors).Count) { $problem = "the mutated file does not parse: $(@($parseErrors)[0].Message)" }
-            }
-            if ($problem) {
-                $result.Status = 'ERROR'; $result.Detail = $problem
-                return [pscustomobject]$result
-            }
-        }
-        if ($CheckOnly) {
-            $result.Status = 'checked'
-            return [pscustomobject]$result
-        }
+        if ($null -ne $mutated) { [IO.File]::WriteAllText((Join-Path $copy $Mutation.File), $mutated, [Text.UTF8Encoding]::new($false)) }
         $failed = [System.Collections.Generic.List[string]]::new()
         $codes = [System.Collections.Generic.List[string]]::new()
         $namedCase = $false
@@ -192,6 +197,7 @@ $mutations = @(Read-Mutations -Path $Table)
 if ($Only) { $mutations = @($mutations | Where-Object { $_.Label -like "*$Only*" -or $_.File -like "*$Only*" }) }
 if ($Id) { $wanted = @($Id -split ',' | ForEach-Object { [int]$_.Trim() }); $mutations = @($mutations | Where-Object { $wanted -contains $_.Id }) }
 if ($FromId) { $mutations = @($mutations | Where-Object { $_.Id -ge $FromId }) }
+if (-not $mutations.Count) { [Console]::Error.WriteLine('No mutation entry selected: nothing would be checked'); exit 1 }
 if ($List) { $mutations | ForEach-Object { '{0,3} {1} | {2}' -f $_.Id, $_.File, $_.Label }; exit 0 }
 
 $resultPath = if ($Check) { $null } elseif ($ResultFile) { [IO.Path]::GetFullPath($ResultFile, (Get-Location -PSProvider FileSystem).ProviderPath) } else { Join-Path ([IO.Path]::GetTempPath()) "harness-mutation-results-$([guid]::NewGuid().ToString('N')).jsonl" }

@@ -2804,3 +2804,19 @@
 @@ pr-comment.ps1 | -Footer: a short -Head crashes the refusal
 < $HeadSha.Substring(0, [Math]::Min(7, $HeadSha.Length))
 > $HeadSha.Substring(0, 7)
+
+# ===================================================== self-test.ps1: the names of -Only
+@@ self-test.ps1 | -Only: a name nobody knows selects nothing and says PASS
+% run=shared
+< if ($unknown.Count) { throw
+> if ($false) { throw
+@@ self-test.ps1 | -Only: one string with a comma is one name
+% run=shared
+< ForEach-Object { "$_" -split ',' }
+> ForEach-Object { "$_" }
+
+# ===================================================== lib/mutation-check.ps1: the selection of entries
+@@ lib/mutation-check.ps1 | a selection without an entry is a pass
+% run=shared
+< if (-not $mutations.Count) { [Console]::Error
+> if ($false) { [Console]::Error
