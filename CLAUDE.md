@@ -88,7 +88,7 @@
   同名环境变量 `HARNESS_NODE`、`HARNESS_PRIVACY_LOCAL`、`HARNESS_GITLEAKS`、`HARNESS_ACTIONLINT`、`HARNESS_LUNA_SDK` 优先于 git config。推长期分支要显式设 `HARNESS_ALLOW_LONGLIVED_PUSH=1`，推 tag 要设 `HARNESS_ALLOW_TAG_PUSH=1`，只在维护者明确授权时用。唯一的例外（维护者 2026-12-22 定）：agent 可以用 `scripts/maintainer/new-line.ps1 -Line feature/<name> -Apply` 从最新的 `dev` 新建主支线，不用每次问，也不手设开关；不经该脚本直接推送长期分支（手设开关新建主支线也算）、推 tag 都不在例外内。
 - 对提交范围的 gitleaks 扫描只走 `scripts/check-secrets.mjs`（`pre-push`、`push.ps1`、CI 共用）：gitleaks 在 git 失败时照样退出 0，什么算扫过了写在该脚本头部。git 要认识 `--diff-merges=first-parent`（2.31 起），更旧的 git 让扫描失败，不会放行。
 - `scripts/check-sdk.mjs` 防止 LUNA Builder SDK 入库（工作区、`pre-push`、CI 的提交范围）：到处都查名字、包清单与版权声明这几种迹象；设了 `harness.lunaSdk` 时另与本机那份比对（同一文件、连续几行、相同的长行），没有迹象的文件只有这一步能发现，所以机器上有 SDK 的人必须设。没有豁免表：名字误报（`sdk-name`）就改名，其余几条看的是内容，要改写那段文字；已经推送的，按坏 commit 换新分支重做。
-- CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的自测是 `self-test-windows`（全部）与 `self-test-linux`（可移植部分）两个 job，都在 `harness-gate` 的 needs 里。
+- CI（`ci.yml`）不编译、不起 REAPER：`compliance` 跑上面这些检查与提交范围扫描，`harness-gate` 汇总全部 job。工具自己的自测是 `self-test-windows`（全部）与 `self-test-linux`（可移植部分）两个 job，都在 `harness-gate` 的 needs 里。维护脚本的自测是 `self-test-maintainer`：`scripts/maintainer/self-test.ps1` 全跑，再用 `scripts/maintainer/lib/mutation-check.ps1 -Check` 核对变异表每条仍对得上代码；变异本身太慢，CI 不跑。改到 `scripts/maintainer/` 时本地先跑这两条，新加的判据要在变异表里有对应的条目，并实跑它（`-Only` 或 `-Id`）。
 
 ## §4 工具的安全不变量
 

@@ -12,6 +12,9 @@
 #   self-test-linux    the part of the self-test that runs on every platform (pwsh run.ps1 -SelfTest -Portable): paths,
 #                      masking, configuration, comparer and the rest that needs no Windows. The only run of the rules
 #                      that apply off Windows alone. No secret either
+#   self-test-maintainer  the maintainer scripts' own self-tests (scripts/maintainer/self-test.ps1), offline with a
+#                      stand-in for gh, and the check that every entry of their mutation table still matches the
+#                      code. The mutations themselves are not run here: that takes hours. No secret either
 #   harness-gate       needs every other job and runs with if: always(): any failure, cancellation or skip turns it
 #                      red. This is the check the rulesets require (.github/required-checks.json), so a job added
 #                      here only counts once it is in its needs (check-workflows.mjs fails when one is left out).
@@ -181,10 +184,32 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File run.ps1 -SelfTest -Portable
 
+  # The wrappers every push, pull request, comment and merge goes through. Windows, because that is where they are used.
+  # Node is the pinned one: the scripts refuse another major version.
+  self-test-maintainer:
+    name: self-test-maintainer
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - name: Mutation table still matches the code
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/maintainer/lib/mutation-check.ps1 -Check
+      - name: Self-test of the maintainer scripts (offline)
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/maintainer/self-test.ps1
+
   # A new job goes above this line, and its id into the needs below.
   harness-gate:
     name: harness-gate
-    needs: [compliance, self-test-windows, self-test-linux]
+    needs: [compliance, self-test-windows, self-test-linux, self-test-maintainer]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -5,7 +5,7 @@
 # script cannot hide another), the Node helper's own self-test, the criteria of the shared module that no single script
 # owns, and the source-hygiene rules over every file of this directory together with the rules' own good and bad
 # samples. Exit code 0 only when everything passed.
-#   pwsh scripts/maintainer/self-test.ps1 [-Only push,pr-merge]    (-Only none: just the shared rules)
+#   pwsh scripts/maintainer/self-test.ps1 [-Only push,pr-merge]    (-Only none: just the shared rules; an unknown name is an error)
 # Node comes from HARNESS_NODE / git config harness.node (the pinned Node of .node-version); without either, the node on PATH is
 # used only when its major version is the pinned one. The repository's own check scripts run for real, with a needle file of the
 # self-test as the personal needles.
@@ -27,6 +27,29 @@ function Invoke-Child {
     $seconds = [Math]::Round(([datetime]::UtcNow - $started).TotalSeconds, 1)
     $summary = @($out | ForEach-Object { "$_" } | Where-Object { $_ -match '-SelfTest: |self-test|FAIL|PASS' } | Select-Object -Last 12)
     [pscustomobject]@{ Name = $Name; Code = $code; Seconds = $seconds; Lines = $summary }
+}
+
+<#
+  The self-tests -Only asks for, by name. "pwsh self-test.ps1 -Only push,pr-merge" hands both names over as ONE string, so a comma
+  separates here as well. A name nobody knows is an error: it would select nothing, and a run that tested nothing would say PASS.
+#>
+function Resolve-SelfTestNames {
+    param([AllowEmptyCollection()][AllowEmptyString()][string[]]$Names, [Parameter(Mandatory)][string[]]$Known)
+    $asked = @($Names | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $unknown = @($asked | Where-Object { $Known -notcontains $_ })
+    if ($unknown.Count) { throw "-Only does not know: $($unknown -join ', ') (known: $($Known -join ', '))" }
+    $asked
+}
+
+function Test-NameRules {
+    $nameCases = New-HarnessCases
+    $resolve = { param($given) @(Resolve-SelfTestNames -Names $given -Known @('push', 'pr-merge', 'maint', 'none')) -join '|' }
+    Add-HarnessCase $nameCases 'names: one string with a comma names two self-tests' $false ((& $resolve @('push,pr-merge')) -cne 'push|pr-merge')
+    Add-HarnessCase $nameCases 'names: two strings name two self-tests, blanks around them do not count' $false ((& $resolve @('push', ' maint ')) -cne 'push|maint')
+    Add-HarnessCase $nameCases 'names: without a name nothing is asked for, so every self-test runs' $false ((& $resolve @()) -cne '')
+    Add-HarnessCase $nameCases 'names: a name nobody knows is an error' $true ((Get-ThrownMessage { & $resolve @('pr-merg') }) -match '^-Only does not know: pr-merg \(known: push, ')
+    Add-HarnessCase $nameCases 'names: a name nobody knows is an error next to a known one as well' $true ((Get-ThrownMessage { & $resolve @('push,nope') }) -match '^-Only does not know: nope \(')
+    , $nameCases
 }
 
 function Test-HygieneRules {
@@ -678,18 +701,20 @@ function Test-ModuleRules {
     , $modCases
 }
 
-$work = @($Scripts | Where-Object { -not $Only.Count -or $Only -contains $_ })
+$selected = @(Resolve-SelfTestNames -Names $Only -Known ($Scripts + @('maint', 'none')))
+$work = @($Scripts | Where-Object { -not $selected.Count -or $selected -contains $_ })
 $pwshExe = [Environment]::ProcessPath
 $results = [System.Collections.Generic.List[object]]::new()
 foreach ($wrapper in $work) {
     $results.Add((Invoke-Child -Name $wrapper -Exe $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot "$wrapper.ps1"), '-SelfTest')))
 }
-if (-not $Only.Count -or $Only -contains 'maint') {
+if (-not $selected.Count -or $selected -contains 'maint') {
     $results.Add((Invoke-Child -Name 'maint.mjs' -Exe (Get-HarnessNode) -Arguments @((Join-Path $PSScriptRoot 'lib/maint.mjs'), '--self-test')))
 }
 
 $cases = Test-HygieneRules
 foreach ($moduleCase in (Test-ModuleRules)) { $cases.Add($moduleCase) }
+foreach ($nameCase in (Test-NameRules)) { $cases.Add($nameCase) }
 $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1', '.mjs' })
 foreach ($file in $files) {
     $relative = $file.FullName.Substring($PSScriptRoot.Length).TrimStart('\', '/') -replace '\\', '/'
