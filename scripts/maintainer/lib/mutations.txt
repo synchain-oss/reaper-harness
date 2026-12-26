@@ -2820,3 +2820,8 @@
 % run=shared
 < if (-not $mutations.Count) { [Console]::Error
 > if ($false) { [Console]::Error
+
+@@ lib/mutation-check.ps1 | an id the table does not have is dropped without a word
+% run=shared
+< if ($unknownIds.Count) { [Console]::Error
+> if ($false) { [Console]::Error

@@ -62,10 +62,12 @@ function Test-MutationSelection {
         $said = & ([Environment]::ProcessPath) -NoProfile -File (Join-Path $PSScriptRoot 'lib/mutation-check.ps1') @options 2>&1
         [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($said | Out-String) }
     }
-    $none = & $pick @('-Check', '-Id', '99999')
+    $none = & $pick @('-Check', '-Only', 'no entry has this label')
     Add-HarnessCase $pickCases 'mutation table: a selection without an entry is an error' $true ($none.Code -ne 0 -and $none.Text -match 'No mutation entry selected')
-    $one = & $pick @('-List', '-Id', '1')
-    Add-HarnessCase $pickCases 'mutation table: a selection with an entry is none' $false ($one.Code -ne 0 -or $one.Text -notmatch '(?m)^\s*1 ')
+    $stray = & $pick @('-List', '-Id', '1,99999')
+    Add-HarnessCase $pickCases 'mutation table: an id it does not have is an error next to a known one as well' $true ($stray.Code -ne 0 -and $stray.Text -match 'No mutation entry has the id 99999')
+    $two = & $pick @('-List', '-Id', '1, 2')
+    Add-HarnessCase $pickCases 'mutation table: a selection of entries it has is none' $false ($two.Code -ne 0 -or $two.Text -notmatch '(?m)^\s*1 ' -or $two.Text -notmatch '(?m)^\s*2 ')
     , $pickCases
 }
 

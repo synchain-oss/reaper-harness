@@ -20,7 +20,8 @@
 # A self-test that runs longer than -TimeoutSeconds is a CRASH as well: the process it runs in and everything it started are
 # ended, and the run goes on with the next entry.
 # A mutated file that no longer parses is an ERROR, not a kill: the self-tests would turn red for the wrong reason.
-# No entry at all (an empty table, or -Only / -Id / -FromId that select nothing) is an error, not a pass.
+# No entry at all (an empty table, or -Only / -Id / -FromId that select nothing) is an error, not a pass; so is an -Id that
+# names an entry the table does not have, next to known ones as well.
 # -Check only verifies that every text to find occurs exactly once and that every mutated file still parses (no copy, no self-test: a minute or so).
 # Every result goes to -ResultFile the moment it is known, one JSON line per entry (default: a new file in the temp directory, its
 # name is the first line of the output), so a run that is stopped keeps what it found.
@@ -194,8 +195,15 @@ $worker = {
 }
 
 $mutations = @(Read-Mutations -Path $Table)
+if ($Id) {
+    # asked of the whole table, so before the other filters
+    $wanted = @($Id -split ',' | ForEach-Object { [int]$_.Trim() })
+    $tableIds = @($mutations | ForEach-Object { $_.Id })
+    $unknownIds = @($wanted | Where-Object { $tableIds -notcontains $_ })
+    if ($unknownIds.Count) { [Console]::Error.WriteLine("No mutation entry has the id $($unknownIds -join ', ')"); exit 1 }
+    $mutations = @($mutations | Where-Object { $wanted -contains $_.Id })
+}
 if ($Only) { $mutations = @($mutations | Where-Object { $_.Label -like "*$Only*" -or $_.File -like "*$Only*" }) }
-if ($Id) { $wanted = @($Id -split ',' | ForEach-Object { [int]$_.Trim() }); $mutations = @($mutations | Where-Object { $wanted -contains $_.Id }) }
 if ($FromId) { $mutations = @($mutations | Where-Object { $_.Id -ge $FromId }) }
 if (-not $mutations.Count) { [Console]::Error.WriteLine('No mutation entry selected: nothing would be checked'); exit 1 }
 if ($List) { $mutations | ForEach-Object { '{0,3} {1} | {2}' -f $_.Id, $_.File, $_.Label }; exit 0 }
