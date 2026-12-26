@@ -44,9 +44,11 @@ function Resolve-SelfTestNames {
 function Test-NameRules {
     $nameCases = New-HarnessCases
     $resolve = { param($given) @(Resolve-SelfTestNames -Names $given -Known @('push', 'pr-merge', 'maint', 'none')) -join '|' }
-    Add-HarnessCase $nameCases 'names: one string with a comma names two self-tests' $false ((& $resolve @('push,pr-merge')) -cne 'push|pr-merge')
-    Add-HarnessCase $nameCases 'names: two strings name two self-tests, blanks around them do not count' $false ((& $resolve @('push', ' maint ')) -cne 'push|maint')
-    Add-HarnessCase $nameCases 'names: without a name nothing is asked for, so every self-test runs' $false ((& $resolve @()) -cne '')
+    # an error is a wrong answer here, not a crash: the case has to turn red by its name
+    $attempt = { param($given) try { & $resolve $given } catch { "error: $($_.Exception.Message)" } }
+    Add-HarnessCase $nameCases 'names: one string with a comma names two self-tests' $false ((& $attempt @('push,pr-merge')) -cne 'push|pr-merge')
+    Add-HarnessCase $nameCases 'names: two strings name two self-tests, blanks around them do not count' $false ((& $attempt @('push', ' maint ')) -cne 'push|maint')
+    Add-HarnessCase $nameCases 'names: without a name nothing is asked for, so every self-test runs' $false ((& $attempt @()) -cne '')
     Add-HarnessCase $nameCases 'names: a name nobody knows is an error' $true ((Get-ThrownMessage { & $resolve @('pr-merg') }) -match '^-Only does not know: pr-merg \(known: push, ')
     Add-HarnessCase $nameCases 'names: a name nobody knows is an error next to a known one as well' $true ((Get-ThrownMessage { & $resolve @('push,nope') }) -match '^-Only does not know: nope \(')
     , $nameCases

@@ -20,6 +20,7 @@
 # A self-test that runs longer than -TimeoutSeconds is a CRASH as well: the process it runs in and everything it started are
 # ended, and the run goes on with the next entry.
 # A mutated file that no longer parses is an ERROR, not a kill: the self-tests would turn red for the wrong reason.
+# No entry at all (an empty table, or -Only / -Id / -FromId that select nothing) is an error, not a pass.
 # -Check only verifies that every text to find occurs exactly once and that every mutated file still parses (no copy, no self-test: a minute or so).
 # Every result goes to -ResultFile the moment it is known, one JSON line per entry (default: a new file in the temp directory, its
 # name is the first line of the output), so a run that is stopped keeps what it found.
@@ -196,6 +197,7 @@ $mutations = @(Read-Mutations -Path $Table)
 if ($Only) { $mutations = @($mutations | Where-Object { $_.Label -like "*$Only*" -or $_.File -like "*$Only*" }) }
 if ($Id) { $wanted = @($Id -split ',' | ForEach-Object { [int]$_.Trim() }); $mutations = @($mutations | Where-Object { $wanted -contains $_.Id }) }
 if ($FromId) { $mutations = @($mutations | Where-Object { $_.Id -ge $FromId }) }
+if (-not $mutations.Count) { throw 'No mutation entry selected: nothing would be checked' }
 if ($List) { $mutations | ForEach-Object { '{0,3} {1} | {2}' -f $_.Id, $_.File, $_.Label }; exit 0 }
 
 $resultPath = if ($Check) { $null } elseif ($ResultFile) { [IO.Path]::GetFullPath($ResultFile, (Get-Location -PSProvider FileSystem).ProviderPath) } else { Join-Path ([IO.Path]::GetTempPath()) "harness-mutation-results-$([guid]::NewGuid().ToString('N')).jsonl" }

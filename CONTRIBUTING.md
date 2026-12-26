@@ -78,6 +78,14 @@ pwsh run.ps1 -SelfTest -Portable           # the part that needs no Windows, on 
   one about something only Windows has goes through `Get-WindowsCase`, which keeps its line there and counts it as not run.
   Raise the group's number in `PortableGroups` (`tests/SelfTest.psm1`) by the cases that run everywhere.
 
+The maintainer scripts have self-tests of their own (job self-test-maintainer). They are offline and need the Node of
+`.node-version`. Run both after a change to `scripts/maintainer/`, or to a check script it uses:
+
+```sh
+pwsh scripts/maintainer/self-test.ps1                  # -Only push,pr-open runs just those
+pwsh scripts/maintainer/lib/mutation-check.ps1 -Check  # every entry of the mutation table still matches the code
+```
+
 ## 5. Changes that will be rejected
 
 - **Touching REAPER's default resource directory.** The harness only ever starts REAPER with `-cfgfile` pointing at
