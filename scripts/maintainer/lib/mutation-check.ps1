@@ -197,7 +197,7 @@ $mutations = @(Read-Mutations -Path $Table)
 if ($Only) { $mutations = @($mutations | Where-Object { $_.Label -like "*$Only*" -or $_.File -like "*$Only*" }) }
 if ($Id) { $wanted = @($Id -split ',' | ForEach-Object { [int]$_.Trim() }); $mutations = @($mutations | Where-Object { $wanted -contains $_.Id }) }
 if ($FromId) { $mutations = @($mutations | Where-Object { $_.Id -ge $FromId }) }
-if (-not $mutations.Count) { throw 'No mutation entry selected: nothing would be checked' }
+if (-not $mutations.Count) { [Console]::Error.WriteLine('No mutation entry selected: nothing would be checked'); exit 1 }
 if ($List) { $mutations | ForEach-Object { '{0,3} {1} | {2}' -f $_.Id, $_.File, $_.Label }; exit 0 }
 
 $resultPath = if ($Check) { $null } elseif ($ResultFile) { [IO.Path]::GetFullPath($ResultFile, (Get-Location -PSProvider FileSystem).ProviderPath) } else { Join-Path ([IO.Path]::GetTempPath()) "harness-mutation-results-$([guid]::NewGuid().ToString('N')).jsonl" }

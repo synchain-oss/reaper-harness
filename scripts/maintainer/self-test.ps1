@@ -54,6 +54,21 @@ function Test-NameRules {
     , $nameCases
 }
 
+<# lib/mutation-check.ps1 in a child process: a selection that holds no entry must not read as a pass. #>
+function Test-MutationSelection {
+    $pickCases = New-HarnessCases
+    $pick = {
+        param($options)
+        $said = & ([Environment]::ProcessPath) -NoProfile -File (Join-Path $PSScriptRoot 'lib/mutation-check.ps1') @options 2>&1
+        [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($said | Out-String) }
+    }
+    $none = & $pick @('-Check', '-Id', '99999')
+    Add-HarnessCase $pickCases 'mutation table: a selection without an entry is an error' $true ($none.Code -ne 0 -and $none.Text -match 'No mutation entry selected')
+    $one = & $pick @('-List', '-Id', '1')
+    Add-HarnessCase $pickCases 'mutation table: a selection with an entry is none' $false ($one.Code -ne 0 -or $one.Text -notmatch '(?m)^\s*1 ')
+    , $pickCases
+}
+
 function Test-HygieneRules {
     $cases = New-HarnessCases
     $good = "#!/usr/bin/env pwsh`n# SPDX-License-Identifier: MIT`nSet-StrictMode -Version Latest`n`$ErrorActionPreference = 'Stop'`n`$alpha = 1`n`$beta = `$alpha`n"
@@ -717,6 +732,7 @@ if (-not $selected.Count -or $selected -contains 'maint') {
 $cases = Test-HygieneRules
 foreach ($moduleCase in (Test-ModuleRules)) { $cases.Add($moduleCase) }
 foreach ($nameCase in (Test-NameRules)) { $cases.Add($nameCase) }
+foreach ($pickCase in (Test-MutationSelection)) { $cases.Add($pickCase) }
 $files = @(Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File | Where-Object { $_.Extension -in '.ps1', '.psm1', '.mjs' })
 foreach ($file in $files) {
     $relative = $file.FullName.Substring($PSScriptRoot.Length).TrimStart('\', '/') -replace '\\', '/'

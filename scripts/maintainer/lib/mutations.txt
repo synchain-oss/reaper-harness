@@ -2814,3 +2814,9 @@
 % run=shared
 < ForEach-Object { "$_" -split ',' }
 > ForEach-Object { "$_" }
+
+# ===================================================== lib/mutation-check.ps1: the selection of entries
+@@ lib/mutation-check.ps1 | a selection without an entry is a pass
+% run=shared
+< if (-not $mutations.Count) { [Console]::Error
+> if ($false) { [Console]::Error
