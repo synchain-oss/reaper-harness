@@ -98,7 +98,8 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
 
     # ---- the cache
     $cacheFile = "$cfg/reaper-vstplugins_arm64.ini"
-    $listed = @{ 'Get-HarnessForeignScanDirs' = { , @("$own/mine") }.GetNewClosure() }
+    $library = { "$own/Library" }.GetNewClosure() # only this one: a Mac has plugins in /Library, which are not to be read here
+    $listed = @{ 'Get-HarnessForeignScanDirs' = { , @("$own/mine") }.GetNewClosure(); 'Get-MacLibraries' = $library }
     $shield = & $asMac { Update-HarnessScanCache -Keep @('My-Gain.vst3') } $listed
     $text = [IO.File]::ReadAllText($cacheFile)
     & $add "every plugin but the one under test gets a line that says it was scanned ($($shield.Scanned) files, $($shield.Added) lines)" $false (
@@ -112,7 +113,7 @@ function Get-MacScanCases([Parameter(Mandatory)][string]$Tmp) {
         $again.Replaced -eq 1 -and $again.Removed -eq 3 -and $text.Contains("`nOld.vst=$(& $stampOf $at),123{45,Old (Maker)`n") -and $text.Contains("`nDeep.vst3=$(& $stampOf $at.AddSeconds(1))`n") -and
         -not $text.Contains('Gain') -and $text.Contains("`nPl$([char]0xFC)g.vst3=$(& $stampOf $at)`n"))
     $strange = "$own/strange"; & $place "$strange/two`nlines.vst3"; & $place "$strange/less<than.vst3"
-    $listedStrange = @{ 'Get-HarnessForeignScanDirs' = { , @($strange) }.GetNewClosure() }
+    $listedStrange = @{ 'Get-HarnessForeignScanDirs' = { , @($strange) }.GetNewClosure(); 'Get-MacLibraries' = $library }
     $before = @([IO.File]::ReadAllLines($cacheFile)); $one = & $asMac { Update-HarnessScanCache } $listedStrange; $two = & $asMac { Update-HarnessScanCache } $listedStrange
     $after = @([IO.File]::ReadAllLines($cacheFile))
     & $add "a name with a line break or a < gets one line, once ($($one.Added) $($two.Added))" $true (

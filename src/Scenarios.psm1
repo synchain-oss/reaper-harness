@@ -149,7 +149,7 @@ function Get-HarnessVstFullState([AllowNull()][AllowEmptyString()][string]$Curre
     $InformOfflineState ? ($v -bor 256) : ($v -band -bnot 256)
 }
 
-# Private ini: the sound device (Get-HarnessAudioValues; on Windows with this sample rate and block size); no save prompt after recording;
+# Private ini: the sound device (Get-HarnessAudioValues, with this sample rate and block size); no save prompt after recording;
 # anticipative FX processing on or off; "Run FX when stopped" and "Inform plug-ins of offline rendering state" on or off
 # (written every time, so they are never left over from an earlier scenario).
 function Set-HarnessAudioConfig([int]$Sr, [int]$Block, [bool]$AnticipativeFx = $true, [bool]$RunFxWhenStopped = $true, [bool]$InformOfflineState = $true) {

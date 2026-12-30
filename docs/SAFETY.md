@@ -36,8 +36,9 @@ reading the module list of the REAPER process. Every guard written for Windows, 
 on macOS, with self-test cases and proven on a real Mac, before the refusal above is lifted there. The outcomes, the
 masking of results and logs and the checks of the configuration are the same everywhere.
 
-Written so far, with self-test cases that run on Linux too, but not yet run on a Mac and not reached by any run. What is
-known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.md):
+Written so far, with self-test cases that run on Linux too, but not reached by any run. The self-test was run once on a
+Mac, where not every case passed yet. That, and what is known of REAPER there, is in
+[these notes](validation/2026-12-25-reaper-on-macos.md):
 
 - The default resource directory is `~/Library/Application Support/REAPER`. The private one may not be in it, nor where
   it leads when it is a link (a synchronised directory, for one), nor anywhere in
@@ -59,18 +60,21 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
   `mac process:`.*
 - `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
-  `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
-  *Cases: `mac plugin:`.*
-- No silent sound device is known there. The private `reaper.ini` has the default output and asks it for no rate and
-  no block size, because they belong to the whole Mac, and it has no input, for which macOS would ask the user.
-  Whether REAPER sets the rate of the device all the same when it opens a project with another one has not been
-  measured, which has to be done on a real Mac before the refusal is lifted. So only what needs no device at a given
-  rate can be run: offline renders, also at 1x, and saving and reopening. Any other scenario that is picked is a usage
-  error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds of an
-  extension); none is left out in silence. The block size is the one the device has and is not known: a scenario that
-  asks for another than the default, for itself or for what it is compared with, is refused the same way, and the
-  manifest of kept renders has none. Neither the manifest nor a parameter listing says at which rate and block size a
-  plugin was learned. *Cases: `mac run:`.*
+  `REAPER`: one that is already running is looked for by that name. That it is found has not been seen on a Mac yet and has
+  to be before the refusal is lifted ([record](validation/2026-12-25-reaper-on-macos.md)). Its version is the one its
+  `Info.plist` tells. *Cases: `mac plugin:`.*
+- The private `reaper.ini` names neither an input nor an output, and REAPER takes its silent device then (Dummy Audio).
+  No device of the Mac is opened: its rate belongs to every program there, and for an input macOS would ask the user.
+  The silent device is asked for the rate and the block size of the scenario. Asked that way, it was seen at 48000 Hz with
+  blocks of 512 only ([notes](validation/2026-12-25-reaper-on-macos.md)). Until others have been measured on a real Mac,
+  only what does not play through it can be run: offline renders, also at 1x, and saving and reopening. Any other scenario
+  that is picked is a usage error that names it (`device`, `transport`, `instances`, online renders, renders with a
+  `report`, kinds of an extension); none is left out in silence. A scenario that asks for another block size than the
+  default, for itself or for what it is compared with, is refused the same way: no other was seen there. Another rate is
+  not refused: an offline render has the one its project sets, and saving and reopening reads states back without
+  playing. What the silent device does when it is asked for another rate has not been measured. Neither the manifest of
+  kept renders nor a parameter listing says at which rate and block size a plugin was learned, and the manifest has no
+  block size. *Cases: `mac run:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the
@@ -83,9 +87,10 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
   of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
   private plugins directory is last in the path. A directory that is there and cannot be listed is counted once as not
-  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is
-  not known. That such a line keeps REAPER from loading the plugin, and that the time it goes by is that of the bundle, has
-  not been seen on a Mac yet, and has to be before the refusal is lifted. *Cases: `mac scan:`.*
+  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is not known. On one Mac such lines,
+  written by another script, kept REAPER from scanning any other plugin. In the one round that was tried there with the
+  lines of the harness, 23 more plugins were scanned, and it is not known which: that has to be known before the refusal
+  is lifted ([record](validation/2026-12-25-reaper-on-macos.md)). *Cases: `mac scan:`.*
 - REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
   `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
   `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
@@ -95,8 +100,8 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
 - There is no exit code for a process started that way. A launch is a good one when REAPER ended by itself, macOS wrote no
   new crash report about it, and what the launch should have left is there: the result the driver writes last, a render
   whose file is finished. Of the crash reports (`~/Library/Logs/DiagnosticReports`) only the names of those that start with
-  `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. How long macOS takes to write
-  a report has not been measured, which has to be done on a real Mac before the refusal is lifted: one that comes late
+  `REAPER` are read. A list that cannot be read proves nothing, so the launch is no good one. The report of a
+  small program was there after 1.5 s; how long macOS takes for REAPER is not known: one that comes late
   counts for the launch after it. After the last launch of a round it is waited for a few seconds, and one that comes then
   makes the round INCOMPLETE, as does a list that cannot be read then; one that comes later still is not seen. *Cases: `mac process:`, `render files:`, `mac run:`.*
 - Dialogs are found by the process ID in the list macOS has of the windows on the screen: those of REAPER from the level
@@ -107,9 +112,9 @@ known of REAPER there is in [these notes](validation/2026-12-25-reaper-on-macos.
   the harness runs in). Without that a dialog cannot be told from a window that shows progress: REAPER is left to its time
   limit, and the reason says that there was one. When the windows cannot be listed at all, over a remote login for one,
   nothing is started, and a launch it happens to is ended. A dialog on another desktop (Space) is not in the list, and is
-  left to the time limit too. Shots of a window are refused. That the titles and levels of these windows are the ones written
-  here, and that the empty project keeps the save prompt away, has not been seen with the harness on a Mac yet, and has to
-  be before the refusal is lifted. *Cases: `mac process:`, `mac run:`.*
+  left to the time limit too. Shots of a window are refused. The levels were seen on one Mac; a message box and the save
+  prompt have no title there. That the empty project keeps the save prompt away has not been seen with the harness on a Mac
+  yet, and has to be before the refusal is lifted. *Cases: `mac process:`, `mac run:`.*
 - The locks are files; see [Only its own processes](#only-its-own-processes-one-gui-run-at-a-time).
 
 **LUNA preview** ([LUNA.md](LUNA.md)). LUNA is a program you opened yourself, not one the harness started, so the
@@ -264,7 +269,7 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   lock back too when its holder is killed. A lock that would keep nobody out (file locks switched off for .NET, a network
   drive without them) is found by opening the file a second time and refused, and so is a lock file that cannot be
   opened or written: neither counts as free or as busy. The files are never deleted. Runs of another user, or with
-  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
+  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform.*
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
   marker is checked again while holding the locks, right before each launch. Use it to pause automated runs while
   someone is testing on the machine by hand.

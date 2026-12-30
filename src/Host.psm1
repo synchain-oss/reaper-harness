@@ -436,8 +436,8 @@ function Invoke-HarnessHost {
 
 # IDs of the reaper.exe processes on this machine right now, whoever started them: if there are any before a run, the
 # suite does not run. Only for that check: a process found by name may be anybody's. What a run itself left behind is
-# Get-HarnessOwnProcessesLeft.
-function Get-HarnessReaperProcessIds { Get-Process -Name reaper -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } }
+# Get-HarnessOwnProcessesLeft. ProgramName: another one, for the self-test.
+function Get-HarnessReaperProcessIds([string]$ProgramName = 'reaper') { Get-Process -Name $ProgramName -ErrorAction SilentlyContinue | ForEach-Object { $_.Id } }
 
 # When a process started, in UTC, or $null when that cannot be read. Through the get_ method: a property that throws
 # is swallowed by PowerShell into an empty value.
