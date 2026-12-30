@@ -305,9 +305,9 @@ function Add-LateCrashRow($OfRound, $RowList) {
     Write-HarnessLine ("  [{0}] {1}  {2}" -f $row.status, $row.id, $row.detail)
 }
 
-# Pure function: which of the scenarios cannot be run on macOS, as "id (why)". What is left needs no sound device that
-# runs at the rate and with the blocks asked for: offline renders, also at 1x, and saving and reopening, with whatever
-# block size the device has. A scenario that is picked and cannot be run is refused, never left out in silence.
+# Pure function: which of the scenarios cannot be run on macOS, as "id (why)". The silent device was seen there at 48000 and
+# with blocks of 512 only (docs/validation/2026-12-25-reaper-on-macos.md), so what is left asks for these blocks and does not
+# play through the device: offline renders, also at 1x, and saving and reopening. A scenario that is picked and cannot be run is refused, never left out in silence.
 function Get-HarnessMacUnfit([object[]]$Scenarios) {
     foreach ($s in $Scenarios) {
         $why = switch -CaseSensitive ([string]$s.kind) {
@@ -315,10 +315,10 @@ function Get-HarnessMacUnfit([object[]]$Scenarios) {
             { $_ -cin 'render', 'savereopen' } {
                 $legs = @($s; if ($s.PSObject.Properties['compare'] -and $s.compare.Kind -ceq 'variant') { $s.compare }) # a variant renders its reference in a mode and with blocks of its own
                 if (@($legs | Where-Object { $_.Mode -ceq 'online' }).Count) { 'an online render' }
-                elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device' }
-                elseif (@($legs | Where-Object { $_.Block -ne $script:MacBlock }).Count) { 'a block size cannot be asked for there' } else { '' }
+                elseif ($s.PSObject.Properties['report'] -and @($s.report.get_Keys()).Count) { 'a report of the plugin is checked against the silent sound device, which is hardly known there' }
+                elseif (@($legs | Where-Object { $_.Block -ne $script:MacBlock }).Count) { "only blocks of $script:MacBlock have been seen there" } else { '' }
             }
-            { $_ -cin 'device', 'transport' } { 'it needs the silent sound device' }
+            { $_ -cin 'device', 'transport' } { 'it needs the silent sound device, which is hardly known there' }
             'instances' { 'handles cannot be counted there' }
             default { "nothing is known about the kind '$_' there" }
         }
