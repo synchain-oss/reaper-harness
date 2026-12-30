@@ -307,7 +307,8 @@ function Add-LateCrashRow($OfRound, $RowList) {
 
 # Pure function: which of the scenarios cannot be run on macOS, as "id (why)". The silent device was seen there at 48000 and
 # with blocks of 512 only (docs/validation/2026-12-25-reaper-on-macos.md), so what is left asks for these blocks and does not
-# play through the device: offline renders, also at 1x, and saving and reopening. A scenario that is picked and cannot be run is refused, never left out in silence.
+# play through the device: offline renders, also at 1x, and saving and reopening. The rate is not looked at, because an offline
+# render has the one its project sets. A scenario that is picked and cannot be run is refused, never left out in silence.
 function Get-HarnessMacUnfit([object[]]$Scenarios) {
     foreach ($s in $Scenarios) {
         $why = switch -CaseSensitive ([string]$s.kind) {
