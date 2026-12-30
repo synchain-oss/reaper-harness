@@ -73,7 +73,7 @@
   <gitleaks> dir . --no-banner --redact
   ```
 
-- 改到 `src/`、`tests/` 或入口脚本时还要跑工具自己的自测（PowerShell 7.4 起，不需要 REAPER）：Windows 上 `pwsh run.ps1 -SelfTest`（全部，会取 GUI 锁）；非 Windows 上 `pwsh run.ps1 -SelfTest -Portable`（不依赖 Windows 的那部分，不取 GUI 锁、不要桌面，Windows 上也能单独跑，但不能代替全部；macOS 上还没跑过）。每个可移植的组至少要真跑多少条钉在 `tests/SelfTest.psm1` 的 `PortableGroups`，少了就红：加用例时调高，调低要在 PR 里写明理由。只讲 Windows 的单条用例走 `Get-WindowsCase`，在别的平台上计入「没有真跑」，不许悄悄略过。
+- 改到 `src/`、`tests/` 或入口脚本时还要跑工具自己的自测（PowerShell 7.4 起，不需要 REAPER）：Windows 上 `pwsh run.ps1 -SelfTest`（全部，会取 GUI 锁）；非 Windows 上 `pwsh run.ps1 -SelfTest -Portable`（不依赖 Windows 的那部分，不取 GUI 锁、不要桌面，Windows 上也能单独跑，但不能代替全部；macOS 上只在去掉拒绝的私有副本里跑过一次，20 条没过，都是自测自己的问题，改后还没再跑）。每个可移植的组至少要真跑多少条钉在 `tests/SelfTest.psm1` 的 `PortableGroups`，少了就红：加用例时调高，调低要在 PR 里写明理由。只讲 Windows 的单条用例走 `Get-WindowsCase`，在别的平台上计入「没有真跑」，不许悄悄略过。
 - hooks 在 `scripts/hooks/`：`commit-msg`（身份、恰好一个签名、零 AI 署名、隐私）与 `pre-push`（只推 `feat/*`、只快进、提交身份与隐私、gitleaks、不含 LUNA Builder SDK 的文件、gh 登录核对）。我方提交的标题行与签名行不得含不可见字符（`branch-gate` 同样判红，外部贡献和合并提交不受此条约束）。启用方式只用本仓的 git config，不改全局：
 
   ```sh

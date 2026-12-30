@@ -65,14 +65,16 @@ Mac, where not every case passed yet. That, and what is known of REAPER there, i
   `Info.plist` tells. *Cases: `mac plugin:`.*
 - The private `reaper.ini` names neither an input nor an output, and REAPER takes its silent device then (Dummy Audio).
   No device of the Mac is opened: its rate belongs to every program there, and for an input macOS would ask the user.
-  That was seen with one rate and one block size only ([notes](validation/2026-12-25-reaper-on-macos.md)). Until others
-  have been measured on a real Mac, only what needs no device at a given rate can be run:
-  offline renders, also at 1x, and saving and reopening. Any other scenario that is picked is a usage
-  error that names it (`device`, `transport`, `instances`, online renders, renders with a `report`, kinds of an
-  extension); none is left out in silence. The block size the device takes is not known either: a scenario that
-  asks for another than the default, for itself or for what it is compared with, is refused the same way, and the
-  manifest of kept renders has none. Neither the manifest nor a parameter listing says at which rate and block size a
-  plugin was learned. *Cases: `mac run:`.*
+  The silent device is asked for the rate and the block size of the scenario. Asked that way, it was seen at 48000 Hz with
+  blocks of 512 only ([notes](validation/2026-12-25-reaper-on-macos.md)). Until others have been measured on a real Mac,
+  only what does not play through it can be run: offline renders, also at 1x, and saving and reopening. Any other scenario
+  that is picked is a usage error that names it (`device`, `transport`, `instances`, online renders, renders with a
+  `report`, kinds of an extension); none is left out in silence. A scenario that asks for another block size than the
+  default, for itself or for what it is compared with, is refused the same way: no other was seen there. Another rate is
+  not refused: an offline render has the one its project sets, and saving and reopening reads states back without
+  playing. What the silent device does when it is asked for another rate has not been measured. Neither the manifest of
+  kept renders nor a parameter listing says at which rate and block size a plugin was learned, and the manifest has no
+  block size. *Cases: `mac run:`.*
 - What a plugin is loaded from is proven as on Windows: by the files the process has loaded, which `/usr/sbin/lsof`
   tells there, and by what REAPER says it added. A VST3 plugin is a bundle; its program is the one its `Info.plist`
   names, in `Contents/MacOS`, and goes by the bundle too, because the AU of the same product can have a program of the

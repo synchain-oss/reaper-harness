@@ -32,6 +32,9 @@ INCOMPLETE (exit code 2), see Fixed.
   REAPER or has to stay out of its default resource directory ([SAFETY.md](docs/SAFETY.md#windows-only)). Before, they
   ended with a PowerShell error (exit 1) before their first line. `doctor.ps1 -Config` works there. `report.ps1` refuses
   there the same way (exit 64; before, an unexpected error, exit 2).
+- The self-test says at once (exit 64) when the path of the temporary directory has more than 59 characters or others than
+  plain ASCII; set `TMP` (`TMPDIR` on Linux and macOS) to another one for the call. Before, a group of cases ended with an
+  error half way when it was too long.
 - The last line of the self-test names the platform and says how many cases ran, failed and did not run for real there.
 - Paths are taken apart with the separators of the platform the tool runs on. On Windows nothing changes.
 - A run that waits for a GUI lock says which one and for how long at most, and Ctrl+C ends that wait at once. Before, it
