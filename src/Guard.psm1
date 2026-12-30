@@ -346,17 +346,18 @@ function Test-HarnessSentinel([string]$Folder) {
     (Test-Path -LiteralPath $sentinel -PathType Leaf) -and ("$(Get-Content -LiteralPath $sentinel -TotalCount 1)".Trim() -ceq $script:SentinelMagic)
 }
 
-# The sound device for the private ini: @{ Section; Named (key -> value) }. On Windows the silent one, which runs at the
-# rate and with the blocks asked for. On macOS none like it is known: the output is the default device, which nothing here
-# plays to and which is asked for no rate and no block size, because they belong to the whole Mac; and there is no input,
-# for which macOS would ask the user.
+# The sound device for the private ini: @{ Section; Named (key -> value) }: the silent one, Dummy Audio, at the rate and with
+# the blocks asked for. On macOS REAPER takes it when neither an input nor an output is named, and with all six of these
+# keys it asks nothing (docs/validation/2026-12-25-reaper-on-macos.md). So no device of the Mac is opened: its rate belongs
+# to every program there, and for an input macOS would ask the user.
 function Get-HarnessAudioValues([int]$Rate, [int]$Frames) {
     if (Test-HarnessMac) {
-        return [pscustomobject]@{ Section = 'REAPER'; Named = [ordered]@{ coreaudioindevnew = '<none>'; coreaudiooutdevnew = '<default system devices>'; coreaudiosrateuse = '0'; coreaudiobsuse = '0' } }
+        return [pscustomobject]@{ Section = 'REAPER'; Named = [ordered]@{ coreaudioindevnew = '<none>'; coreaudiooutdevnew = '<none>'; coreaudiosrate = [string]$Rate; coreaudiosrateuse = '1'; coreaudiobs = [string]$Frames; coreaudiobsuse = '1' } }
     }
     [pscustomobject]@{ Section = 'audioconfig'; Named = [ordered]@{ mode = '4'; dummy_srate = [string]$Rate; dummy_blocksize = [string]$Frames } }
 }
-# What a launch with that device can be said to have run at: nothing, where nothing was asked for
+# What a launch with that device can be said to have run at: nothing on macOS, where it was seen with one rate and one block
+# size only
 function Get-HarnessRanAt([int]$Rate, [int]$Frames) {
     $known = -not (Test-HarnessMac)
     [ordered]@{ sr = ($known ? $Rate : $null); block = ($known ? $Frames : $null) }

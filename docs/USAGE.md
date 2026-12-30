@@ -406,7 +406,7 @@ pwsh run.ps1 -SelfTest -Portable
 Well over 1500 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
 under the system temporary directory and compares a listing of the real default resource directory before and
 after. Some cases show real message boxes for a moment; they take the GUI locks like a real run. The path of the
-temporary directory may only have plain ASCII characters; set `TMP` for the call when your user name has others.
+temporary directory may only have plain ASCII characters, 59 at most; set `TMP` for the call when your user name has others.
 `-CollisionSample <file.ps1>` additionally checks that a script you know to have a case collision is caught.
 
 The full self-test is refused on Linux and macOS (exit 64). `-Portable` runs the groups that need nothing of Windows, on

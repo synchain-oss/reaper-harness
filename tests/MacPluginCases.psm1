@@ -162,10 +162,14 @@ function Get-MacPluginCases([Parameter(Mandatory)][string]$Tmp) {
         $copies.Count -eq 1 -and $copy.Binary -ceq "$cfg/plugins/My Gain.vst3/Contents/MacOS/A & B" -and $copy.BinaryLeaf -ceq 'My Gain.vst3/Contents/MacOS/A & B' -and $copy.Sha256 -ceq (Get-HarnessSha256 $source) -and
         [IO.File]::GetUnixFileMode($copy.Binary) -eq $modes -and [IO.File]::Exists("$cfg/plugins/My Gain.vst3/Contents/Resources/moduleinfo.json"))
 
-    # ---- one that is running already
-    $running = "$cfg/REAPER"; Copy-Item -LiteralPath '/bin/sleep' -Destination $running
-    $before = @(Get-HarnessReaperProcessIds); $somebodys = Start-Process -FilePath $running -ArgumentList '60' -PassThru
-    try { $now = @(Get-HarnessReaperProcessIds) } finally { $somebodys.Kill() }
+    # ---- one that is running already. On a Mac a copy of a program of the system was not there to be found, so there it is
+    # this process, asked for by its own name in capitals
+    if ($IsMacOS) { $somebodys = Get-Process -Id $PID; $before = @(); $now = @(Get-HarnessReaperProcessIds $somebodys.ProcessName.ToUpperInvariant()) }
+    else {
+        $running = "$cfg/REAPER"; Copy-Item -LiteralPath '/bin/sleep' -Destination $running
+        $before = @(Get-HarnessReaperProcessIds); $somebodys = Start-Process -FilePath $running -ArgumentList '60' -PassThru
+        try { $now = @(Get-HarnessReaperProcessIds) } finally { $somebodys.Kill() }
+    }
     & $add "a REAPER that is running is found, by the name its program has on macOS ($($now -join ','))" $true ($somebodys.Id -in $now -and $somebodys.Id -notin $before)
     $cases
 }

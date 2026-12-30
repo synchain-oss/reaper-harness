@@ -66,17 +66,17 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
         [IO.File]::ReadAllText([IO.Path]::Join($cfgDir, 'reaper.ini')) }
     $here = & $iniOf 'cfg-windows' $false; $there = & $iniOf 'cfg-mac' $true
     & $add '-Init: on Windows the new reaper.ini has the silent device' $false ($here -ceq "[REAPER]`npromptendrec=0`nverchk=0`n[audioconfig]`nmode=4`ndummy_srate=48000`ndummy_blocksize=512`n")
-    & $add '-Init: on macOS it has no input, and the default output at the rate it has' $false (
-        $there -ceq "[REAPER]`npromptendrec=0`nverchk=0`ncoreaudioindevnew=<none>`ncoreaudiooutdevnew=<default system devices>`ncoreaudiosrateuse=0`ncoreaudiobsuse=0`n")
+    & $add '-Init: on macOS it has neither an input nor an output, which is the silent device there' $false (
+        $there -ceq "[REAPER]`npromptendrec=0`nverchk=0`ncoreaudioindevnew=<none>`ncoreaudiooutdevnew=<none>`ncoreaudiosrate=48000`ncoreaudiosrateuse=1`ncoreaudiobs=512`ncoreaudiobsuse=1`n")
     $written = { param([bool]$Mac)
         $lines = [Collections.Generic.List[string]]::new()
         $let = @{ 'Set-HarnessIniValue' = { param($Section, $Key, $Value) $lines.Add("$Section/$Key=$Value") }.GetNewClosure(); 'Get-HarnessIniValue' = { } }
         Invoke-WithOther $config @{ 'Test-HarnessMac' = { $Mac }.GetNewClosure() } { Invoke-WithOther $setter $let { Set-HarnessAudioConfig -Sr 44100 -Block 256 } }
         @($lines) -join ' ' }
     $onWindows = & $written $false; $onMac = & $written $true
-    & $add "a scenario sets its rate and block size where they are those of the silent device, and never the ones of a real one ($onMac)" $true (
+    & $add "a scenario sets the rate and block size of the silent device, and names no device of the Mac ($onMac)" $true (
         $onWindows.StartsWith('audioconfig/mode=4 audioconfig/dummy_srate=44100 audioconfig/dummy_blocksize=256 REAPER/promptendrec=0 ') -and
-        $onMac.StartsWith('REAPER/coreaudioindevnew=<none> REAPER/coreaudiooutdevnew=<default system devices> REAPER/coreaudiosrateuse=0 REAPER/coreaudiobsuse=0 REAPER/promptendrec=0 ') -and -not $onMac.Contains('44100'))
+        $onMac.StartsWith('REAPER/coreaudioindevnew=<none> REAPER/coreaudiooutdevnew=<none> REAPER/coreaudiosrate=44100 REAPER/coreaudiosrateuse=1 REAPER/coreaudiobs=256 REAPER/coreaudiobsuse=1 REAPER/promptendrec=0 '))
     $luaText = [IO.File]::ReadAllText([IO.Path]::Join($PSScriptRoot, '../lua/driver.lua')).Replace("`r`n", "`n")
     & $add 'the driver quits in one place only, and puts a changed project away first when it was given an empty one' $true (
         [regex]::Matches($luaText, 'Main_OnCommand\(40004').Count -eq 1 -and $luaText.Contains("    pcall(flushResult)`n        quit(false)`n") -and $luaText.Contains("    flushResult()`n    quit(true)`nend)`n") -and
@@ -96,6 +96,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
                 @('src/MacProcess.psm1', "'/usr/bin/open'", "'$own/open'"),
                 @('src/MacProcess.psm1', "'/usr/sbin/lsof'", "'$own/lsof'"),
                 @('src/MacWindows.psm1', '[HarnessMacWin]::Windows($Id)', "[IO.File]::ReadAllLines('$own/panels')"),
+                @('src/Plugins.psm1', "function Get-MacLibraries { '/Library', ", 'function Get-MacLibraries { '),
                 @('src/Plugins.psm1', 'function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }', "function Get-MacArchitecture { 'Arm64' }"))) {
             $text = [IO.File]::ReadAllText("$own/tool/$($change[0])")
             if ($text.Split($change[1]).Count -eq 2) { [IO.File]::WriteAllText("$own/tool/$($change[0])", $text.Replace($change[1], $change[2])); 'done' }
@@ -125,7 +126,7 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $set
     $init = & $script @('doctor.ps1', '-Init', '-CfgDir', "$own/cfg")
     $ready = & $script (@('doctor.ps1', '-Config', "$own/whole.json") + $common)
-    & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 7 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
+    & $add "doctor.ps1 sets the private directory up and finds everything a run needs ($($changed.Count) changes; $($init.Out); $($ready.Out))" $false ($changed.Count -eq 8 -and $init.Exit -eq 0 -and $ready.Exit -eq 0 -and $ready.Out -clike '*REAPER 7.99*')
     $ran = & $script (@('run.ps1', '-Config', "$own/whole.json", '-ResultDir', "$own/results") + $common)
     $launchesOf = { @(try { [IO.File]::ReadAllLines("$own/log") } catch { }).Count }
     $found = @([IO.Directory]::GetFiles("$own/results", '*.json')); $result = ($found.Count -eq 1) ? (ConvertFrom-Json -AsHashtable ([IO.File]::ReadAllText($found[0]))) : $null

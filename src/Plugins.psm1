@@ -446,6 +446,9 @@ function Update-HarnessScanCacheText {
 # That of the Mac, also for a PowerShell that runs under Rosetta: .NET asks for that
 function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture }
 
+# The two Library directories a Mac has plugins in: that of the machine and that of the account
+function Get-MacLibraries { '/Library', [IO.Path]::Join((Get-HarnessAccountHome), 'Library') }
+
 # What REAPER has for its scan on this platform: PathKey (the plugin path in reaper.ini), Cache (the file), System (the
 # directories it scans whatever the path says, written before the private one), Also (more that are shielded, in case
 # it scans them) and Units (where the Audio Units are). On macOS it keeps both by architecture; only the names on Apple
@@ -453,7 +456,7 @@ function Get-MacArchitecture { [string][Runtime.InteropServices.RuntimeInformati
 function Get-ScanPlaces {
     if (-not (Test-HarnessMac)) { return [pscustomobject]@{ PathKey = 'vstpath64'; Cache = 'reaper-vstplugins64.ini'; System = $script:SystemVst3Dirs; Also = @(); Units = @() } }
     if ((Get-MacArchitecture) -cne 'Arm64') { Stop-Plugin 'this Mac has no Apple silicon: what REAPER calls its plugin path and its cache there is not known, so other plugins could not be kept out' }
-    $roots = '/Library', [IO.Path]::Join((Get-HarnessAccountHome), 'Library')
+    $roots = @(Get-MacLibraries)
     [pscustomobject]@{
         PathKey = 'vstpath_arm64'; Cache = 'reaper-vstplugins_arm64.ini'
         System = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST3" }); Also = @($roots | ForEach-Object { "$_/Audio/Plug-Ins/VST" })
@@ -581,8 +584,8 @@ function Get-MacEntries([string[]]$Dirs, [string]$Pattern) {
 
 # The same on macOS: *.vst3 and *.vst, which are directories there, and *.dylib. Not even whether there is a program in a
 # bundle is looked at: one entry too many does no harm. Stamp: the time of the bundle itself, in whole seconds. The
-# seconds are seen in files REAPER wrote; that it takes the time of the bundle and leaves such an entry alone has yet to be
-# seen on a Mac (docs/validation/2026-12-25-reaper-on-macos.md, also for what is below). Every file has a line for each way
+# seconds are seen in files REAPER wrote, and on one Mac REAPER left every plugin alone that had such an entry, with the
+# time of the bundle (docs/validation/2026-12-25-reaper-on-macos.md, also for what is below). Every file has a line for each way
 # its name can be spelled; unshielded is what may be in a directory that cannot be listed, counted as one.
 function Get-MacScanItems([string[]]$Dirs) {
     $seenThere = @(Get-MacEntries $Dirs '(?i)\.(vst3|vst|dylib)$')

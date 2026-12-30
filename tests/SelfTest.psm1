@@ -96,9 +96,13 @@ $script:SubstLetters = 'Z', 'Y', 'X', 'W', 'V', 'U' # letters the self-test borr
 # and the temporary directory can be reached through a link (on macOS it always is).
 function New-SelfTestScratch { Resolve-HarnessRealPath (New-HarnessTempDir -Prefix $script:ScratchPrefix) }
 
-# The scripts are run with private configuration directories below the temporary directory, so its path has to be one they take
+# The scripts are run with private configuration directories below the temporary directory, so its path has to be one they
+# take. A probe directory may be 140 characters long, and the deepest one here has 81 of its own.
+$script:LongestTemp = 59
 function Assert-SelfTestTemp([string]$Place = [IO.Path]::GetTempPath()) {
-    if (-not (Test-HarnessPlainPath (Resolve-HarnessRealPath $Place))) { throw "USAGE: the self-test needs a temporary directory with only plain ASCII characters in its path: set $($IsWindows ? 'TMP' : 'TMPDIR') to one for this call" }
+    $real = Remove-HarnessEndSeparator (Resolve-HarnessRealPath $Place); $name = $IsWindows ? 'TMP' : 'TMPDIR'
+    if (-not (Test-HarnessPlainPath $real)) { throw "USAGE: the self-test needs a temporary directory with only plain ASCII characters in its path: set $name to one for this call" }
+    if ($real.Length -gt $script:LongestTemp) { throw "USAGE: the self-test needs a temporary directory with at most $script:LongestTemp characters in its path, this one has $($real.Length): set $name to one for this call" }
 }
 
 # A subst mapping is visible to the whole logon session: when the self-test is ended hard (Ctrl+C twice, a watchdog,
@@ -917,7 +921,10 @@ function Get-PathCases([string]$Tmp, [string]$RepoRoot) {
 
     $oddTemp = Join-Path $Tmp "paths-temp-$([char]0xE9)"; $null = [IO.Directory]::CreateDirectory($oddTemp)
     & $add 'temporary directory: the self-test asks for another one when its path has other characters than plain ASCII, and takes this one' $true (
-        (Test-Usage { Assert-SelfTestTemp $oddTemp } '*temporary directory with only plain ASCII*') -and -not (Test-Usage { Assert-SelfTestTemp $Tmp } '*'))
+        (Test-Usage { Assert-SelfTestTemp $oddTemp } '*temporary directory with only plain ASCII*') -and -not (Test-Usage { Assert-SelfTestTemp } '*'))
+    $longTemp = [IO.Path]::GetPathRoot($Tmp).PadRight(59, 'd'); $under = [IO.Path]::DirectorySeparatorChar
+    & $add 'guard: the self-test stops at once in a temporary directory whose path is too long for its own ones, by one character' $true (
+        (Test-Usage { Assert-SelfTestTemp "${longTemp}d$under" } '*at most 59 characters in its path, this one has 60*') -and -not (Test-Usage { Assert-SelfTestTemp "$longTemp$under" } '*'))
 
     # The default of -ReaperExe and the entry scripts, with and without ProgramFiles. Windows gives every new process that
     # variable again, so run.ps1 is called in this process there; elsewhere a new process never has it
@@ -4125,7 +4132,7 @@ function Get-RenderCases([string]$Tmp, [string]$RepoRoot) {
     $l1 = @([IO.File]::ReadAllLines($manifest))
     $e1 = ConvertFrom-HarnessJson $l1[0]
     & $add 'keep: no render file: nothing moves, the status stays, and the manifest gets its line at once, saying how the scenario ended and the id it was written with' $false (
-        $e1['scenario'] -ceq 'gone-256' -and $e1['baseScenario'] -ceq 'gone' -and $e1['render']['block'] -eq 256 -and $k1.Status -ceq 'FAIL' -and $k1.Detail -ceq 'the render failed' -and $l1.Count -eq 1 -and $e1['status'] -ceq 'FAIL' -and $e1['detail'] -ceq 'the render failed' -and $e1['round'] -eq 1 -and
+        $e1['scenario'] -ceq 'gone-256' -and $e1['baseScenario'] -ceq 'gone' -and $e1['render']['block'] -eq ($IsMacOS ? $null : 256) -and $k1.Status -ceq 'FAIL' -and $k1.Detail -ceq 'the render failed' -and $l1.Count -eq 1 -and $e1['status'] -ceq 'FAIL' -and $e1['detail'] -ceq 'the render failed' -and $e1['round'] -eq 1 -and
         $null -eq $e1['output']['path'] -and $e1['stems'][0]['track'] -ceq 'Tone' -and $null -eq $e1['stems'][0]['path'] -and $e1['reaper'] -ceq '7.0' -and
         @(Get-ChildItem -LiteralPath (Join-Path $res "renders/$stamp") -Recurse -File).Count -eq 1)
     $mk = { foreach ($n in 'gone-256-stem-Master.wav', 'gone-256-stem-Tone.wav', '_dry-48000-2.wav') { $p = Join-Path $work $n; [HarnessWav]::Write($p, 48000, 2, 'float32', $false, [double[]]@(0.25, 0.25)); if (-not $ctx.Files.Contains($p)) { $ctx.Files.Add($p) } } }
@@ -5074,7 +5081,7 @@ function Get-ProbeCases([string]$Tmp, [string]$RepoRoot) {
     # The work directory reached through a junction above it (a result directory may be): collected all the same
     $realAbove = Join-Path $root 'real-above'
     $null = New-Item -ItemType Directory -Force -Path $realAbove
-    $viaLink = Join-Path $root 'via-link'
+    $viaLink = Join-Path $root 'via'
     New-DirLink $viaLink $realAbove
     $m11 = & $made 'w11' 'take1' $viaLink
     & $write $m11.Out @('final.json')
@@ -7988,7 +7995,7 @@ function Invoke-HarnessSelfTest {
     }
     $scratch = New-SelfTestScratch
     & (Get-Command Enter-HarnessLocks).Module { param($FileDir) $script:FileFolder = $FileDir } (Join-Path $scratch 'locks') # off Windows: not in the home directory
-    if ($IsMacOS) { & (Get-Command Install-HarnessPlugins).Module { Set-Item function:script:Test-HarnessMac { $false } } } # the made-up plugins are bundles for Windows
+    if ($IsMacOS) { foreach ($user in 'Install-HarnessPlugins', 'Get-HarnessPreflight') { & (Get-Command $user).Module { Set-Item function:script:Test-HarnessMac { $false } } } } # the made-up plugins are bundles for Windows, and the made-up REAPER is no app
     $savedRoaming = $env:APPDATA
     $cases = New-CaseList
     $sw = [Diagnostics.Stopwatch]::StartNew()
