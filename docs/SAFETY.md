@@ -84,9 +84,10 @@ Mac, where not every case passed yet. That, and what is known of REAPER there, i
   `*.dylib` there gets its line in `reaper-vstplugins_arm64.ini`, for each way REAPER could spell its name, with the time
   of the bundle itself in whole seconds. Directories that are links are followed, bundles are not looked into, and the
   private plugins directory is last in the path. A directory that is there and cannot be listed is counted once as not
-  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is
-  not known. On one Mac such lines, written by another script, kept REAPER from scanning any other plugin; that those of
-  the harness do has to be seen before the refusal is lifted. *Cases: `mac scan:`.*
+  shielded. A Mac without Apple silicon is refused: what REAPER calls these there is not known. On one Mac such lines,
+  written by another script, kept REAPER from scanning any other plugin. In the one round that was tried there with the
+  lines of the harness, 23 more plugins were scanned, and it is not known which: that has to be known before the refusal
+  is lifted ([record](validation/2026-12-25-reaper-on-macos.md)). *Cases: `mac scan:`.*
 - REAPER for macOS loads Audio Units it does not know as well, also when only a VST3 is tested. Each unit that a
   `*.component` in `Audio/Plug-Ins/Components` (in `/Library` and `~/Library`) lists in its `Info.plist` gets a line in
   `reaper-auplugins_arm64.ini` and one in `reaper-auplugins_arm64-bc.ini`. Only the `Info.plist` is read. What REAPER wrote
@@ -265,7 +266,7 @@ machine (a deny entry, a subst drive, a mapped drive) is checked as undone, and 
   lock back too when its holder is killed. A lock that would keep nobody out (file locks switched off for .NET, a network
   drive without them) is found by opening the file a second time and refused, and so is a lock file that cannot be
   opened or written: neither counts as free or as busy. The files are never deleted. Runs of another user, or with
-  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform; not yet run on macOS.*
+  another `HOME`, are not excluded. *Cases: `lock files:`, on every platform.*
 - `-SkipMarker <file>` (repeatable): while any of these files exists, the suite is SKIPPED with zero launches. The
   marker is checked again while holding the locks, right before each launch. Use it to pause automated runs while
   someone is testing on the machine by hand.

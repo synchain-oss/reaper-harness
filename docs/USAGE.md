@@ -406,14 +406,16 @@ pwsh run.ps1 -SelfTest -Portable
 Well over 1500 cases, a few minutes, no REAPER. It runs everything against a fake `%APPDATA%` in a scratch directory
 under the system temporary directory and compares a listing of the real default resource directory before and
 after. Some cases show real message boxes for a moment; they take the GUI locks like a real run. The path of the
-temporary directory may only have plain ASCII characters, 59 at most; set `TMP` for the call when your user name has others.
+temporary directory may only have plain ASCII characters, 59 at most; set `TMP` (`TMPDIR` on Linux and macOS)
+to such a directory for the call when yours is another.
 `-CollisionSample <file.ps1>` additionally checks that a script you know to have a case collision is caught.
 
 The full self-test is refused on Linux and macOS (exit 64). `-Portable` runs the groups that need nothing of Windows, on
 every platform: paths, masking, the configuration, the comparer, projects, learning and more. It needs no desktop, takes
 no GUI lock and does not look at the default resource directory. It says nothing about the guards, the watchdog, the
-locks, the dialogs or `report.ps1`, so on Windows it does not replace the full self-test. CI runs it on Linux; it has not
-been run on macOS yet.
+locks, the dialogs or `report.ps1`, so on Windows it does not replace the full self-test. CI runs it on Linux. On a
+Mac it was run once, in a private copy without the refusal: 20 cases failed because of the self-test itself, which has been
+changed since and not been run there again ([record](validation/2026-12-25-reaper-on-macos.md)).
 
 The last line says what ran and where, for example `reaper-harness self-test, portable part, on Linux: passed (1500 cases
 ran, 0 failed, 18 not run for real on this platform; ...)`. A case about something this machine or platform does not have

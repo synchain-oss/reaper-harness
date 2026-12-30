@@ -98,6 +98,10 @@ authors saw with REAPER 7.75. The harness relies on three of these points:
 
 - Whether REAPER has windows between the levels of modal panels and pop-up menus that hold nothing up.
 - Whether the silent device runs at other rates and with other blocks that are asked for.
+- Which 23 plugins were scanned in the round that was tried: those REAPER brings, or some of that Mac that the harness
+  does not shield. This has to be known before the refusal is lifted.
+- Whether a REAPER that is running already is found by the name of its program. The one time this was tried, it was with a
+  copy of another program, which was not found. This has to be known as well.
 - How REAPER reads a plugin path with other letters than ASCII on macOS. The harness reads it as UTF-8, as REAPER 7.82 does on
   Windows ([record](2026-12-25-paths-beyond-ascii.md)).
 - How long macOS takes to write the crash report of REAPER itself, which is a bigger one.

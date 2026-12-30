@@ -45,9 +45,9 @@ function Get-MacRunCases([Parameter(Mandatory)][string]$Tmp) {
     & $add "offline renders, those at 1x, saving and reopening and the built-in negative cases can be run ($($fit -join ', '))" $false ($fit.Count -eq 0)
     $unfit = @(& $unfitOf @(@($conf.Scenarios) + @([pscustomobject]@{ id = 'reports'; kind = 'render'; mode = 'offline'; report = [ordered]@{ blocks = 1 } }, [pscustomobject]@{ id = 'moves'; kind = 'transport' }, [pscustomobject]@{ id = 'theirs'; kind = 'their-kind' })))
     & $add "what needs the silent sound device or a count of handles cannot, nor a kind nothing is known about ($($unfit -join ', '))" $true (
-        (@($unfit | ForEach-Object { ($_ -split ' ')[0] }) -join ' ') -ceq 'live saved-live sound many against-live own-block blocks saved-block reports moves theirs' -and $unfit[9] -ceq 'moves (it needs the silent sound device)')
+        (@($unfit | ForEach-Object { ($_ -split ' ')[0] }) -join ' ') -ceq 'live saved-live sound many against-live own-block blocks saved-block reports moves theirs' -and $unfit[9] -ceq 'moves (it needs the silent sound device, which is hardly known there)')
     & $add 'nor what compares with an online render, or asks for a block size, for itself or for what it is compared with' $true (
-        $unfit[4] -ceq 'against-live (an online render)' -and @($unfit[5..7] -clike '* (a block size cannot be asked for there)').Count -eq 3)
+        $unfit[4] -ceq 'against-live (an online render)' -and @($unfit[5..7] -clike '* (only blocks of 512 have been seen there)').Count -eq 3)
     # The suite itself, let through the guards as no run is, up to the preflight
     $asked = { param([bool]$Mac, [hashtable]$More, [string[]]$reasons = @())
         $let = @{ 'Initialize-HarnessCfg' = { }; 'Assert-HarnessCfgSpelling' = { }; 'Assert-HarnessResultDir' = { }; 'Get-HarnessGuiLockSet' = { }; 'Test-HarnessMac' = { $Mac }.GetNewClosure(); 'Assert-HarnessStateIdentity' = { throw 'far enough' }
