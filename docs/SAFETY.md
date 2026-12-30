@@ -60,8 +60,9 @@ Mac, where not every case passed yet. That, and what is known of REAPER there, i
   (Ctrl+C), what came of it is waited for and ended, or it is said that a REAPER may be running. *Cases:
   `mac process:`.*
 - `-ReaperExe` is the app there (`/Applications/REAPER.app` when it is not given), and the program in it has to be called
-  `REAPER`, because one that is already running is found by that name. Its version is the one its `Info.plist` tells.
-  *Cases: `mac plugin:`.*
+  `REAPER`: one that is already running is looked for by that name. That it is found has not been seen on a Mac yet and has
+  to be before the refusal is lifted ([record](validation/2026-12-25-reaper-on-macos.md)). Its version is the one its
+  `Info.plist` tells. *Cases: `mac plugin:`.*
 - The private `reaper.ini` names neither an input nor an output, and REAPER takes its silent device then (Dummy Audio).
   No device of the Mac is opened: its rate belongs to every program there, and for an input macOS would ask the user.
   That was seen with one rate and one block size only ([notes](validation/2026-12-25-reaper-on-macos.md)). Until others
