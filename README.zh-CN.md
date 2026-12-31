@@ -108,7 +108,7 @@ pwsh run.ps1 -SelfTest
 - **从配置到结论。** 工具按配置生成 REAPER 工程，经 Lua 脚本驱动 REAPER 渲染，再逐个样本比较渲染结果。
 - **隔离。** 私有配置目录不能是 REAPER 的默认资源目录：有这种可能时，工具拒绝启动。
 - **核对构建。** 每一轮都从两处证明加载进来的插件二进制是你这份构建的私有副本：REAPER 进程的模块清单，以及 REAPER 自己的 `fx_ident`。
-- **结局。** PASS、FAIL、INCOMPLETE（没有结论）、SKIPPED、REFUSED；INCOMPLETE 不算 PASS。内置反例每一轮都证明对拍器、看门狗和各道护栏仍然有效。
+- **结局。** PASS、FAIL、INCOMPLETE（没有结论）、SKIPPED、REFUSED；INCOMPLETE 不算 PASS。内置反例默认每一轮都证明对拍器、看门狗和各道护栏仍然有效。
 
 ## 文档
 

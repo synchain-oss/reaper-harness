@@ -135,8 +135,8 @@ conventions, and what never to do.
   the harness refuses to start.
 - **Build check.** Every round proves from two sources, the module list of the REAPER process and REAPER's own
   `fx_ident`, that the plugin binaries loaded are the private copies of your build.
-- **Outcomes.** PASS, FAIL, INCOMPLETE (no conclusion), SKIPPED or REFUSED. INCOMPLETE does not count as PASS. The
-  built-in negative cases prove in every round that the comparer, the watchdog and the guards still work.
+- **Outcomes.** PASS, FAIL, INCOMPLETE (no conclusion), SKIPPED or REFUSED. INCOMPLETE does not count as PASS. By
+  default, the built-in negative cases prove in every round that the comparer, the watchdog and the guards still work.
 
 ## Documentation
 
