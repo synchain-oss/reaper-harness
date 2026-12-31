@@ -26,7 +26,9 @@ The real path of the directory, with every link in it followed, may only have pl
 
 ## 2. Write a configuration
 
-Start from `tests/fixtures/config.json` and [CONFIG.md](CONFIG.md). Check it without REAPER:
+Start from the minimal configuration under [Listing parameters](#listing-parameters) and see [CONFIG.md](CONFIG.md)
+for the format. `tests/fixtures/config.json` is a fuller example that refers to other files in its folder. Check yours
+without REAPER:
 
 ```powershell
 pwsh doctor.ps1 -Config my-plugin.json
