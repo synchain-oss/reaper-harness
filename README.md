@@ -1,35 +1,35 @@
-# reaper-harness
-
-Unattended REAPER host tests for VST3 plugins on Windows: render null tests, bypass, save and
-reopen, instance churn. Every run uses a private, isolated REAPER configuration and never touches
-your own REAPER setup.
-
-> **Status:** v0.2.1, the third preview release ([CHANGELOG.md](CHANGELOG.md)). Windows x64 and VST3 effects only;
-> real runs were tested on REAPER 7.82. The configuration and the result file both carry `schema: 1`: a change to
-> either format stays backward compatible or raises that number, and the changelog says how to migrate. The command
-> line may still change between 0.x versions.
->
-> **macOS:** in development, runs are refused today. **LUNA preview:** a command of its own, so far tried
-> with LUNA 3.1.4 on one Windows PC ([how to use it](docs/LUNA.md)).
-
 [中文说明](README.zh-CN.md)
 
-- **One configuration file per plugin project.** The project lists its plugins, track layouts and
-  scenarios; the harness builds the REAPER projects, drives REAPER through a Lua script, renders,
-  and compares the renders sample by sample.
-- **Safe by default.** REAPER runs on a dummy audio device with a private configuration directory.
-  The harness refuses to start when that directory could be REAPER's default resource directory,
-  ends only the processes it started itself, and checks before and after every round that the
-  default resource directory has not changed.
-- **Tests the build you gave it.** Every round proves, from the module list of the REAPER process
-  and from REAPER's own `fx_ident`, that the plugin binaries loaded are the private copies of your
-  build and not an installed release with the same name.
-- **No silent passes.** Outcomes are PASS, FAIL, INCOMPLETE (no conclusion), SKIPPED or REFUSED;
-  INCOMPLETE never counts as PASS. Built-in negative cases prove in every round that the comparer,
-  the watchdog and the guards still work.
-- **Local only.** It drives an installed copy of REAPER 7 in a real desktop session; you need a
-  REAPER licence under REAPER's own terms. It is not meant for hosted CI runners. Its self-test
-  needs no REAPER and runs on any Windows machine.
+# reaper-harness
+
+> Tests your VST3 effect inside a real REAPER on Windows, with nobody at the keyboard, and gives every test a verdict.
+
+<p align="center"><img src="docs/images/readme/real-run.gif" alt="REAPER driven by reaper-harness: a plugin window opens and closes during playback, a four-track project is reopened, a realtime render draws its waveform, and a track with the effect is added and removed." width="820"></p>
+<p align="center"><sub>A real run in REAPER 7.82, cut and sped up: 1 plugin window opens and closes, 2 project saved and reopened, 3 realtime render, 4 instances added and removed. The effect under test is the harness's own small JSFX delay, not a VST3 plugin.</sub></p>
+
+If you develop a VST3 effect, you open the DAW after every build and check the same things by hand: the plugin window, a reopened project, the renders, the reported latency. reaper-harness does these checks for you. You describe the plugin and the tests in one JSON file and run one command.
+
+[Website](https://www.synchain.ca/) · [Releases](https://github.com/synchain-oss/reaper-harness/releases) · [Quick start](#quick-start) · [Use it in your plugin project](docs/INTEGRATING.md)
+
+**State:** preview. The newest release is [v0.2.1](https://github.com/synchain-oss/reaper-harness/releases/tag/v0.2.1). The `dev` branch has work that is not released yet, including a preview command for tests in the LUNA DAW, so far tried on one Windows PC ([details](#state-and-limits)). Windows x64 and VST3 effects only; macOS is in development and runs are refused there today.
+
+## Why reaper-harness
+
+- **It runs a real host by itself.** One command starts REAPER as often as the tests need and closes it again. In the run shown on this page it started REAPER 18 times and finished in 153.8 seconds.
+- **It finds what you cannot hear.** Renders are compared sample by sample. In that run the built-in demo delay was set not to report its 64 samples of latency, and that was caught. By default, every round also proves that a shift of a single sample is noticed.
+- **It checks what only shows up inside a host.** Some problems appear only once a host has loaded the plugin: during playback, when a project is saved and reopened, when instances are added and removed many times. Five kinds of test cover them ([What it tests](#what-it-tests)).
+- **It tests the build you just made.** REAPER can load an installed release with the same name instead of your new build, and a render does not show which one it was. The harness checks which file REAPER really loaded. When it cannot prove it, the round does not count as passed.
+- **It stays separate from the REAPER you work in.** It uses a private configuration of its own and a dummy audio device, ends only the REAPER it started, and checks before and after every round that your own REAPER settings folder has not changed.
+- **Its verdicts are clear.** A test that could not run or could not be judged is reported as such and does not count as passed. By default, every round also runs built-in counter-examples (`-NoNegative` turns them off) that have to go wrong in the expected way, which shows that the checks themselves still work.
+
+## How it works
+
+1. **Describe.** One JSON file per plugin project lists your plugins, the track layouts and the tests.
+2. **Run.** Run one command; you can leave the desk. The harness builds the REAPER projects, starts REAPER, renders and compares.
+3. **Read.** Each test gets a verdict on the console and in a result file that a script can read. A short report in Markdown is one more command.
+
+<p align="center"><img src="docs/images/readme/real-result.png" alt="Terminal text of a reaper-harness run: the learn step and five scenarios PASS, latency-missing FAIL with lag 64, eight built-in negative cases PASS, REAPER started 18 times in 153.8 s." width="820"></p>
+<p align="center"><sub>Console output of that run, colours added and long lines shortened. The one FAIL is deliberate: a delay that does not report its 64 samples of latency. The rows that start with neg- are built-in counter-examples: each one passes only when it ends with the outcome expected for it (FAIL, INCOMPLETE, SKIPPED or REFUSED).</sub></p>
 
 ## What it tests
 
@@ -54,11 +54,34 @@ several classes, names its [class](docs/CONFIG.md#class) in the configuration; `
 classes REAPER finds, each as a line to copy. Files or folders a plugin needs beside it go along as its
 [resources](docs/CONFIG.md#resources).
 
+## State and limits
+
+- **Releases.** v0.2.1 is the newest release and the third preview ([CHANGELOG.md](CHANGELOG.md)). It has no installer
+  and no binary: you clone the tag. The `dev` branch holds work that is not released yet and has no version number
+  of its own; the changelog lists it under Unreleased.
+- **Platform.** Windows x64 only. Real runs were tested with REAPER 7.82 on Windows 10.
+- **Plugins.** VST3 effects only. VST3 instruments are not supported, and VST2, CLAP and AU plugins cannot be
+  configured.
+- **macOS.** In development, runs are refused today.
+- **LUNA preview.** A command of its own (`luna.ps1`): LUNA exports audio with and without your plugins, and the
+  harness compares the files sample by sample. It exists only on `dev`, not in v0.2.1. So far it was tried with
+  LUNA 3.1.4 on one Windows PC ([how to use it](docs/LUNA.md)).
+- **Formats.** The configuration and the result file both carry `schema: 1`: a change to either format stays backward
+  compatible or raises that number, and the changelog says how to migrate. The command line may still change between
+  0.x versions.
+- **Local only.** It drives an installed copy of REAPER 7 in a real desktop session; you need a REAPER licence under
+  REAPER's own terms. It is not meant for hosted CI runners. Its self-test needs no REAPER and runs on any Windows
+  machine; a part of it also runs on Linux.
+
 ## Quick start
 
-Requirements: Windows 10 or 11, PowerShell 7.4+, REAPER 7 (x64).
+Requirements: Windows 10 or 11, PowerShell 7.4+, REAPER 7 (x64). The harness itself needs no installation: clone the repository and run it.
 
 ```powershell
+# get the tool (a plain clone is dev, the newest state; for the newest release run: git checkout v0.2.1)
+git clone https://github.com/synchain-oss/reaper-harness.git
+cd reaper-harness
+
 # once: a private configuration directory (never under %APPDATA%)
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Init
 
@@ -81,6 +104,11 @@ pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\rea
 pwsh run.ps1 -SelfTest
 ```
 
+`my-plugin.json` is your configuration: start from the minimal one in
+[docs/USAGE.md](docs/USAGE.md#listing-parameters) and see [docs/CONFIG.md](docs/CONFIG.md) for the format.
+[tests/fixtures/config.json](tests/fixtures/config.json) is a fuller example that refers to other files in its folder. Close your own REAPER before a run; while another REAPER is running, the whole run is
+SKIPPED.
+
 Use `-Tags` to select tagged scenarios or `-Rerun failed` to rerun failures and incomplete scenarios.
 See [picking scenarios](docs/USAGE.md#picking-scenarios).
 
@@ -99,6 +127,17 @@ project and extension modules, if you need them) in your own repository; do not 
 configuration, plugin states from a template project, reading the results, the skip-marker and GUI-lock
 conventions, and what never to do.
 
+## Technical details
+
+- **From configuration to verdict.** The harness builds the REAPER projects from the configuration, drives REAPER
+  through a Lua script, renders, and compares the renders sample by sample.
+- **Isolation.** The private configuration directory cannot be REAPER's default resource directory: when it could be,
+  the harness refuses to start.
+- **Build check.** Every round proves from two sources, the module list of the REAPER process and REAPER's own
+  `fx_ident`, that the plugin binaries loaded are the private copies of your build.
+- **Outcomes.** PASS, FAIL, INCOMPLETE (no conclusion), SKIPPED or REFUSED. INCOMPLETE does not count as PASS. By
+  default, the built-in negative cases prove in every round that the comparer, the watchdog and the guards still work.
+
 ## Documentation
 
 - [CHANGELOG.md](CHANGELOG.md): what each version changed
@@ -116,3 +155,10 @@ Cockos.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## More from Synchain
+
+reaper-harness is made by [Synchain](https://www.synchain.ca/), a collaboration platform for music and audio production
+that runs in the browser. Related: [SCVB](https://github.com/synchain-oss/scvb), the plugins of the worked example in
+[examples/scvb/](examples/scvb/), and [luna-tools](https://github.com/synchain-oss/luna-tools), which the LUNA preview
+uses.
