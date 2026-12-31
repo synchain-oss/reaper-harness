@@ -62,8 +62,8 @@
 
 ```powershell
 # 拿到工具（直接克隆得到的是 dev，即最新状态；要用最新发布版，再运行：git checkout v0.2.1）
-git clone https://github.com/synchain-oss/reaper-harness.git
-cd reaper-harness
+git clone https://github.com/synchain-oss/reaper-harness.git D:\tools\reaper-harness
+cd D:\tools\reaper-harness
 
 # 一次性：建私有配置目录（永远不能在 %APPDATA% 下）
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Init
