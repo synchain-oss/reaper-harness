@@ -11,16 +11,16 @@ If you develop a VST3 effect, you open the DAW after every build and check the s
 
 [Website](https://www.synchain.ca/) · [Releases](https://github.com/synchain-oss/reaper-harness/releases) · [Quick start](#quick-start) · [Use it in your plugin project](docs/INTEGRATING.md)
 
-**State:** preview. The newest release is [v0.2.1](https://github.com/synchain-oss/reaper-harness/releases/tag/v0.2.1). This branch (`dev`) has work that is not released yet, including a preview command for tests in the LUNA DAW, so far tried on one Windows PC ([details](#state-and-limits)). Windows x64 and VST3 effects only; macOS is in development and runs are refused there today.
+**State:** preview. The newest release is [v0.2.1](https://github.com/synchain-oss/reaper-harness/releases/tag/v0.2.1). The `dev` branch has work that is not released yet, including a preview command for tests in the LUNA DAW, so far tried on one Windows PC ([details](#state-and-limits)). Windows x64 and VST3 effects only; macOS is in development and runs are refused there today.
 
 ## Why reaper-harness
 
 - **It runs a real host by itself.** One command starts REAPER as often as the tests need and closes it again. In the run shown on this page it started REAPER 18 times and finished in 153.8 seconds.
-- **It finds what you cannot hear.** Renders are compared sample by sample. In that run the built-in demo delay was set not to report its 64 samples of latency, and that was caught. Every round also proves that a shift of a single sample is noticed.
+- **It finds what you cannot hear.** Renders are compared sample by sample. In that run the built-in demo delay was set not to report its 64 samples of latency, and that was caught. By default, every round also proves that a shift of a single sample is noticed.
 - **It checks what only shows up inside a host.** Some problems appear only once a host has loaded the plugin: during playback, when a project is saved and reopened, when instances are added and removed many times. Five kinds of test cover them ([What it tests](#what-it-tests)).
 - **It tests the build you just made.** REAPER can load an installed release with the same name instead of your new build, and a render does not show which one it was. The harness checks which file REAPER really loaded. When it cannot prove it, the round does not count as passed.
 - **It stays separate from the REAPER you work in.** It uses a private configuration of its own and a dummy audio device, ends only the REAPER it started, and checks before and after every round that your own REAPER settings folder has not changed.
-- **Its verdicts are clear.** A test that could not run or could not be judged is reported as such and does not count as passed. Every round also runs built-in counter-examples that have to go wrong in the expected way, which shows that the checks themselves still work.
+- **Its verdicts are clear.** A test that could not run or could not be judged is reported as such and does not count as passed. By default, every round also runs built-in counter-examples (`-NoNegative` turns them off) that have to go wrong in the expected way, which shows that the checks themselves still work.
 
 ## How it works
 
@@ -57,7 +57,7 @@ classes REAPER finds, each as a line to copy. Files or folders a plugin needs be
 ## State and limits
 
 - **Releases.** v0.2.1 is the newest release and the third preview ([CHANGELOG.md](CHANGELOG.md)). It has no installer
-  and no binary: you clone the tag. This branch (`dev`) holds work that is not released yet and has no version number
+  and no binary: you clone the tag. The `dev` branch holds work that is not released yet and has no version number
   of its own; the changelog lists it under Unreleased.
 - **Platform.** Windows x64 only. Real runs were tested with REAPER 7.82 on Windows 10.
 - **Plugins.** VST3 effects only. VST3 instruments are not supported, and VST2, CLAP and AU plugins cannot be
@@ -104,8 +104,9 @@ pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\rea
 pwsh run.ps1 -SelfTest
 ```
 
-`my-plugin.json` is your configuration: start from [tests/fixtures/config.json](tests/fixtures/config.json) and
-[docs/CONFIG.md](docs/CONFIG.md). Close your own REAPER before a run; while another REAPER is running, the whole run is
+`my-plugin.json` is your configuration: start from the minimal one in
+[docs/USAGE.md](docs/USAGE.md#listing-parameters) and see [docs/CONFIG.md](docs/CONFIG.md) for the format.
+[tests/fixtures/config.json](tests/fixtures/config.json) is a fuller example that refers to other files in its folder. Close your own REAPER before a run; while another REAPER is running, the whole run is
 SKIPPED.
 
 Use `-Tags` to select tagged scenarios or `-Rerun failed` to rerun failures and incomplete scenarios.

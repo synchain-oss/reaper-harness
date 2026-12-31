@@ -11,16 +11,16 @@
 
 [官网](https://www.synchain.cn/zh) · [Releases](https://github.com/synchain-oss/reaper-harness/releases) · [快速开始](#快速开始) · [接入你的插件项目](docs/INTEGRATING.md)
 
-**状态：** 预览版。最新发布是 [v0.2.1](https://github.com/synchain-oss/reaper-harness/releases/tag/v0.2.1)。本分支（`dev`）上有尚未发布的内容，其中有一个在 LUNA 这款 DAW 里做测试的预览命令，目前只在一台 Windows 电脑上试过（[详情](#状态与限制)）。只支持 Windows x64 和 VST3 效果器；macOS 开发中，现在拒绝运行。
+**状态：** 预览版。最新发布是 [v0.2.1](https://github.com/synchain-oss/reaper-harness/releases/tag/v0.2.1)。`dev` 分支上有尚未发布的内容，其中有一个在 LUNA 这款 DAW 里做测试的预览命令，目前只在一台 Windows 电脑上试过（[详情](#状态与限制)）。只支持 Windows x64 和 VST3 效果器；macOS 开发中，现在拒绝运行。
 
 ## 为什么用 reaper-harness
 
 - **自己驱动真实宿主。** 一条命令，测试需要启动几次 REAPER 就启动几次，跑完自己关掉。本页展示的这次运行启动了 18 次 REAPER，用时 153.8 秒。
-- **查出耳朵听不出的问题。** 渲染结果逐个样本比较。在这次运行里，工具自带的演示延迟效果器被设成不上报它的 64 个样本延迟，这一点被查了出来。每一轮还会验证：只错开 1 个样本也能发现。
+- **查出耳朵听不出的问题。** 渲染结果逐个样本比较。在这次运行里，工具自带的演示延迟效果器被设成不上报它的 64 个样本延迟，这一点被查了出来。每一轮默认还会验证：只错开 1 个样本也能发现。
 - **覆盖只在宿主里才出现的问题。** 有些问题要等宿主加载了插件才会出现：播放的时候，工程存盘重开的时候，反复加减实例的时候。五类测试覆盖这些情况（见[测什么](#测什么)）。
 - **测的是你刚编译的那一份。** REAPER 可能加载系统里装着的同名发布版，而渲染结果看不出加载的是哪一份。工具会核对 REAPER 实际加载的文件；证明不了，这一轮就不算通过。
 - **和你日常用的 REAPER 分开。** 它用自己的私有配置和 Dummy 音频设备，只结束自己启动的 REAPER，每轮前后都核对你自己的 REAPER 设置目录没有被改动。
-- **结论清楚。** 没能运行或没法判定的测试会如实标出，不算通过。每一轮还会跑内置的反例，它们必须按预期的方式出错，以此证明检查本身仍然有效。
+- **结论清楚。** 没能运行或没法判定的测试会如实标出，不算通过。每一轮默认还会跑内置的反例（加 `-NoNegative` 可以关掉），它们必须按预期的方式出错，以此证明检查本身仍然有效。
 
 ## 工作方式
 
@@ -48,7 +48,7 @@
 
 ## 状态与限制
 
-- **发布情况。** 最新发布是 v0.2.1，第三个预览版（[CHANGELOG.md](CHANGELOG.md)）。它没有安装包，也没有二进制文件，用的时候克隆这个标签。本分支（`dev`）上还有尚未发布的改动，没有单独的版本号，CHANGELOG 把它们列在 Unreleased 下。
+- **发布情况。** 最新发布是 v0.2.1，第三个预览版（[CHANGELOG.md](CHANGELOG.md)）。它没有安装包，也没有二进制文件，用的时候克隆这个标签。`dev` 分支上还有尚未发布的改动，没有单独的版本号，CHANGELOG 把它们列在 Unreleased 下。
 - **平台。** 只支持 Windows x64。真机只在 Windows 10 的 REAPER 7.82 上测过。
 - **插件。** 只支持 VST3 效果器。不支持 VST3 乐器，VST2、CLAP、AU 插件无法写进配置。
 - **macOS。** 开发中，现在拒绝运行。
@@ -87,8 +87,8 @@ pwsh report.ps1 -Result D:\reaper-harness\results\<result>.json -Baseline D:\rea
 pwsh run.ps1 -SelfTest
 ```
 
-`my-plugin.json` 是你的配置文件：可以从 [tests/fixtures/config.json](tests/fixtures/config.json) 改起，写法见
-[docs/CONFIG.md](docs/CONFIG.md)。运行前先关掉你自己的 REAPER；本机还有别的 REAPER 在运行时，整次运行会是 SKIPPED。
+`my-plugin.json` 是你的配置文件：可以从 [docs/USAGE.md](docs/USAGE.md#listing-parameters) 里的最小配置改起，写法见
+[docs/CONFIG.md](docs/CONFIG.md)；[tests/fixtures/config.json](tests/fixtures/config.json) 是写法更全的例子，它引用了同目录下的其他文件。运行前先关掉你自己的 REAPER；本机还有别的 REAPER 在运行时，整次运行会是 SKIPPED。
 
 用 `-Tags` 选择带有指定标签的场景，或用 `-Rerun failed` 重跑失败和未完成的场景。
 参见[选择场景](docs/USAGE.md#picking-scenarios)。
