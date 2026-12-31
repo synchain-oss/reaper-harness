@@ -79,8 +79,8 @@ Requirements: Windows 10 or 11, PowerShell 7.4+, REAPER 7 (x64). The harness its
 
 ```powershell
 # get the tool (a plain clone is dev, the newest state; for the newest release run: git checkout v0.2.1)
-git clone https://github.com/synchain-oss/reaper-harness.git
-cd reaper-harness
+git clone https://github.com/synchain-oss/reaper-harness.git D:\tools\reaper-harness
+cd D:\tools\reaper-harness
 
 # once: a private configuration directory (never under %APPDATA%)
 pwsh doctor.ps1 -CfgDir D:\reaper-harness\cfg -Init
